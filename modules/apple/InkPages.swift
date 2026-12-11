@@ -24,7 +24,6 @@ final class InkPages {
     private struct Page {
         var archive: Data
         var revision: UInt64
-        var issuedRevision: UInt64
         var pending: Draft?
         var undo: [Data] = []
         var redo: [Data] = []
@@ -32,7 +31,6 @@ final class InkPages {
         init(_ stored: StoredPage) {
             archive = stored.ink
             revision = stored.revision
-            issuedRevision = stored.revision
         }
 
         var snapshot: Snapshot {
@@ -59,6 +57,13 @@ final class InkPages {
         pages[stored.id] = Page(stored)
         return stored.id
     }
+
+    func prepareCreation(id: UUID, archive: Data) async throws {
+        let stored = try await store.createIfMissing(id: id, ink: archive)
+        if pages[id] == nil { pages[id] = Page(stored) }
+    }
+
+    var pendingPageIDs: [UUID] { pages.compactMap { $0.value.pending == nil ? nil : $0.key } }
 
     func list() async throws -> [UUID] {
         try await store.pageIDs().sorted { $0.uuidString < $1.uuidString }
@@ -102,17 +107,20 @@ final class InkPages {
     @discardableResult
     func persist(_ edit: Edit) async throws -> Bool {
         let id = edit.pageID
-        guard var page = pages[id], var pending = page.pending, pending.edit == edit else { return false }
-        if pending.save == nil {
-            pending.save = try await store.prepare(page: id, ink: page.archive)
-            page.issuedRevision += 1
-            page.pending = pending
-            pages[id] = page
+        guard let page = pages[id], let pending = page.pending, pending.edit == edit else { return false }
+        let save: PendingPageSave
+        if let existing = pending.save {
+            save = existing
+        } else {
+            save = try await store.prepare(page: id, ink: page.archive)
+            guard var current = pages[id], current.pending?.edit == edit else { return false }
+            current.pending?.save = save
+            pages[id] = current
         }
-        guard let save = pending.save, try await store.commit(save) else { return false }
-        page.revision = page.issuedRevision
-        page.pending = nil
-        pages[id] = page
+        guard try await store.commit(save), var current = pages[id] else { return false }
+        current.revision = save.revision
+        if current.pending?.edit == edit { current.pending = nil }
+        pages[id] = current
         return true
     }
 

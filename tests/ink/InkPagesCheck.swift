@@ -38,6 +38,10 @@ struct InkPagesCheck {
         #endif
         print("PASS local reopen preserves both page identities, revisions, and archives")
         try await checkNotebook(at: root.appendingPathComponent("notebook"))
+        try await checkCreationFailure(at: root.appendingPathComponent("create-retry"), reopenBeforeRetry: false)
+        try await checkCreationFailure(at: root.appendingPathComponent("create-reopen"), reopenBeforeRetry: true)
+        print("PASS failed page publication has no ghost page on retry or reopen")
+        try await checkNavigationWhileInkIsPending(at: root.appendingPathComponent("navigation"))
     }
 
     @MainActor
@@ -69,6 +73,87 @@ struct InkPagesCheck {
         let tool = state["tool"] as? [String: Any]
         try require(tool?["color"] as? String == "#882244" && tool?["width"] as? Double == 7, "reopen pen settings")
         print("PASS Exact state payload preserves ordered pages, selection, and pen settings")
+    }
+
+    @MainActor
+    static func checkCreationFailure(at directory: URL, reopenBeforeRetry: Bool) async throws {
+        var failPublication = true
+        var notebook: InkNotebook? = try InkNotebook(directory: directory) { bytes, url in
+            let decoded = try PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any]
+            if failPublication, (decoded?["order"] as? [String])?.count == 3, decoded?["pendingCreation"] == nil {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try bytes.write(to: url, options: .atomic)
+        }
+        try await notebook?.resume(blank: Data([1]))
+        guard let first = notebook?.active else { throw InkCheckFailure.assertion("missing original page A") }
+        try await notebook?.create(blank: Data([2]))
+        guard let second = notebook?.active else { throw InkCheckFailure.assertion("missing original page B") }
+        let originals = [first.uuidString, second.uuidString]
+
+        for _ in 0..<2 {
+            do {
+                try await notebook?.create(blank: Data([3]))
+                throw InkCheckFailure.assertion("publication should have failed")
+            } catch let error as CocoaError where error.code == .fileWriteNoPermission {}
+            let listed = notebook?.state(saving: false)["pages"] as? [[String: String]]
+            try require(listed?.map { $0["id"] } == originals && notebook?.active == second,
+                        "failed attempts leave the original order and selection")
+        }
+        let raw = try await notebook?.pages.list() ?? []
+        try require(raw.count == 3, "a single reserved file exists before final index publication")
+        guard let reserved = raw.first(where: { $0 != first && $0 != second }) else {
+            throw InkCheckFailure.assertion("missing reservation")
+        }
+        if reopenBeforeRetry {
+            notebook = nil
+            notebook = try InkNotebook(directory: directory)
+            try await notebook?.resume(blank: Data())
+            let listed = notebook?.state(saving: false)["pages"] as? [[String: String]]
+            try require(listed?.map { $0["id"] } == originals && notebook?.active == second,
+                        "reopen does not import the reserved page")
+        }
+        failPublication = false
+        try await notebook?.create(blank: Data([4]))
+        try require(try await notebook?.pages.list() == raw, "retry reuses the reserved identity")
+        try require(notebook?.active == reserved, "retry selects exactly the reserved page")
+        try require(notebook?.pages.snapshot(for: reserved)?.archive == Data([3]), "retry preserves staged bytes")
+        notebook = nil
+
+        let reopened = try InkNotebook(directory: directory)
+        try await reopened.resume(blank: Data())
+        let listed = reopened.state(saving: false)["pages"] as? [[String: String]]
+        try require(listed?.map { $0["id"] } == originals + [reserved.uuidString], "one new page on reopen")
+        try require(try await reopened.pages.open(first).archive == Data([1]), "preserve A's original ink")
+        try require(try await reopened.pages.open(second).archive == Data([2]), "preserve B's original ink")
+    }
+
+    @MainActor
+    static func checkNavigationWhileInkIsPending(at directory: URL) async throws {
+        let notebook = try InkNotebook(directory: directory)
+        try await notebook.resume(blank: Data())
+        guard let a = notebook.active else { throw InkCheckFailure.assertion("missing page A") }
+        try await notebook.create(blank: Data())
+        guard let b = notebook.active else { throw InkCheckFailure.assertion("missing page B") }
+        try notebook.select(a)
+        _ = try await notebook.pages.open(b) // The destination may finish loading before a final callback.
+        let stale = try needed(notebook.pages.replace(Data([1]), on: a))
+        let latest = try needed(notebook.pages.replace(Data([2]), on: a))
+        do {
+            try notebook.select(b)
+            throw InkCheckFailure.assertion("late bytes must stop navigation until saved")
+        } catch InkNotebookError.unsavedInk {}
+        do {
+            try await notebook.create(blank: Data())
+            throw InkCheckFailure.assertion("unsaved ink must stop new-page navigation")
+        } catch InkNotebookError.unsavedInk {}
+        try require(notebook.active == a && notebook.pages.snapshot(for: a)?.archive == Data([2]),
+                    "latest ink remains selected and visible in the model")
+        try require(try await !notebook.pages.persist(stale), "stale callback work is refused")
+        try require(try await notebook.pages.persist(latest), "latest callback is saved")
+        try notebook.select(b)
+        try require(notebook.pages.snapshot(for: b)?.archive == Data(), "navigation leaves unrelated ink unchanged")
+        print("PASS late callback bytes block navigation until saved")
     }
 
     @MainActor

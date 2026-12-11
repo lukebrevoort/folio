@@ -62,13 +62,17 @@ final class FolioInkModule: ExactModule {
         MainActor.assumeIsolated {
             let op = request["op"] as? String
             if op == "state", let notebook {
-                reply.send(notebook.state(saving: savingPage == notebook.active))
+                reply.send(notebook.state(saving: savingPage != nil))
                 return
             }
             let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
             let tool = PenSettings(request: request["tool"])
             let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
             if pausesInk {
+                if surface?.allowsTransition == false {
+                    reply.send(["ok": false, "error": "Finish the current stroke and try again."])
+                    return
+                }
                 surface?.capture()
                 inputLocks += 1
                 surface?.updateInput()
@@ -94,7 +98,10 @@ final class FolioInkModule: ExactModule {
                     if op == "state" {
                         reply.fail("Folio couldn’t open its local notebook.")
                     } else {
-                        reply.send(["ok": false, "error": (error as? WritingRefusal)?.message ?? "Folio couldn’t save that change."])
+                        let message = error is InkNotebookError
+                            ? "Retry the unsaved ink before leaving this page."
+                            : (error as? WritingRefusal)?.message ?? "Folio couldn’t save that change."
+                        reply.send(["ok": false, "error": message])
                     }
                 }
             }
@@ -105,10 +112,6 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func perform(_ op: String, pageID: UUID, tool: PenSettings?, notebook: InkNotebook) async throws {
-        if (op == "openPage" || op == "newPage"),
-           let active = notebook.active, notebook.pages.snapshot(for: active)?.pending == true {
-            throw WritingRefusal("Retry the unsaved ink before leaving this page.")
-        }
         if op == "openPage" {
             guard notebook.contains(pageID) else { throw WritingRefusal("That page is unavailable.") }
             let page = try await notebook.pages.open(pageID)
@@ -127,13 +130,17 @@ final class FolioInkModule: ExactModule {
         case "undo", "redo":
             let edit = op == "undo" ? notebook.pages.undo(on: pageID) : notebook.pages.redo(on: pageID)
             if let edit, let page = notebook.pages.snapshot(for: pageID) {
-                surface?.restore(try decodeDrawing(page.archive), pageID: pageID)
+                surface?.replaceDrawing(try decodeDrawing(page.archive), pageID: pageID)
                 try await persist(edit, in: notebook)
             }
         case "retry":
-            try await saving(pageID) {
-                guard try await notebook.pages.retry(pageID) else {
-                    throw WritingRefusal("There is no current unsaved edit to retry.")
+            let pending = notebook.pages.pendingPageIDs
+            guard !pending.isEmpty else { throw WritingRefusal("There is no current unsaved edit to retry.") }
+            for id in pending {
+                try await saving(id) {
+                    guard try await notebook.pages.retry(id) else {
+                        throw WritingRefusal("A newer edit needs saving. Try again.")
+                    }
                 }
             }
         case "saveTool":
@@ -147,10 +154,9 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func edited(_ archive: Data, pageID: UUID) {
-        enqueue { [self] result in
-            guard let notebook = try? result.get(),
-                  let edit = notebook.pages.replace(archive, on: pageID) else { return }
-            // The pending archive remains visible. The writing resource reports the failure.
+        guard let notebook, let edit = notebook.pages.replace(archive, on: pageID) else { return }
+        // Stage callback bytes immediately, even if a prior operation is suspended on disk.
+        enqueue { [self] _ in
             try? await persist(edit, in: notebook)
         }
     }
@@ -228,6 +234,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var requestedID: UUID?
     private var lastArchive: Data?
     private var usingTool = false
+    private var settling = false
+    private var settleGeneration = 0
+    var allowsTransition: Bool { !usingTool && !settling }
     private var style: [String: String] = [:]
     private var toolNeedsUpdate = false
     private var tool: any PKTool = PKInkingTool(.pen, color: .black, width: 3)
@@ -256,23 +265,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if requestedID != pageID {
             let drawing = try decodeDrawing(snapshot.archive)
             capture()
-            canvas?.delegate = nil
-            canvas?.removeFromSuperview()
-            usingTool = false
-            let nextCanvas = InkCanvas(frame: bounds)
-            nextCanvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            nextCanvas.backgroundColor = .clear
-            #if targetEnvironment(simulator)
-            nextCanvas.drawingPolicy = .anyInput
-            #else
-            nextCanvas.drawingPolicy = .pencilOnly
-            #endif
-            nextCanvas.tool = tool
-            canvas = nextCanvas
-            pageID = requestedID
-            restore(drawing, pageID: requestedID)
-            addSubview(nextCanvas)
-            toolNeedsUpdate = false
+            install(drawing, pageID: requestedID)
         }
 
         applyTool()
@@ -294,13 +287,34 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         module.detach(self)
     }
 
-    func restore(_ drawing: PKDrawing, pageID: UUID) {
-        guard let canvas, self.pageID == pageID else { return }
-        canvas.delegate = nil
-        canvas.drawing = drawing
-        canvas.undoManager?.removeAllActions()
-        lastArchive = canvas.drawing.dataRepresentation()
-        canvas.delegate = self
+    func replaceDrawing(_ drawing: PKDrawing, pageID: UUID) {
+        guard self.pageID == pageID else { return }
+        install(drawing, pageID: pageID)
+        updateInput()
+    }
+
+    private func install(_ drawing: PKDrawing, pageID: UUID) {
+        canvas?.delegate = nil
+        canvas?.removeFromSuperview()
+        usingTool = false
+        settling = false
+        settleGeneration += 1
+        let next = InkCanvas(frame: bounds)
+        next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        next.backgroundColor = .clear
+        #if targetEnvironment(simulator)
+        next.drawingPolicy = .anyInput
+        #else
+        next.drawingPolicy = .pencilOnly
+        #endif
+        next.tool = tool
+        next.drawing = drawing
+        lastArchive = next.drawing.dataRepresentation()
+        canvas = next
+        self.pageID = pageID
+        next.delegate = self
+        addSubview(next)
+        toolNeedsUpdate = false
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
@@ -308,18 +322,32 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        if canvasView === canvas, !usingTool { capture() }
+        guard canvasView === canvas, !usingTool else { return }
+        capture()
+        settleStroke()
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         guard canvasView === canvas else { return }
         usingTool = false
         capture()
+        settleStroke()
         applyTool()
     }
 
+    private func settleStroke() {
+        settleGeneration += 1
+        let generation = settleGeneration
+        settling = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.settleGeneration == generation, !self.usingTool else { return }
+            self.capture()
+            self.settling = false
+        }
+    }
+
     func capture() {
-        guard let canvas, let pageID, module.acceptsInk(on: pageID) else { return }
+        guard let canvas, let pageID else { return }
         let archive = canvas.drawing.dataRepresentation()
         guard archive != lastArchive else { return }
         lastArchive = archive

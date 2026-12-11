@@ -35,20 +35,27 @@ struct PenSettings: Codable, Equatable {
     var reply: [String: Any] { ["color": color, "width": width, "custom": custom, "recents": recents] }
 }
 
+enum InkNotebookError: Error { case unsavedInk }
+
 @MainActor
 final class InkNotebook {
     private struct Index: Codable, Equatable {
         var order: [UUID] = []
         var active: UUID?
+        var pendingCreation: UUID?
         var tool: PenSettings = .initial
     }
 
     let pages: InkPages
     private let indexURL: URL
     private var index: Index
+    private let writeIndex: (Data, URL) throws -> Void
     var active: UUID? { index.active }
 
-    init(directory: URL) throws {
+    init(directory: URL, writeIndex: @escaping (Data, URL) throws -> Void = {
+        try $0.write(to: $1, options: .atomic)
+    }) throws {
+        self.writeIndex = writeIndex
         pages = try InkPages(directory: directory.appendingPathComponent("folio-pages", isDirectory: true))
         indexURL = directory.appendingPathComponent("folio-notebook.plist")
         do {
@@ -61,23 +68,40 @@ final class InkNotebook {
     func resume(blank: Data) async throws {
         let ids = try await pages.list()
         var next = index
-        for id in ids where !next.order.contains(id) { next.order.append(id) }
-        if next.order.isEmpty { next.order.append(try await pages.create(archive: blank)) }
+        for id in ids where id != next.pendingCreation && !next.order.contains(id) { next.order.append(id) }
+        if next.order.isEmpty {
+            try await create(blank: blank)
+            return
+        }
         if next.active == nil { next.active = next.order.first }
         if next != index { try save(next) }
     }
 
     func create(blank: Data) async throws {
-        let id = try await pages.create(archive: blank)
+        try ensureSaved()
+        let id = index.pendingCreation ?? UUID()
+        if index.pendingCreation == nil {
+            var reserved = index
+            reserved.pendingCreation = id
+            try save(reserved)
+        }
+        try await pages.prepareCreation(id: id, archive: blank)
+        try ensureSaved()
         var next = index
         next.order.append(id)
         next.active = id
+        next.pendingCreation = nil
         try save(next)
+    }
+
+    func ensureSaved() throws {
+        if !pages.pendingPageIDs.isEmpty { throw InkNotebookError.unsavedInk }
     }
 
     func contains(_ id: UUID) -> Bool { index.order.contains(id) }
 
     func select(_ id: UUID) throws {
+        try ensureSaved()
         var next = index
         next.active = id
         if next != index { try save(next) }
@@ -91,7 +115,7 @@ final class InkNotebook {
 
     func state(saving: Bool) -> [String: Any] {
         let snapshot = active.flatMap(pages.snapshot(for:))
-        let pending = snapshot?.pending ?? false
+        let pending = !pages.pendingPageIDs.isEmpty
         return [
             "ready": true, "error": "",
             "pages": index.order.enumerated().map { ["id": $0.element.uuidString, "title": "Page \($0.offset + 1)"] },
@@ -104,7 +128,7 @@ final class InkNotebook {
     private func save(_ next: Index) throws {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        try encoder.encode(next).write(to: indexURL, options: .atomic)
+        try writeIndex(encoder.encode(next), indexURL)
         index = next
     }
 }
