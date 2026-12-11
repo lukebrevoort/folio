@@ -43,7 +43,8 @@ const runner = await openTouches({
   appId: "com.lukebrevoort.folio",
   foldable: false,
 });
-await runner.end();
+const teardownError = await runner.end();
+if (teardownError) throw teardownError;
 JS
 
 if [[ $status == 0 ]]; then
