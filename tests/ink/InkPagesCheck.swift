@@ -47,6 +47,9 @@ struct InkPagesCheck {
         try await checkCreationFailure(at: root.appendingPathComponent("create-retry"), reopenBeforeRetry: false)
         try await checkCreationFailure(at: root.appendingPathComponent("create-reopen"), reopenBeforeRetry: true)
         print("PASS failed page publication has no ghost page on retry or reopen")
+        try await checkInterruptedFirstPage(at: root.appendingPathComponent("first-page"))
+        try await checkRejectedDrawing(at: root.appendingPathComponent("drawing"))
+        try await checkEmptyIndex(at: root.appendingPathComponent("empty-index"))
         try await checkMissingSelection(at: root.appendingPathComponent("missing"))
         try await checkLibrary(at: root.appendingPathComponent("library"))
         try await checkNavigationWhileInkIsPending(at: root.appendingPathComponent("navigation"))
@@ -155,6 +158,87 @@ struct InkPagesCheck {
         try require(listed?.map { $0["id"] } == originals + [reserved.uuidString], "one new page on reopen")
         try require(try await reopened.pages.open(first).archive == Data([1]), "preserve A's original ink")
         try require(try await reopened.pages.open(second).archive == Data([2]), "preserve B's original ink")
+    }
+
+    @MainActor
+    static func checkRejectedDrawing(at directory: URL) async throws {
+        let id: UUID
+        do {
+            let seed = try InkNotebook(directory: directory)
+            try await seed.resume(blank: Data([1]))
+            guard let selected = seed.active else { throw InkCheckFailure.assertion("fresh page") }
+            id = selected
+            try require(try await seed.pages.list() == [id], "one new page")
+            print("PASS fresh notebook creates one selected page")
+        }
+        let file = directory.appendingPathComponent("folio-pages/\(id.uuidString).folio-page")
+        let valid = try Data(contentsOf: file)
+        var record = try PropertyListSerialization.propertyList(from: valid, format: nil) as! [String: Any]
+        record["ink"] = Data([0])
+        let rejected = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+        try rejected.write(to: file)
+        let book = try InkNotebook(directory: directory)
+        try await book.resume(blank: Data())
+        func validate(_ bytes: Data) throws {
+            if bytes != Data([1]) { throw InkCheckFailure.assertion("invalid synthetic drawing") }
+        }
+        await book.checkResume(validate: validate)
+        try require(book.state(saving: false)["active"] as? String == "", "invalid drawing requires recovery")
+        try valid.write(to: file)
+        try await book.enterWriter(pageID: id, recover: true, validate: validate)
+        try require(book.pages.snapshot(for: id)?.archive == Data([1]), "same-session restore")
+        print("PASS restored drawing opens on explicit retry without restart")
+
+        try book.showLibrary(pageID: id)
+        try rejected.write(to: file)
+        do {
+            try await book.enterWriter(pageID: id) { _ in }
+            throw InkCheckFailure.assertion("warm divergence must be refused even for decodable bytes")
+        } catch InkNotebook.NavigationError.unavailable {}
+        try require(book.pages.snapshot(for: id)?.archive == Data([1]), "keep trusted bytes")
+        print("PASS divergent durable bytes cannot replace a validated warm page")
+    }
+
+    @MainActor
+    static func checkEmptyIndex(at directory: URL) async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let index = directory.appendingPathComponent("folio-notebook.plist")
+        let record: [String: Any] = ["order": [String](), "active": UUID().uuidString, "tool": PenSettings.initial.reply]
+        let before = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+        try before.write(to: index)
+        let book = try InkNotebook(directory: directory)
+        var refused = false
+        do { try await book.resume(blank: Data()) } catch { refused = true }
+        try require(try Data(contentsOf: index) == before, "empty catalog index was rewritten")
+        try require(try await book.pages.list().isEmpty, "empty catalog gained a replacement page")
+        try require(refused, "corrupt catalog requires explicit recovery")
+        print("PASS stale active with empty order refused, index byte-identical and no replacement page")
+    }
+
+    @MainActor
+    static func checkInterruptedFirstPage(at directory: URL) async throws {
+        let index = directory.appendingPathComponent("folio-notebook.plist")
+        let reserved: UUID
+        do {
+            var writes = 0
+            let seed = try InkNotebook(directory: directory) { bytes, url in
+                writes += 1
+                if writes == 2 { throw CocoaError(.fileWriteUnknown) }
+                try bytes.write(to: url)
+            }
+            do {
+                try await seed.resume(blank: Data([7]))
+                throw InkCheckFailure.assertion("expected interrupted first page")
+            } catch let error as CocoaError where error.code == .fileWriteUnknown {}
+            let record = try PropertyListSerialization.propertyList(from: Data(contentsOf: index), format: nil) as! [String: Any]
+            reserved = UUID(uuidString: record["pendingCreation"] as! String)!
+        }
+        let book = try InkNotebook(directory: directory)
+        try await book.resume(blank: Data([9]))
+        try require(try await book.pages.list() == [reserved], "reuse reservation")
+        try require(book.active == reserved && book.pages.snapshot(for: reserved)?.archive == Data([7]),
+                    "keep original first archive")
+        print("PASS interrupted first-page publication resumes same UUID and bytes")
     }
 
     @MainActor

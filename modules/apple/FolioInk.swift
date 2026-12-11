@@ -97,7 +97,9 @@ final class FolioInkModule: ExactModule {
                         reply.send(["ok": false, "error": "Missing writing action or page."])
                     }
                 } catch {
-                    if op == "state" {
+                    if op == "state", error is InkNotebook.EmptyCatalog {
+                        reply.send(["catalogRecoveryRequired": true])
+                    } else if op == "state" {
                         reply.fail("Folio couldn’t open its local notebook.")
                     } else {
                         let message = error is InkNotebookError
@@ -136,8 +138,7 @@ final class FolioInkModule: ExactModule {
         guard !notebook.inLibrary else { throw WritingRefusal("Open the notebook first.") }
         if op == "openPage" {
             guard notebook.contains(pageID) else { throw WritingRefusal("That page is unavailable.") }
-            let page = try await notebook.pages.openDurable(pageID)
-            _ = try decodeDrawing(page.archive)
+            try await notebook.pages.openDurable(pageID) { _ = try decodeDrawing($0) }
             try notebook.select(pageID)
             surface?.updateInput()
             changed()

@@ -48,6 +48,7 @@ final class InkNotebook {
 
     let pages: InkPages
     private let indexURL: URL
+    private let openedExistingIndex: Bool
     private var index: Index
     private let writeIndex: (Data, URL) throws -> Void
     var active: UUID? { index.active }
@@ -65,7 +66,7 @@ final class InkNotebook {
     func checkResume(validate: (Data) throws -> Void) async {
         guard let id = active, contains(id) else { needsRecovery = true; return }
         do {
-            try validate(try await pages.openDurable(id).archive)
+            try await pages.openDurable(id, validate: validate)
             needsRecovery = false
         } catch {
             needsRecovery = true
@@ -77,7 +78,7 @@ final class InkNotebook {
         guard inLibrary, recover == needsRecovery, contains(pageID),
               recover || pageID == active else { throw NavigationError.stalePage }
         do {
-            try validate(try await pages.openDurable(pageID).archive)
+            try await pages.openDurable(pageID, validate: validate)
         } catch {
             if inLibrary { needsRecovery = true }
             throw NavigationError.unavailable
@@ -106,16 +107,23 @@ final class InkNotebook {
         indexURL = directory.appendingPathComponent("folio-notebook.plist")
         do {
             index = try PropertyListDecoder().decode(Index.self, from: Data(contentsOf: indexURL))
+            openedExistingIndex = true
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             index = Index()
+            openedExistingIndex = false
         }
     }
+
+    struct EmptyCatalog: Error {}
 
     func resume(blank: Data) async throws {
         let ids = try await pages.list()
         var next = index
         for id in ids where id != next.pendingCreation && !next.order.contains(id) { next.order.append(id) }
         if next.order.isEmpty {
+            // Interrupted first creation reserves a UUID before publishing any selection.
+            let interrupted = index.pendingCreation != nil && index.active == nil
+            guard !openedExistingIndex || interrupted else { throw EmptyCatalog() }
             try await create(blank: blank)
             return
         }

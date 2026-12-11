@@ -55,3 +55,12 @@ test('native refusal and transport failure cannot become successful saves', asyn
   assert.equal((await call('writingState', ['ios'], broken)).ready, false);
   assert.equal((await command('unknown', 'b', refused)).ok, false);
 });
+
+test('empty catalog offers recovery without presenting a replacement page', async () => {
+  const native = { available: true, watch() {}, later: () => ({ catalogRecoveryRequired: true }) };
+  const recovery = await call('writingState', ['ios'], native);
+  assert.equal(recovery.ready, false);
+  assert.equal(recovery.active, '');
+  assert.deepEqual(recovery.pages, []);
+  assert.match(recovery.error, /Restore the notebook files, then try again/);
+});
