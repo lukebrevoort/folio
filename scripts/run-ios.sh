@@ -16,7 +16,7 @@ esac
 # reusing the merged PageStore implementation without another maintained copy.
 stage="$root/.exact/folio-ios"
 mkdir -p "$stage/modules/apple" "$stage/assets"
-cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
+cp "$root/"{app.contract,toolbar.contract,library.contract,app.json,app.ts} "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
@@ -99,7 +99,7 @@ fi
 # native tests request it. Ink still needs real Simulator touch below.
 replies=$(bun "$exact/scripts/agent.mjs" ios --app "$stage" --json --touch agent \
   --storage folio-mount-check --reset-storage \
-  'clock data' 'clock until state writing.canvasMounted == true within 5000' \
+  'clock data' 'tap library-continue' 'clock data' 'clock until state writing.canvasMounted == true within 5000' \
   'state writing' 'screenshot ".exact/folio-capture/mounted.png"' \
   'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000' \
   'clock until state writing.canvasMounted == true within 5000' 'state writing' \

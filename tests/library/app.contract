@@ -87,7 +87,7 @@ component App
         text `${dispatches}` testId="dispatch-count"
         text (match opened { case some(id) => id, case none => "" }) testId="opened"
       else
-        NotebookLibrary(items=snapshot, positions=positions, recentID=recent, folderID=location, browse=browse, openNotebook=enter, createNotebook=newBook, createFolder=newFolder, renameItem=rename, moveItem=move)
+        NotebookLibrary(canManage=true, items=snapshot, positions=positions, recentID=recent, folderID=location, browse=browse, openNotebook=enter, createNotebook=newBook, createFolder=newFolder, renameItem=rename, moveItem=move)
         text request testId="request"
         row flex-wrap="wrap" gap=4
           button "Clear" press=clearSample testId="clear" min-height=48 min-width=52

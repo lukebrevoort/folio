@@ -1,6 +1,9 @@
 test "A native canvas drag stays with its page through undo and switching" on ios
   rotate portrait
   clock data
+  expect tree has "library-continue"
+  tap "library-continue"
+  clock data
   clock until state writing.canvasMounted == true within 5000
   expect state writing.canvasMounted == true
   expect text "pages" == "Page 1"
@@ -41,7 +44,14 @@ test "A native canvas drag stays with its page through undo and switching" on io
   expect enabled "undo"
   expect state writing.visibleStrokeCount == 2
   expect tree missing "unsaved-ink"
+  tap "library-home"
+  clock data
+  expect tree has "library-continue"
+  expect tree missing "folio-ink"
   reload
+  clock data
+  tap "library-continue"
+  clock data
   clock until state writing.canvasMounted == true within 5000
   expect text "pages" == "Page 1"
   expect state writing.visibleStrokeCount == 2

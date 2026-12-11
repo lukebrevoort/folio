@@ -17,6 +17,7 @@ fn resumeNumber(positions: ReadingPosition[], book: LibraryItem): number = match
 
 component NotebookLibrary
   props
+    canManage: bool
     items: LibraryItem[]
     folderID: option<string>
     positions: ReadingPosition[]
@@ -84,7 +85,7 @@ component NotebookLibrary
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color="light-dark(#285348, #c1e5d4)" font-size=17
         row gap=12 align-items="center"
           text heading testId="library-title" flex=1 min-width=0 font-size=30 font-weight=700 color="light-dark(#23372f, #eff5ee)" overflow-wrap="anywhere"
-          if current != none or folderID == none
+          if canManage and (current != none or folderID == none)
             button "+" press=toggleCreate testId="library-add" aria-label="Create notebook or folder" aria-expanded=creating width=48 height=48 font-size=26 appearance="none" border-radius=24 background-color="#285c50" color="#ffffff"
         if current == none and folderID != none
           text "This folder is no longer available." role="status" testId="library-unavailable"
@@ -119,7 +120,8 @@ component NotebookLibrary
                       column flex=1 min-width=0 gap=4
                         text item.title testId=`library-name-${item.id}` font-size=17 font-weight=600 overflow-wrap="anywhere" color="light-dark(#22332b, #f3f6ef)"
                         text (item.kind == "folder" ? "Folder" : item.pageIDs.length == 0 ? "New notebook" : item.pageIDs.length == 1 ? "1 page" : `${item.pageIDs.length} pages`) testId=`library-detail-${item.id}` font-size=14 color="light-dark(#58685f, #becbc2)"
-                    button "•••" press=toggleMenu(item.id) testId=`library-more-${item.id}` aria-label=`Actions for ${item.title}` aria-expanded=(menu == some(item.id)) width=48 height=48 appearance="none" background-color="transparent" color="light-dark(#285348, #e8f4e9)"
+                    if canManage
+                      button "•••" press=toggleMenu(item.id) testId=`library-more-${item.id}` aria-label=`Actions for ${item.title}` aria-expanded=(menu == some(item.id)) width=48 height=48 appearance="none" background-color="transparent" color="light-dark(#285348, #e8f4e9)"
                   if menu == some(item.id)
                     row gap=8 flex-wrap="wrap" justify-content="flex-end"
                       button "Rename" press=rename(item.id) aria-label=`Rename ${item.title}` testId=`library-rename-${item.id}` min-height=48 min-width=88

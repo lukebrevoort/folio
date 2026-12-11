@@ -4,6 +4,7 @@ export const grants = '';
 
 const offline = (error: string): Result<'writingState'> => ({
   ready: false,
+  inLibrary: false,
   canvasMounted: false,
   visibleStrokeCount: 0,
   error,
@@ -16,7 +17,7 @@ const offline = (error: string): Result<'writingState'> => ({
   canRedo: false,
 });
 
-const operations = new Set(['newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
+const operations = new Set(['recoverPage', 'continueWriting', 'libraryHome', 'newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
 
 export const sources: Sources = {
   async writingState([platform], _store, _storage, native) {

@@ -12,7 +12,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/folio-organizer.XXXXXXXX")
 work=$(cd "$work" && pwd -P)
 stage="$work/source"
 mkdir -p "$stage/modules/apple" "$stage/assets"
-cp app.contract app.ts toolbar.contract app.json "$stage/"
+cp app.contract app.ts toolbar.contract library.contract app.json "$stage/"
 cp assets/folio-app-icon.png "$stage/assets/"
 cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
 export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0

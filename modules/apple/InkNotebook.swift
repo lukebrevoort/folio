@@ -51,6 +51,52 @@ final class InkNotebook {
     private var index: Index
     private let writeIndex: (Data, URL) throws -> Void
     var active: UUID? { index.active }
+    private(set) var inLibrary = true
+
+    // Navigation is session-only. The selected page remains the sole resume cursor.
+    private var needsRecovery = false
+
+    func showLibrary(pageID: UUID) throws {
+        try ensureSaved()
+        guard !inLibrary, pageID == active else { throw NavigationError.stalePage }
+        inLibrary = true
+    }
+
+    func checkResume(validate: (Data) throws -> Void) async {
+        guard let id = active, contains(id) else { needsRecovery = true; return }
+        do {
+            try validate(try await pages.openDurable(id).archive)
+            needsRecovery = false
+        } catch {
+            needsRecovery = true
+        }
+    }
+
+    func enterWriter(pageID: UUID, recover: Bool = false, validate: (Data) throws -> Void) async throws {
+        try ensureSaved()
+        guard inLibrary, recover == needsRecovery, contains(pageID),
+              recover || pageID == active else { throw NavigationError.stalePage }
+        do {
+            try validate(try await pages.openDurable(pageID).archive)
+        } catch {
+            if inLibrary { needsRecovery = true }
+            throw NavigationError.unavailable
+        }
+        try ensureSaved()
+        guard inLibrary else { throw NavigationError.stalePage }
+        if recover { try select(pageID) }
+        needsRecovery = false
+        inLibrary = false
+    }
+
+    enum NavigationError: Error { case stalePage, unavailable }
+
+    func stageCapture(_ archive: Data, on id: UUID) -> InkPages.Edit? {
+        guard let edit = pages.replace(archive, on: id) else { return nil }
+        // A late detach callback must leave the retry affordance reachable.
+        inLibrary = false
+        return edit
+    }
 
     init(directory: URL, writeIndex: @escaping (Data, URL) throws -> Void = {
         try $0.write(to: $1, options: .atomic)
@@ -73,7 +119,7 @@ final class InkNotebook {
             try await create(blank: blank)
             return
         }
-        if next.active == nil { next.active = next.order.first }
+        // Missing selection requires explicit recovery. Never infer a different resume page.
         if next != index { try save(next) }
     }
 
@@ -117,9 +163,9 @@ final class InkNotebook {
         let snapshot = active.flatMap(pages.snapshot(for:))
         let pending = !pages.pendingPageIDs.isEmpty
         return [
-            "ready": true, "canvasMounted": canvasMounted, "visibleStrokeCount": visibleStrokeCount, "error": "",
+            "ready": true, "inLibrary": inLibrary, "canvasMounted": canvasMounted, "visibleStrokeCount": visibleStrokeCount, "error": "",
             "pages": index.order.enumerated().map { ["id": $0.element.uuidString, "title": "Page \($0.offset + 1)"] },
-            "active": active?.uuidString ?? "",
+            "active": inLibrary && needsRecovery ? "" : active?.uuidString ?? "",
             "tool": index.tool.reply, "dirty": pending, "failed": pending && !saving,
             "canUndo": snapshot?.canUndo ?? false, "canRedo": snapshot?.canRedo ?? false,
         ]

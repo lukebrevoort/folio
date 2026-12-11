@@ -25,7 +25,7 @@ export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0
 unset EXACT_AGENT_STORAGE_FRESH SIMCTL_CHILD_EXACT_AGENT_STORAGE_FRESH
 
 first=(
-  'clock data' 'clock until state writing.canvasMounted == true within 5000'
+  'clock data' 'tap library-continue' 'clock data' 'clock until state writing.canvasMounted == true within 5000'
   'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000'
   'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000'
   'clock until state writing.canvasMounted == true within 5000'
@@ -115,7 +115,7 @@ snapshot > "$scratch/before.json"
 # The iOS driver terminates the running process when it launches. No reset here.
 reopen_status=0
 "${drive[@]}" --json --touch agent --storage "$store" \
-  'clock data' 'state writing' \
+  'clock data' 'state writing' 'tap library-continue' 'clock data' \
   'clock until state writing.canvasMounted == true within 5000' 'state writing' \
   > "$scratch/reopen.jsonl" 2> "$scratch/reopen.log" || reopen_status=$?
 
