@@ -28,7 +28,7 @@ function checkPreflight(scenario) {
       symlinkSync(process.execPath, join(bin, 'bun'));
     }
     const commands = {
-      uname: 'case "$1" in -s) echo Darwin;; -m) echo arm64;; *) exit 99;; esac',
+      uname: 'case "$1" in -sm) echo Darwin arm64;; *) exit 99;; esac',
       git: 'test "$3" = rev-parse && test "$4" = HEAD && echo 26396c4acb2ac22328b0f72f84af28f460e73c75',
       xcrun: `
 case "$*" in
@@ -52,12 +52,20 @@ esac`,
     writeFileSync(join(exact, 'host/apple/touches.mjs'), `
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const scenario = process.env.FOLIO_TOUCH_SCENARIO;
+function stall(name) {
+  if (scenario === name) {
+    console.error(process.env.MOCK_SECRET, process.env.MOCK_PRIVATE_PATH);
+    // A synchronous stall also proves the timer lives outside the driver.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  }
+}
 export function runnerKey(device) {
+  stall('runner-key-hang');
   if (scenario === 'compile-error') throw new Error(process.env.MOCK_PRIVATE_PATH);
   return { device, sdk: 'iphonesimulator', key: '0123456789abcdef' };
 }
@@ -66,6 +74,22 @@ export async function openTouches(options) {
   const log = join(tmpdir(), 'exact-touches-' + options.udid + '.log');
   appendFileSync(log, 'xctest start ' + process.env.MOCK_PRIVATE_PATH + '\\n');
   appendFileSync(process.env.FOLIO_TOUCH_TRACE, 'open\\n');
+  stall('open-hang');
+  if (scenario === 'invalid-progress') {
+    writeSync(3, process.env.MOCK_SECRET + '\\n');
+    await new Promise(() => setInterval(() => {}, 100));
+  }
+  if (scenario === 'outer-kill') {
+    const progress = join(dirname(process.argv[2]), 'watchdog.log');
+    for (let attempts = 0; attempts < 30; attempts++) {
+      if (readFileSync(progress, 'utf8').includes('Touch watchdog open started.')) {
+        process.kill(process.ppid, 'SIGKILL');
+        process.exit(1);
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw Error('Missing durable open phase');
+  }
   if (scenario === 'setup-error') throw new Error(process.env.MOCK_SECRET);
   if (scenario === 'phase-write-error') {
     // A directory at the log path forces a write error even for a privileged test user.
@@ -83,6 +107,7 @@ export async function openTouches(options) {
     async end() {
       appendFileSync(process.env.FOLIO_TOUCH_TRACE, 'end\\n');
       appendFileSync(log, 'xctest end ' + process.env.MOCK_SECRET + '\\n');
+      stall('teardown-hang');
       return scenario === 'teardown-error' ? new Error(process.env.MOCK_PRIVATE_PATH) : null;
     },
   };
@@ -102,6 +127,7 @@ export async function openTouches(options) {
         TMPDIR: scratch,
         MOCK_PRIVATE_PATH: privatePath,
         MOCK_SECRET: secret,
+        FOLIO_TOUCH_WATCHDOG_CAP_MS: '500',
       },
     });
     if (result.error) throw result.error;
@@ -113,7 +139,9 @@ export async function openTouches(options) {
     const evidence = join(parent, directories[0]);
     assert.equal(statSync(evidence).mode & 0o777, 0o700);
     const files = readdirSync(evidence).sort();
-    assert.deepEqual(files, ['driver.log', 'phases.log', 'xctest.log']);
+    assert.deepEqual(files, scenario === 'zero-driver'
+      ? ['driver.log', 'phases.log', 'xctest.log']
+      : ['driver.log', 'phases.log', 'watchdog.log', 'xctest.log']);
     for (const file of files) {
       const info = statSync(join(evidence, file));
       const replacedPhaseLog = scenario === 'phase-write-error' && file === 'phases.log';
@@ -123,6 +151,7 @@ export async function openTouches(options) {
     return {
       status: result.status, output, trace: readFileSync(trace, 'utf8'),
       driver: readFileSync(join(evidence, 'driver.log'), 'utf8'),
+      progress: scenario === 'zero-driver' ? '' : readFileSync(join(evidence, 'watchdog.log'), 'utf8'),
       xctest: readFileSync(join(evidence, 'xctest.log'), 'utf8'),
     };
   } finally {
@@ -166,4 +195,36 @@ test('phase write failure preserves the original hello error first', () => {
   assert.match(result.driver.slice(phaseWrite), /EISDIR/);
   assert.ok(!result.output.includes('handshake and teardown passed'));
   assert.ok(!result.output.includes('EISDIR'));
+});
+
+for (const phase of ['runner-key', 'open', 'teardown']) {
+  test(`parent times out a blocked ${phase} and keeps scrubbed progress`, () => {
+    const result = checkPreflight(`${phase}-hang`);
+    assert.equal(result.status, 124);
+    const started = `Touch watchdog ${phase} started.`;
+    const deadline = `Touch watchdog ${phase} timed out.`;
+    assert.ok(result.output.includes(started));
+    assert.ok(result.output.includes(deadline));
+    assert.ok(result.progress.endsWith(started + '\n' + deadline + '\n'));
+    assert.ok(!result.progress.includes(secret));
+    assert.ok(!result.progress.includes(privatePath));
+    assert.ok(result.driver.includes(secret));
+    assert.ok(result.driver.includes(privatePath));
+    assert.ok(!result.output.includes('handshake and teardown passed'));
+  });
+}
+
+test('unexpected progress bytes never escape the private worker', () => {
+  const result = checkPreflight('invalid-progress');
+  assert.equal(result.status, 1);
+  assert.ok(result.output.includes('Touch watchdog open invalid progress.'));
+  assert.ok(!result.progress.includes(secret));
+});
+
+test('the last phase survives an uncatchable loss of the supervisor', () => {
+  const result = checkPreflight('outer-kill');
+  assert.equal(result.status, 137);
+  assert.ok(result.output.includes('Touch watchdog open started.'));
+  assert.ok(result.progress.endsWith('Touch watchdog open started.\n'));
+  assert.ok(!result.output.includes('handshake and teardown passed'));
 });

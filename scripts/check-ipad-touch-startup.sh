@@ -15,24 +15,10 @@ scratch=
 trap 'if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi' EXIT
 
 prepare() {
-  if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-    printf '%s\n' 'Touch preflight requires an arm64 development Mac.' >&2
-    return 2
-  fi
   if [[ ! ${EXACT_SIM:-} =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
     printf '%s\n' 'Select the UUID of an already booted disposable iPad Simulator.' >&2
     return 2
   fi
-  EXACT_ROOT=$(cd -- "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout.}" && pwd -P) || return
-  export EXACT_ROOT
-  test "$(git -C "$EXACT_ROOT" rev-parse HEAD)" = 26396c4acb2ac22328b0f72f84af28f460e73c75 || return
-  test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1 || return
-  test "$(bun --version)" = 1.4.2 || return
-  xcrun simctl list devices booted --json | jq -e --arg id "$EXACT_SIM" '
-    [.devices[][] | select(.udid == $id and .state == "Booted" and (.name | startswith("iPad")))]
-    | length == 1
-  ' >/dev/null || return
-
   root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return
   scratch=$(mktemp -d) || return
   # Exact writes its XCTest output under os.tmpdir(). Keep that output outside
@@ -51,8 +37,8 @@ SIGN
 : > "$evidence/phases.log"
 status=0
 if prepare > "$evidence/driver.log" 2>&1; then
-  TMPDIR="$scratch" PATH="$scratch:$PATH" \
-    bun "$root/touch-startup.mjs" "$evidence/phases.log" >> "$evidence/driver.log" 2>&1 || status=$?
+  { TMPDIR="$scratch" PATH="$scratch:$PATH" \
+    bun "$root/touch-watchdog.mjs" "$evidence" || status=$?; } 2>> "$evidence/driver.log"
 else
   status=$?
   printf 'setup failed\n' > "$evidence/phases.log"
