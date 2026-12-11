@@ -2,6 +2,7 @@
   "name": "Folio",
   "id": "com.lukebrevoort.folio",
   "app": { "id": "com.lukebrevoort.folio", "name": "Folio" },
+  "icons": [{ "src": "assets/folio-app-icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }],
   "modules": [{ "tag": "folio-ink", "hosts": ["ios"] }],
   "host": { "ios": { "minimumOS": "17.0", "deviceFamily": ["ipad"] } },
   "deploy": { "store": { "ios": "0" } }
