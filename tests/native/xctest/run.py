@@ -96,7 +96,75 @@ def configuration(runner, bundle, app, store):
     }, "__xctestrun_metadata__": {"FormatVersion": 1}}
 
 
+RUN_PHASES = frozenset({
+    "configuration", "evidence-directory", "workspace", "toolchain", "simulator-inventory",
+    "simulator-create", "simulator-boot", "simulator-readiness", "pinned-sources",
+    "dependencies", "hermes", "folio-build", "verify-build", "install", "xctest-runner",
+    "xctest", "xctest-result",
+})
+CLEANUP_PHASES = frozenset({"simulator-cleanup", "workspace-cleanup"})
+
+
+class Progress:
+    def __init__(self):
+        self.active = None
+        self.last_attempted = "none"
+        self.last_completed = "none"
+        self.private_log = None
+
+    def start(self, phase):
+        if phase not in RUN_PHASES | CLEANUP_PHASES:
+            raise ValueError("Unknown harness phase")
+        self.complete()
+        self.active = phase
+        if phase in RUN_PHASES:
+            self.last_attempted = phase
+        print(f"PHASE {phase} started", flush=True)
+
+    def complete(self):
+        if self.active is not None:
+            print(f"PHASE {self.active} completed", flush=True)
+            if self.active in RUN_PHASES:
+                self.last_completed = self.active
+            self.active = None
+
+    def fail(self, error, *, outer=False):
+        if isinstance(error, subprocess.TimeoutExpired):
+            reason = "command-timeout"
+        elif isinstance(error, OSError):
+            reason = "filesystem-or-os"
+        elif isinstance(error, subprocess.CalledProcessError):
+            reason = "command-failed"
+        else:
+            reason = "validation-or-unexpected"
+        phase = self.active or "none"
+        label = "OUTER_FAILURE" if outer else "FAILURE"
+        print(f"{label} phase={phase} reason={reason} "
+              f"last-attempted={self.last_attempted} last-completed={self.last_completed}", flush=True)
+        self.active = None
+        self.record_private(f"{label} {phase}", error)
+
+    def record_private(self, label, error):
+        if self.private_log is not None:
+            try:
+                with self.private_log.open("ab") as log:
+                    log.write(f"\n{label}: {error!r}\n".encode(errors="backslashreplace"))
+            except OSError:
+                # Public phase data has already been written.
+                pass
+
+
 def run(parent, runtime, device_type):
+    progress = Progress()
+    try:
+        return run_native(parent, runtime, device_type, progress)
+    except Exception as error:
+        progress.fail(error, outer=True)
+        return 1
+
+
+def run_native(parent, runtime, device_type, progress):
+    progress.start("configuration")
     env = os.environ.copy()
     require(platform.system() == "Darwin" and platform.machine() == "arm64", "Requires arm64 macOS")
     require(not any(env.get(name) for name in (
@@ -110,12 +178,14 @@ def run(parent, runtime, device_type):
     )}
     require(re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-27-[01]", runtime), "Unsupported runtime")
     require(device_type.startswith("com.apple.CoreSimulator.SimDeviceType.iPad-"), "Expected iPad device type")
+    progress.start("evidence-directory")
     parent = parent.resolve(strict=True)
     require(parent.is_dir() and not parent.is_relative_to(REPO), "Evidence must be outside the checkout")
     evidence = Path(tempfile.mkdtemp(prefix="folio-xctest-", dir=parent))
-    phase = "prerequisites"
     simulator = None
     passed = False
+    progress.start("workspace")
+    progress.private_log = evidence / "failures.log"
     with tempfile.TemporaryDirectory(prefix="folio-xctest-build-") as directory, (
         evidence / "commands.log"
     ).open("w+b") as log:
@@ -139,6 +209,7 @@ def run(parent, runtime, device_type):
             command("codesign", "--force", "--sign", "-", *options, path)
 
         try:
+            progress.start("toolchain")
             require(command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version") == "27.1", "SDK mismatch")
             require(command("xcodebuild", "-version").splitlines()[0] == "Xcode 27.1", "Xcode mismatch")
             require(command("bun", "--version") == "1.4.2", "Bun mismatch")
@@ -147,7 +218,7 @@ def run(parent, runtime, device_type):
             sdk_platform = Path(command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-platform-path"))
             require(sdk_platform.name == "iPhoneSimulator.platform", "Wrong platform")
 
-            phase = "disposable-simulator"
+            progress.start("simulator-inventory")
             runtimes = json.loads(command("xcrun", "simctl", "list", "runtimes", "--json"))
             devices = json.loads(command("xcrun", "simctl", "list", "devicetypes", "--json"))
             supported = [
@@ -158,13 +229,16 @@ def run(parent, runtime, device_type):
             require(len(supported) == 1 and any(
                 device["identifier"] == device_type for device in devices["devicetypes"]
             ), "Required Simulator runtime and iPad combination unavailable")
+            progress.start("simulator-create")
             simulator = command("xcrun", "simctl", "create", "Folio XCTest Disposable", device_type, runtime)
             require(UUID.fullmatch(simulator), "Missing newly created device UUID")
+            progress.start("simulator-boot")
             command("xcrun", "simctl", "boot", simulator)
+            progress.start("simulator-readiness")
             command("xcrun", "simctl", "bootstatus", simulator, "-b", seconds=180)
             command("xcrun", "simctl", "ui", simulator, "appearance", "light")
 
-            phase = "pinned-build"
+            progress.start("pinned-sources")
             app_source, exact, output = scratch / "folio", scratch / "exact", scratch / "output"
             command("git", "clone", "--shared", "--no-checkout", REPO, app_source)
             command("git", "switch", "--detach", FOLIO, cwd=app_source)
@@ -185,14 +259,18 @@ def run(parent, runtime, device_type):
                 EXACT_UPDATE_TRUST="development",
                 HERMES_LEAN_SYS_MIRROR="https://github.com/expo/ibex2/releases/download",
             )
+            progress.start("dependencies")
             command("rustup", "toolchain", "install", "1.100.1", "--profile", "minimal",
                     "--component", "llvm-tools", "--target", "aarch64-apple-ios-sim", "--no-self-update", seconds=300)
             command("bun", "install", "--frozen-lockfile", cwd=exact, seconds=300)
             command("cargo", "+1.100.1", "fetch", "--locked", cwd=exact, seconds=300)
+            progress.start("hermes")
             command("cargo", "+1.100.1", "run", "--locked", "--manifest-path",
                     "vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml", "--",
                     "--target", "aarch64-apple-ios-sim", cwd=exact, seconds=600)
+            progress.start("folio-build")
             command("bash", app_source / "scripts/run-ios.sh", "--build-only", cwd=app_source, seconds=2400)
+            progress.start("verify-build")
             apps = []
             for candidate in output.rglob("*.app"):
                 info_file = candidate / "Info.plist"
@@ -209,7 +287,7 @@ def run(parent, runtime, device_type):
             signature = command("/usr/bin/codesign", "-dv", "--verbose=4", app, merge=True)
             require("Signature=adhoc" in signature.splitlines(), "Expected ad-hoc signature")
 
-            phase = "install"
+            progress.start("install")
             command("xcrun", "simctl", "install", simulator, app)
             installed = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "app"))
             require(hashlib.sha256((installed / executable).read_bytes()).hexdigest() == binary_sha, "Installed binary mismatch")
@@ -217,7 +295,7 @@ def run(parent, runtime, device_type):
             store = container / "Library/Application Support/exact" / BUNDLE / "data"
             require(not store.exists(), "Expected a fresh Folio app data store")
 
-            phase = "xctest-runner"
+            progress.start("xctest-runner")
             developer = sdk_platform / "Developer"
             runner = scratch / "FolioReopen-Runner.app"
             shutil.copytree(developer / "Library/Xcode/Agents/XCTRunner.app", runner, symlinks=True)
@@ -264,12 +342,13 @@ def run(parent, runtime, device_type):
             xctestrun = scratch / "FolioReopen.xctestrun"
             plist(xctestrun, configuration(runner, bundle, app, store))
 
-            phase = "draw-save-reopen"
+            progress.start("xctest")
             result = evidence / "FolioReopen.xcresult"
             command("xcodebuild", "test-without-building", "-xctestrun", xctestrun,
                     "-destination", f"id={simulator}", "-parallel-testing-enabled", "NO",
                     "-test-timeouts-enabled", "YES", "-maximum-test-execution-time-allowance", "120",
                     f"-only-testing:{TEST}", "-resultBundlePath", result, seconds=360)
+            progress.start("xctest-result")
             require(Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "data")) == container,
                     "Folio data container changed")
             installed = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "app"))
@@ -284,22 +363,26 @@ def run(parent, runtime, device_type):
             (evidence / "build-inputs.json").write_text(json.dumps({
                 "folio": FOLIO, "exact": EXACT, "binarySHA256": binary_sha, "runtime": runtime,
             }) + "\n")
+            progress.complete()
             passed = True
         except Exception as error:
-            log.write(f"\n{phase}: {error!r}\n".encode())
+            progress.fail(error)
         finally:
             if simulator and UUID.fullmatch(simulator):
+                progress.start("simulator-cleanup")
                 try:
                     try:
                         command("xcrun", "simctl", "shutdown", simulator, seconds=30)
                     except (subprocess.SubprocessError, OSError) as error:
-                        log.write(f"\nshutdown: {error!r}\n".encode())
+                        progress.record_private("Simulator shutdown", error)
                     command("xcrun", "simctl", "delete", simulator)
                 except Exception as error:
-                    log.write(f"\ncleanup: {error!r}\n".encode())
-                    phase, passed = "cleanup", False
+                    progress.fail(error)
+                    passed = False
+            progress.start("workspace-cleanup")
+    progress.complete()
     print("PASS: one committed stroke, same page and archive, visible ink after relaunch."
-          if passed else f"FAIL: {phase}. Inspect private evidence.")
+          if passed else "FAIL: Folio XCTest harness. See phase markers.", flush=True)
     return 0 if passed else 1
 
 
@@ -311,12 +394,14 @@ if __name__ == "__main__":
             sys.exit("Refused non-allowlisted signing")
         os.execv("/usr/bin/codesign", ["codesign", *sys.argv[1:]])
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__)
+    class PublicParser(argparse.ArgumentParser):
+        def error(self, message):
+            self.exit(2, "OUTER_FAILURE phase=configuration reason=invalid-arguments "
+                      "last-attempted=configuration last-completed=none\n")
+
+    parser = PublicParser(description=__doc__)
     parser.add_argument("--evidence-parent", type=Path, required=True)
     parser.add_argument("--runtime", required=True)
     parser.add_argument("--device-type", required=True)
     args = parser.parse_args()
-    try:
-        sys.exit(run(args.evidence_parent, args.runtime, args.device_type))
-    except (OSError, RuntimeError):
-        sys.exit("FAIL: prerequisites. Requires arm64 macOS and a private evidence parent.")
+    sys.exit(run(args.evidence_parent, args.runtime, args.device_type))

@@ -1,4 +1,6 @@
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import hashlib
+import io
 import json
 from pathlib import Path
 import plistlib
@@ -68,11 +70,22 @@ class HarnessFixtures(unittest.TestCase):
         self.assertEqual(test["UITargetAppPath"], str(paths[2]))
         self.assertEqual(test["TestingEnvironmentVariables"], {"FOLIO_XCTEST_STORE": str(paths[3])})
 
-    def check_simulator_failure(self, failure):
+    def check_simulator_failure(self, failure, *, cleanup_error=False):
         runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
         iPad = "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5"
         udid = "01234567-89AB-CDEF-0123-456789ABCDEF"
         calls = []
+        public, stderr = io.StringIO(), io.StringIO()
+        private = str(self.root / "private-fixture-secret")
+        real_workspace = tempfile.TemporaryDirectory
+
+        @contextmanager
+        def workspace(**kwargs):
+            with real_workspace(**kwargs) as directory:
+                yield directory
+            if cleanup_error:
+                raise OSError("temporary cleanup failed for " + private)
+
         responses = {
             ("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"): "27.1",
             ("xcodebuild", "-version"): "Xcode 27.1",
@@ -90,13 +103,22 @@ class HarnessFixtures(unittest.TestCase):
             ("xcrun", "simctl", "create", "Folio XCTest Disposable", iPad, runtime): udid,
         }
 
-        def fake_command(args, **_):
+        def fake_command(args, **kwargs):
             args = tuple(args)
             calls.append(args)
             operation = args[2] if args[:2] == ("xcrun", "simctl") else None
+            if failure == "hermes-timeout":
+                if args[:3] == ("cargo", "+1.100.1", "run"):
+                    self.assertTrue(public.getvalue().endswith("PHASE hermes started\n"))
+                    raise subprocess.TimeoutExpired([private], 600, output=b"private-command-output")
+                if args == ("git", "rev-parse", "HEAD"):
+                    pin = run.FOLIO if kwargs["cwd"].name == "folio" else run.EXACT
+                    return subprocess.CompletedProcess(args, 0, pin.encode())
+                if args[0] in ("git", "bash", "rustup", "bun", "cargo") and args not in responses:
+                    return subprocess.CompletedProcess(args, 0, b"")
             if operation == failure:
                 return subprocess.CompletedProcess(args, 1, b"")
-            if args not in responses and operation not in ("boot", "bootstatus", "shutdown", "delete"):
+            if args not in responses and operation not in ("boot", "bootstatus", "ui", "shutdown", "delete"):
                 self.fail(f"Unexpected command after failing prerequisite: {args}")
             return subprocess.CompletedProcess(args, 0, responses.get(args, "").encode())
 
@@ -104,18 +126,59 @@ class HarnessFixtures(unittest.TestCase):
             run.platform, "machine", return_value="arm64"
         ), patch.dict(run.os.environ, {"PATH": "/mock/bin"}, clear=True), patch.object(
             run.subprocess, "run", side_effect=fake_command
-        ):
+        ), patch.object(run.tempfile, "TemporaryDirectory", side_effect=workspace), redirect_stdout(
+            public
+        ), redirect_stderr(stderr):
             self.assertEqual(run.run(self.root, runtime, iPad), 1)
 
-        self.assertFalse(any("hermes-lean-sys-installer" in arg for call in calls for arg in call))
+        if failure != "hermes-timeout":
+            self.assertFalse(any("hermes-lean-sys-installer" in arg for call in calls for arg in call))
         self.assertFalse(any(arg.endswith("run-ios.sh") for call in calls for arg in call))
         self.assertEqual(
             [call[2] for call in calls if call[:2] == ("xcrun", "simctl") and call[2] != "list"],
             {"runtime": [], "create": ["create"], "boot": ["create", "boot", "shutdown", "delete"],
-             "bootstatus": ["create", "boot", "bootstatus", "shutdown", "delete"]}[failure],
+             "bootstatus": ["create", "boot", "bootstatus", "shutdown", "delete"],
+             "hermes-timeout": ["create", "boot", "bootstatus", "ui", "shutdown", "delete"]}[failure],
         )
-        if failure in ("boot", "bootstatus"):
+        if failure in ("boot", "bootstatus", "hermes-timeout"):
             self.assertEqual(calls[-2:], [("xcrun", "simctl", "shutdown", udid), ("xcrun", "simctl", "delete", udid)])
+
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertNotIn(str(self.root), public.getvalue())
+        self.assertNotIn("private-command-output", public.getvalue())
+        return public.getvalue(), next(self.root.glob("folio-xctest-*/failures.log")).read_text()
+
+    def test_outer_temporary_cleanup_preserves_the_original_failure_phase(self):
+        output, private = self.check_simulator_failure("bootstatus", cleanup_error=True)
+        self.assertIn("FAILURE phase=simulator-readiness reason=command-failed "
+                      "last-attempted=simulator-readiness last-completed=simulator-boot", output)
+        self.assertIn("OUTER_FAILURE phase=workspace-cleanup reason=filesystem-or-os "
+                      "last-attempted=simulator-readiness last-completed=simulator-boot", output)
+        self.assertIn("private-fixture-secret", private)
+        self.assertNotIn("PHASE workspace-cleanup completed", output)
+
+    def test_hermes_timeout_emits_started_phase_before_command_and_keeps_private_output(self):
+        output, private = self.check_simulator_failure("hermes-timeout")
+        self.assertIn("FAILURE phase=hermes reason=command-timeout "
+                      "last-attempted=hermes last-completed=dependencies", output)
+        self.assertIn("private-fixture-secret", private)
+        self.assertIn("PHASE workspace-cleanup completed", output)
+        self.assertNotIn("PHASE hermes completed", output)
+        self.assertNotIn("PHASE folio-build started", output)
+
+    def test_outer_evidence_filesystem_error_does_not_expose_paths(self):
+        out, stderr = io.StringIO(), io.StringIO()
+        with patch.object(run.platform, "system", return_value="Darwin"), patch.object(
+            run.platform, "machine", return_value="arm64"
+        ), patch.dict(run.os.environ, {}, clear=True), patch.object(
+            run.tempfile, "mkdtemp", side_effect=OSError(str(self.root / "private-secret"))
+        ), redirect_stdout(out), redirect_stderr(stderr):
+            self.assertEqual(run.run(self.root, "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+                                     "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5"), 1)
+        self.assertIn("OUTER_FAILURE phase=evidence-directory reason=filesystem-or-os "
+                      "last-attempted=evidence-directory last-completed=configuration", out.getvalue())
+        self.assertNotIn(str(self.root), out.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_unavailable_runtime_refuses_creation_and_build(self):
         self.check_simulator_failure("runtime")
@@ -136,7 +199,9 @@ class HarnessFixtures(unittest.TestCase):
             "--runtime", "ignored", "--device-type", "ignored",
         ], capture_output=True, text=True, check=False)
         self.assertEqual(outcome.returncode, 1)
-        self.assertIn("FAIL: prerequisites.", outcome.stderr)
+        self.assertIn("OUTER_FAILURE phase=configuration", outcome.stdout)
+        self.assertNotIn(str(self.root), outcome.stdout)
+        self.assertEqual(outcome.stderr, "")
         self.assertEqual(list(self.root.iterdir()), [])
 
 
