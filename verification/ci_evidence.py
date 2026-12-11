@@ -3,7 +3,10 @@
 import hashlib
 import re
 import subprocess
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
+from io import BytesIO
+from zipfile import BadZipFile, ZipFile
 
 RECEIPT = "folio-verification-result "
 RECORD = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.+)$")
@@ -23,25 +26,51 @@ def get(endpoint):
 
 
 def parse_time(value):
-    # GitHub step metadata has second precision while logs include fractions.
     if not isinstance(value, str) or not value.endswith("Z"):
         raise ValueError("Expected a GitHub UTC timestamp.")
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(microsecond=0)
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def matching_receipt(log, expected, step, parse_json):
+def read_step_log(archive, job_name, step_number):
+    if type(step_number) is not int or step_number < 1:
+        raise ValueError("Expected a GitHub Actions step number.")
+    member_name = re.compile(rf"{re.escape(job_name)}/([0-9]+)_[^/]+\.txt")
+    with ZipFile(BytesIO(archive)) as logs:
+        members = [(item, match[1]) for item in logs.infolist() if (match := member_name.fullmatch(item.filename))]
+        designated = [item for item, number in members if number == str(step_number)]
+        if len(designated) != 1:
+            return None
+        step_log = logs.read(designated[0])
+        receipt_lines = {line for line in step_log.splitlines() if RECEIPT.encode() in line}
+        if receipt_lines:
+            for item, number in members:
+                if number != str(step_number):
+                    with logs.open(item) as other_step:
+                        if any(line.rstrip(b"\r\n") in receipt_lines for line in other_step):
+                            return None
+        return step_log
+
+
+def matching_receipt(job_log, step_log, expected, step, parse_json):
     start = parse_time(step["started_at"])
     end = parse_time(step["completed_at"])
+    if end < start:
+        return False
+    job_lines = Counter(job_log.decode().splitlines())
     matches = []
-    for line in log.decode().splitlines():
+    for line in step_log.decode().splitlines():
         record = RECORD.fullmatch(line)
         if not record:
             continue
         timestamp, data = record.groups()
-        if not data.startswith(RECEIPT) or not start <= parse_time(timestamp) <= end:
+        if not data.startswith(RECEIPT):
             continue
         receipt = parse_json(data[len(RECEIPT):])
         if isinstance(receipt, dict) and receipt.get("check") == expected["check"]:
+            # The archived member establishes scope. The API timestamps are only a
+            # sanity check because the reported end may omit fractional seconds.
+            if job_lines[line] != 1 or not start <= parse_time(timestamp) < end + timedelta(seconds=1):
+                return False
             matches.append(receipt)
     return matches == [expected]
 
@@ -85,13 +114,20 @@ def verify_source(entry, check, repository, parse_json):
         steps = [step for step in job["steps"] if step["name"] == rule["step"]]
         if len(steps) != 1 or steps[0]["status"] != "completed" or steps[0]["conclusion"] != "success":
             return "The designated behavior step did not complete successfully."
-        log = get(f"{job_endpoint}/logs")
-        if hashlib.sha256(log).hexdigest() != source["log_sha256"]:
+        step = steps[0]
+        if sum(other.get("number") == step["number"] for other in job["steps"]) != 1:
+            return "GitHub Actions metadata does not uniquely identify the designated step number."
+        job_log = get(f"{job_endpoint}/logs")
+        if hashlib.sha256(job_log).hexdigest() != source["log_sha256"]:
             return "The GitHub job log SHA-256 does not match the submitted evidence."
+        archive = get(f"{root}/runs/{run_id}/attempts/{attempt}/logs")
+        step_log = read_step_log(archive, job["name"], step["number"])
+        if step_log is None:
+            return "The GitHub run attempt does not have a unique log for the designated step."
         expected = {key: entry[key] for key in ("sha", "assertions", "environment")}
         expected.update(check=check["id"], build=entry.get("build"))
-        if not matching_receipt(log, expected, steps[0], parse_json):
+        if not matching_receipt(job_log, step_log, expected, step, parse_json):
             return "The designated step has no unique matching checkout and assertion record."
-    except (KeyError, OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+    except (BadZipFile, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired):
         return "GitHub Actions metadata or logs could not be verified."
     return None

@@ -2,10 +2,9 @@
 
 import hashlib
 import json
-import posixpath
 import re
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import urlsplit
 
 from ci_evidence import verify_source
 
@@ -63,14 +62,14 @@ def artifact_identity(artifact, directory):
     location = artifact["location"]
     parsed = urlsplit(location)
     if parsed.scheme == "https" and parsed.hostname and parsed.username is None:
-        # A different fragment or query does not make a separate capture.
-        host = parsed.hostname.lower().rstrip(".")
+        # Fragments are client-side. The path and query can select distinct bytes.
+        host = parsed.hostname.lower()
         if ":" in host:
             host = f"[{host}]"
         if parsed.port not in (None, 443):
             host = f"{host}:{parsed.port}"
-        canonical_path = quote(posixpath.normpath("/" + unquote(parsed.path).lstrip("/")), safe="/")
-        artifact["canonical_url"] = f"https://{host}{canonical_path}"
+        query = f"?{parsed.query}" if "?" in location.partition("#")[0] else ""
+        artifact["canonical_url"] = f"https://{host}{parsed.path or '/'}{query}"
         return ("https", artifact["canonical_url"])
     if parsed.scheme or parsed.netloc:
         raise ValueError("Artifacts must be local files or HTTPS links.")

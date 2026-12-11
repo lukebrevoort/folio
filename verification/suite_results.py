@@ -56,6 +56,6 @@ def test_count(log, summary):
         return None
     if any(status != success for _, status in cases):
         return None
-    if "names" in summary and names != set(summary["names"]):
+    if "names" in summary and not set(summary["names"]).issubset(names):
         return None
     return passes

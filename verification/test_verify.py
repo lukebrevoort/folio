@@ -1,3 +1,4 @@
+import base64
 import copy
 import hashlib
 import json
@@ -7,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
 
@@ -65,6 +68,7 @@ class VerificationCLI(unittest.TestCase):
         self.fixture_bin.mkdir()
         gh = self.fixture_bin / "gh"
         gh.write_text(f"""#!{sys.executable}
+import base64
 import json
 import os
 import sys
@@ -73,7 +77,11 @@ if sys.argv[1:6] != ["api", "--hostname", "github.com", "--method", "GET"]:
     sys.exit(1)
 with open(os.environ["FOLIO_TEST_PROVIDER"]) as file:
     routes = json.load(file)
-sys.stdout.write(routes[sys.argv[6]])
+response = routes[sys.argv[6]]
+if isinstance(response, dict):
+    sys.stdout.buffer.write(base64.b64decode(response["zip"]))
+else:
+    sys.stdout.write(response)
 """)
         gh.chmod(0o700)
         for name in ("sim", "pencil", "sign", "install"):
@@ -118,6 +126,14 @@ sys.stdout.write(routes[sys.argv[6]])
         receipt.update(check=check_id, build=entry.get("build"))
         return f"2026-12-11T12:00:01.1234567Z folio-verification-result {json.dumps(receipt)}\n"
 
+    @staticmethod
+    def fixture_log_archive(files):
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            for name, contents in files.items():
+                archive.writestr(name, contents)
+        return {"zip": base64.b64encode(buffer.getvalue()).decode()}
+
     def provider(self):
         repository = self.plan["github_repository"]
         root = f"repos/{repository}/actions"
@@ -127,6 +143,7 @@ sys.stdout.write(routes[sys.argv[6]])
                 "repository": {"full_name": repository}, "path": ".github/workflows/native.yml",
             })
         }
+        step_logs = {}
         for check_id, entry in self.matching_release().items():
             source = entry["ci"]
             job = f"{root}/jobs/{source['job_id']}"
@@ -134,11 +151,13 @@ sys.stdout.write(routes[sys.argv[6]])
                 "id": source["job_id"], "run_id": 90, "run_attempt": 1, "runner_id": source["runner_id"],
                 "head_sha": self.sha, "status": "completed", "conclusion": "success",
                 "html_url": source["url"], "name": check_id, "labels": ["fixture-runner"],
-                "steps": [{"name": "Verify behavior at checked-out SHA", "status": "completed",
+                "steps": [{"name": "Verify behavior at checked-out SHA", "number": 2, "status": "completed",
                            "conclusion": "success", "started_at": "2026-12-11T12:00:00Z",
                            "completed_at": "2026-12-11T12:00:02Z"}],
             })
             routes[f"{job}/logs"] = self.fixture_job_log(check_id, entry)
+            step_logs[f"{check_id}/2_Verify behavior at checked-out SHA.txt"] = routes[f"{job}/logs"]
+        routes[f"{root}/runs/90/attempts/1/logs"] = self.fixture_log_archive(step_logs)
         return routes
 
     def matching_release(self):
@@ -319,7 +338,8 @@ sys.stdout.write(routes[sys.argv[6]])
             "wrong-bridge-file": valid.replace("tests/bridge.test.mjs:", "unrelated.test.mjs:"),
             "too-few": valid.replace(f"(pass) {names[0]} [0.10ms]\n", "").replace("4 pass", "3 pass").replace("Ran 4", "Ran 3"),
         }
-        self.check_summary("bun", valid, invalid, 4)
+        expanded = valid.replace("\n4 pass", "\n(pass) additional valid bridge test\n5 pass").replace("Ran 4", "Ran 5")
+        self.check_summary("bun", expanded, invalid, 5)
 
     def test_toolbar_requires_execution_and_consistent_counts(self):
         valid = 'verified fixture\ntest "one": ok\ntest "two": ok\ntest "three": ok\n3 passed, 0 failed'
@@ -434,10 +454,29 @@ sys.stdout.write(routes[sys.argv[6]])
 
     def test_canonical_capture_url_detects_cross_lane_aliases(self):
         records = self.matching_release()
-        records["sim"]["artifacts"][0]["location"] = "https://CAPTURES.example:443/logs/%72un/../mount#step"
-        records["pencil"]["artifacts"][0]["location"] = "https://captures.example/logs/mount?token=alias"
+        records["sim"]["artifacts"][0]["location"] = "https://CAPTURES.example:443/logs/mount?item=1#step"
+        records["pencil"]["artifacts"][0]["location"] = "https://captures.example/logs/mount?item=1#later"
         self.assert_rejected("url-alias", "across verification lanes",
                              evidence=records, flags=("--target", "internal-release"))
+
+    def test_artifact_urls_keep_semantically_distinct_paths_and_queries(self):
+        cases = [
+            ("/logs/a%2Fb", "/logs/a/b"),
+            ("/logs/a//b", "/logs/a/b"),
+            ("/logs/mount/", "/logs/mount"),
+            ("/capture?item=one", "/capture?item=two"),
+        ]
+        for index, (first, second) in enumerate(cases):
+            with self.subTest(first=first, second=second):
+                records = self.matching_release()
+                host = "https://captures.example"
+                for check_id, suffix in (("sim", first), ("pencil", second)):
+                    records[check_id]["artifacts"][0]["location"] = host + suffix
+                report, rows = self.entry(f"distinct-url-{index}", evidence=records,
+                                          flags=("--target", "internal-release"))
+                self.assertEqual(report["decision"]["exit_code"], 0)
+                self.assertEqual(rows["sim"]["artifacts"][0]["canonical_url"], host + first)
+                self.assertEqual(rows["pencil"]["artifacts"][0]["canonical_url"], host + second)
 
     def test_ci_metadata_identity_and_status_are_verified(self):
         entry = self.native_entry("sim")
@@ -496,6 +535,88 @@ sys.stdout.write(routes[sys.argv[6]])
                 self.assert_incomplete(report)
                 self.assertEqual(rows["sim"]["status"], "blocked")
                 self.assertIn(reason, rows["sim"]["reason"])
+
+    def test_ci_receipts_are_attributed_by_step_archive_at_same_second_boundaries(self):
+        template = self.native_entry("sim")
+        root = f"repos/{self.plan['github_repository']}/actions"
+        job = f"{root}/jobs/{template['ci']['job_id']}"
+        archive = f"{root}/runs/90/attempts/1/logs"
+        passed = self.fixture_job_log("sim", template)
+        earlier = passed.replace("12:00:01.1234567Z", "12:00:00.1000000Z")
+        later = passed.replace("12:00:01.1234567Z", "12:00:02.9500000Z")
+        at_end = passed.replace("12:00:01.1234567Z", "12:00:02.4500000Z")
+        failed = passed.replace('"app launched": "passed"', '"app launched": "failed"')
+        preceding_failure = earlier.replace('"app launched": "passed"', '"app launched": "failed"')
+        cases = [
+            ("passing-before", earlier, "", "", False),
+            ("passing-after", "", "", later, False),
+            ("failing-before-passing-after", preceding_failure, "", later, False),
+            ("designated-failure-passing-after", "", failed, later, False),
+            ("designated-passes-with-adjacent-receipts", preceding_failure, at_end, later, True),
+        ]
+        for name, before, designated, after, ready in cases:
+            with self.subTest(case=name):
+                provider = self.provider()
+                job_data = json.loads(provider[job])
+                job_data["steps"].insert(0, {
+                    "name": "Prepare", "number": 1, "status": "completed", "conclusion": "success",
+                    "started_at": "2026-12-11T11:59:55Z", "completed_at": "2026-12-11T12:00:00Z",
+                })
+                job_data["steps"].append({
+                    "name": "Follow up", "number": 3, "status": "completed", "conclusion": "success",
+                    "started_at": "2026-12-11T12:00:02Z", "completed_at": "2026-12-11T12:00:04Z",
+                })
+                provider[job] = json.dumps(job_data)
+                provider[archive] = self.fixture_log_archive({
+                    "sim/1_Prepare.txt": before,
+                    "sim/2_Verify behavior at checked-out SHA.txt": designated,
+                    "sim/3_Follow up.txt": after,
+                })
+                entry = copy.deepcopy(template)
+                job_log = before + designated + after
+                provider[f"{job}/logs"] = job_log
+                entry["ci"]["log_sha256"] = hashlib.sha256(job_log.encode()).hexdigest()
+                report, rows = self.entry(f"boundary-{name}", evidence={"sim": entry}, provider=provider)
+                if ready:
+                    self.assertEqual(report["decision"]["exit_code"], 0)
+                    self.assertTrue(rows["sim"]["ci_verified"])
+                else:
+                    self.assert_incomplete(report)
+                    self.assertEqual(rows["sim"]["status"], "blocked")
+
+    def test_ci_receipts_need_an_unambiguous_designated_step_log(self):
+        entry = self.native_entry("sim")
+        root = f"repos/{self.plan['github_repository']}/actions"
+        job = f"{root}/jobs/{entry['ci']['job_id']}"
+        archive = f"{root}/runs/90/attempts/1/logs"
+        receipt = self.fixture_job_log("sim", entry)
+        designated = "sim/2_Verify behavior at checked-out SHA.txt"
+        cases = [
+            ("archive-unavailable", None, "could not be verified"),
+            ("only-flat-log", {"0_sim.txt": receipt}, "unique log"),
+            ("different-job", {"other-sim/2_Verify behavior at checked-out SHA.txt": receipt}, "unique log"),
+            ("ambiguous-step", {designated: receipt, "sim/2_Duplicate.txt": receipt}, "unique log"),
+            ("receipt-in-two-steps", {designated: receipt, "sim/3_Follow up.txt": receipt}, "unique log"),
+            ("uncorrelated", {designated: receipt.replace("12:00:01.123", "12:00:01.987")}, "no unique matching"),
+        ]
+        for name, members, reason in cases:
+            with self.subTest(case=name):
+                provider = self.provider()
+                if members is None:
+                    del provider[archive]
+                else:
+                    provider[archive] = self.fixture_log_archive(members)
+                report, rows = self.entry(f"step-log-{name}", evidence={"sim": entry}, provider=provider)
+                self.assert_incomplete(report)
+                self.assertIn(reason, rows["sim"]["reason"])
+
+        provider = self.provider()
+        job_data = json.loads(provider[job])
+        job_data["steps"].append(dict(job_data["steps"][0], name="Another step"))
+        provider[job] = json.dumps(job_data)
+        report, rows = self.entry("duplicate-step-number", evidence={"sim": entry}, provider=provider)
+        self.assert_incomplete(report)
+        self.assertIn("uniquely identify", rows["sim"]["reason"])
 
     def test_release_build_identity_must_match_verified_receipt(self):
         records = self.matching_release()
