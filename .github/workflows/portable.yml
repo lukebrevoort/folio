@@ -1,6 +1,6 @@
 name: Folio portable candidate
 
-on: workflow_dispatch
+on: pull_request
 
 permissions:
   contents: read
