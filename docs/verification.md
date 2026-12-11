@@ -32,3 +32,7 @@ Before any public push, list the candidate's changed paths and confirm each belo
 ## Approval brief
 
 Run the [local verification entry point](../verification/README.md) from a separate checkout to collect structured evidence and generate a private approval brief for the candidate SHA.
+
+## Performance captures
+
+Use the [Folio timing protocol and reporter](../verification/performance/README.md) to summarize one app build and workload. The portable synthetic fixture exercises reporting without measuring the app.

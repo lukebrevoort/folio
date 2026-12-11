@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "capture": {
+    "source": "synthetic",
+    "folio_sha": "7e37d81e3ac62c78ed16a4502d13ec497a523356",
+    "exact_sha": "26396c4acb2ac22328b0f72f84af28f460e73c75",
+    "device": "Synthetic fixture, no measured device",
+    "os": "Synthetic fixture, no measured OS",
+    "build": {
+      "identifier": "synthetic-timing-fixture-v1",
+      "configuration": "fixture"
+    },
+    "workload": "Invented timing events for two synthetic pages, including reopen and a failed save.",
+    "memory": {
+      "basis": "Synthetic process footprint bytes",
+      "sample_interval_ms": 20,
+      "settle_ms": 500
+    }
+  },
+  "sessions": [
+    {"id": "fixture-process-1", "clock": "synthetic", "events": [
+      {"event": "begin", "at_ns": 0, "id": "launch", "metric": "cold_launch"},
+      {"event": "target", "at_ns": 60000000, "id": "launch", "page": "A", "revision": 0},
+      {"event": "end", "at_ns": 120000000, "id": "launch", "status": "completed", "signal": "input-ready", "page": "A", "revision": 0},
+      {"event": "memory", "at_ns": 130000000, "phase": "baseline", "bytes": 41943040},
+      {"event": "begin", "at_ns": 140000000, "id": "create-B", "metric": "new_page", "page": "A"},
+      {"event": "target", "at_ns": 162000000, "id": "create-B", "page": "B", "revision": 0},
+      {"event": "end", "at_ns": 185000000, "id": "create-B", "status": "completed", "signal": "input-ready", "page": "B", "revision": 0},
+      {"event": "memory", "at_ns": 190000000, "phase": "active", "bytes": 58720256},
+      {"event": "begin", "at_ns": 200000000, "id": "save-B", "metric": "stroke_save", "page": "B"},
+      {"event": "target", "at_ns": 212000000, "id": "save-B", "page": "B", "revision": 1},
+      {"event": "end", "at_ns": 225000000, "id": "save-B", "status": "completed", "signal": "atomic-write-ack", "page": "B", "revision": 1},
+      {"event": "begin", "at_ns": 235000000, "id": "open-A", "metric": "open_page", "page": "A"},
+      {"event": "target", "at_ns": 252000000, "id": "open-A", "page": "A", "revision": 0},
+      {"event": "end", "at_ns": 270000000, "id": "open-A", "status": "completed", "signal": "input-ready", "page": "A", "revision": 0},
+      {"event": "memory", "at_ns": 270000000, "phase": "active", "bytes": 54525952},
+      {"event": "memory", "at_ns": 770000000, "phase": "settled", "bytes": 47185920}
+    ]},
+    {"id": "fixture-process-2", "clock": "synthetic", "events": [
+      {"event": "begin", "at_ns": 0, "id": "launch", "metric": "cold_launch"},
+      {"event": "target", "at_ns": 80000000, "id": "launch", "page": "A", "revision": 0},
+      {"event": "end", "at_ns": 160000000, "id": "launch", "status": "completed", "signal": "input-ready", "page": "A", "revision": 0},
+      {"event": "memory", "at_ns": 175000000, "phase": "baseline", "bytes": 44040192},
+      {"event": "begin", "at_ns": 200000000, "id": "open-B", "metric": "open_page", "page": "B"},
+      {"event": "target", "at_ns": 227000000, "id": "open-B", "page": "B", "revision": 1},
+      {"event": "end", "at_ns": 255000000, "id": "open-B", "status": "completed", "signal": "input-ready", "page": "B", "revision": 1},
+      {"event": "begin", "at_ns": 260000000, "id": "save-B", "metric": "stroke_save", "page": "B"},
+      {"event": "target", "at_ns": 280000000, "id": "save-B", "page": "B", "revision": 2},
+      {"event": "end", "at_ns": 300000000, "id": "save-B", "status": "completed", "signal": "atomic-write-ack", "page": "B", "revision": 2},
+      {"event": "memory", "at_ns": 305000000, "phase": "active", "bytes": 62914560},
+      {"event": "begin", "at_ns": 310000000, "id": "refused-write", "metric": "stroke_save", "page": "B"},
+      {"event": "target", "at_ns": 315000000, "id": "refused-write", "page": "B", "revision": 3},
+      {"event": "end", "at_ns": 330000000, "id": "refused-write", "status": "failed", "reason": "fixture_write_error"},
+      {"event": "begin", "at_ns": 345000000, "id": "coalesced-write", "metric": "stroke_save", "page": "B"},
+      {"event": "end", "at_ns": 355000000, "id": "coalesced-write", "status": "superseded", "reason": "fixture_newer_edit"},
+      {"event": "memory", "at_ns": 360000000, "phase": "active", "bytes": 59768832},
+      {"event": "memory", "at_ns": 860000000, "phase": "settled", "bytes": 45088768}
+    ]},
+    {"id": "fixture-process-3", "clock": "synthetic", "events": [
+      {"event": "begin", "at_ns": 0, "id": "launch", "metric": "cold_launch"},
+      {"event": "target", "at_ns": 120000000, "id": "launch", "page": "A", "revision": 0},
+      {"event": "end", "at_ns": 240000000, "id": "launch", "status": "completed", "signal": "input-ready", "page": "A", "revision": 0},
+      {"event": "begin", "at_ns": 250000000, "id": "save-A", "metric": "stroke_save", "page": "A"},
+      {"event": "target", "at_ns": 280000000, "id": "save-A", "page": "A", "revision": 1},
+      {"event": "end", "at_ns": 310000000, "id": "save-A", "status": "completed", "signal": "atomic-write-ack", "page": "A", "revision": 1},
+      {"event": "begin", "at_ns": 320000000, "id": "no-ack", "metric": "stroke_save", "page": "A"}
+    ]},
+    {"id": "fixture-relaunch-1", "clock": "synthetic", "events": [
+      {"event": "begin", "at_ns": 0, "id": "reopen", "metric": "reopen", "page": "B", "revision": 2},
+      {"event": "target", "at_ns": 90000000, "id": "reopen", "page": "B", "revision": 2},
+      {"event": "end", "at_ns": 180000000, "id": "reopen", "status": "completed", "signal": "input-ready-and-archive-matched", "page": "B", "revision": 2}
+    ]},
+    {"id": "fixture-relaunch-2", "clock": "synthetic", "events": [
+      {"event": "begin", "at_ns": 0, "id": "reopen", "metric": "reopen", "page": "A", "revision": 1},
+      {"event": "target", "at_ns": 110000000, "id": "reopen", "page": "A", "revision": 1},
+      {"event": "end", "at_ns": 220000000, "id": "reopen", "status": "completed", "signal": "input-ready-and-archive-matched", "page": "A", "revision": 1}
+    ]},
+    {"id": "fixture-frames", "clock": "synthetic", "events": [
+      {"event": "begin", "at_ns": 0, "id": "simulated-mark", "metric": "first_visible_ink", "page": "A"},
+      {"event": "end", "at_ns": 18000000, "id": "simulated-mark", "status": "completed", "signal": "visible-frame", "page": "A"}
+    ]}
+  ]
+}
