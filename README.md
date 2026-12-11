@@ -30,7 +30,7 @@ The check builds the pinned Exact compiler with its lockfile, compiles Folio int
 
 ## iPad Simulator
 
-Use an Apple silicon development Mac with Xcode 27.1 and a provisioned iPad Simulator. Keep the iOS 27.1 build SDK. If the 27.1 runtime only offers iPhone Duo, choose a provisioned iPad on the 27.0 runtime. This setup mirrors the iPad CI job.
+Use an Apple silicon development Mac with Xcode 27.1, `jq`, and a provisioned iPad Simulator. Keep the iOS 27.1 build SDK. If the 27.1 runtime only offers iPhone Duo, choose a provisioned iPad on the 27.0 runtime. This setup mirrors the iPad CI job.
 
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
@@ -47,6 +47,6 @@ xcrun --sdk iphonesimulator --show-sdk-version
 xcrun simctl list devices available
 ```
 
-Set `EXACT_SIM` to the UUID of a disposable iPad with an available compatible runtime, then run `bash scripts/run-ios.sh --demo`. For narrower checks, use `--smoke` for mounting and `bash scripts/check-ipad-ink.sh` for the ink flow. Each test resets only its own named synthetic store, separate from the ordinary Folio store. Set `FOLIO_CAPTURE_DIR` to a fresh private directory for screenshots and a continuous Simulator recording. This capture mode builds the same app source with a separate synthetic bundle identifier so the recording starts in its own app container.
+Set `EXACT_SIM` to the UUID of a disposable iPad with an available compatible runtime, then run `bash scripts/run-ios.sh --demo`. For narrower checks, use `--smoke` to verify the attached PencilKit canvas and Exact page controls using the agent carrier, and `bash scripts/check-ipad-ink.sh` for the authored platform-touch ink flow. Each test resets only its own named synthetic store, separate from the ordinary Folio store. Set `FOLIO_CAPTURE_DIR` to a fresh private directory for screenshots and a continuous Simulator recording. This capture mode builds the same app source with a separate synthetic bundle identifier so the recording starts in its own app container.
 
-A pinned-source or Hermes download failure is setup. An incompatible iPad is Simulator selection. Use `bash scripts/run-ios.sh --build-only` to check native compilation without installing, then inspect mount and touch assertions separately. Apple Pencil input and palm rejection require a physical iPad.
+A pinned-source or Hermes download failure is setup. An incompatible iPad is Simulator selection. A timeout before the XCTest touch runner connects blocks the ink flow. The mount check can run independently. Use `bash scripts/run-ios.sh --build-only` to check native compilation without installing, then inspect mount and touch assertions separately. Apple Pencil input and palm rejection require a physical iPad.

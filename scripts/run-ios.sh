@@ -51,7 +51,7 @@ fi
 bun "$exact/host/apple/build.mjs" --ios --run "$stage"
 if [[ $mode != --smoke && $mode != --demo ]]; then exit 0; fi
 
-# Exact only accepts assertions in its .test.contract runner.
+# Retain screenshots and video even if an app check or the platform touch runner fails.
 mkdir -p "$stage/.exact/folio-capture"
 rm -f -- "$stage/.exact/folio-capture/"{portrait.png,landscape.png,saved-ink.png}
 record_pid=
@@ -92,9 +92,33 @@ if [[ -n $capture ]]; then
   fi
 fi
 
-cp "$root/tests/native/mount.test.contract" "$stage/"
-bun "$exact/scripts/agent.mjs" ios --app "$stage" \
-  --storage folio-mount-check --reset-storage --test "$stage/mount.test.contract"
+# The pinned authored runner starts XCTest for any app with native views.
+# Use the Exact agent carrier for the read-only native-state probe and the
+# Contract controls. Ink still needs XCTest and real Simulator touch below.
+replies=$(bun "$exact/scripts/agent.mjs" ios --app "$stage" --json --touch agent \
+  --storage folio-mount-check --reset-storage \
+  'rotate portrait' 'clock data' 'state writing' \
+  'screenshot ".exact/folio-capture/portrait.png"' \
+  'tap new-page' 'clock data' 'state writing' \
+  'tap pages' 'tap "Page 1"' 'clock data' 'state writing' \
+  'rotate landscapeLeft' 'clock data' 'state writing' \
+  'screenshot ".exact/folio-capture/landscape.png"') || {
+  status=$?
+  printf '%s\n' "$replies" >&2
+  exit "$status"
+}
+printf '%s\n' "$replies" | jq -es '
+  [ .[] | objects | select(has("canvasMounted")) | {
+    canvasMounted, pen: .tool.color,
+    page: (.active as $active | [.pages[] | select(.id == $active) | .title] | first)
+  }] as $snapshots
+  | if ($snapshots | length) == 4
+      and ($snapshots | all(.canvasMounted == true and (.pen | type) == "string"))
+      and ($snapshots | map(.page)) == ["Page 1", "Page 2", "Page 1", "Page 1"]
+    then {verified: "attached PencilKit canvas and Exact page controls", snapshots: $snapshots}
+    else error("Expected attached PencilKit canvas and Page 1 → 2 → 1 → 1, observed \($snapshots | tojson)")
+    end
+'
 if [[ $mode == --demo ]]; then
   bash "$root/scripts/check-ipad-ink.sh"
 fi
