@@ -39,7 +39,7 @@ jobs:
 
   folio-ipad-smoke:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 70
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       EXACT_FEEDBACK: "0"
@@ -80,3 +80,6 @@ jobs:
         run: |
           bash scripts/run-ios.sh --build-only
           bash scripts/check-ipad-reopen.sh
+      - name: Reopen ink drawn through the Simulator app
+        timeout-minutes: 10
+        run: bash scripts/check-ipad-reopen.sh --live

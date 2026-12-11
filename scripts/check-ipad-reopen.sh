@@ -8,6 +8,13 @@ test "$(uname -s)" = Darwin
 test "$(git -C "$exact" rev-parse HEAD)" = 26396c4acb2ac22328b0f72f84af28f460e73c75
 : "${EXACT_SIM:?Select a disposable iPad Simulator.}"
 
+mode=${1:-fixture}
+case "$mode" in
+  fixture) touch=agent; strokes=2 ;;
+  --live) touch=platform; strokes=1 ;;
+  *) printf '%s\n' 'Usage: bash scripts/check-ipad-reopen.sh [--live]' >&2; exit 2 ;;
+esac
+
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 bundle=$(jq -er '.id | select(. == "com.lukebrevoort.folio" or . == "com.lukebrevoort.folio.syntheticdemo")' "$stage/app.json")
@@ -17,40 +24,62 @@ cd -- "$stage"
 export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0
 unset EXACT_AGENT_STORAGE_FRESH SIMCTL_CHILD_EXACT_AGENT_STORAGE_FRESH
 
-# Use the agent carrier for page controls so this probe does not depend on
-# the XCTest touch runner. The authored handwriting test remains separate.
-if ! "${drive[@]}" --json --touch agent --storage "$store" --reset-storage \
-    'clock data' 'clock until state writing.canvasMounted == true within 5000' \
-    'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000' \
-    'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000' \
-    'clock until state writing.canvasMounted == true within 5000' 'state writing' \
-    > "$scratch/first.jsonl" 2> "$scratch/first.log"; then
-  printf '%s\n' 'Reopen probe stopped during the first launch or page controls.' >&2
+first=(
+  'clock data' 'clock until state writing.canvasMounted == true within 5000'
+  'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000'
+  'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000'
+  'clock until state writing.canvasMounted == true within 5000'
+)
+if [[ $mode == --live ]]; then
+  first+=(
+    'tap pen-favorite-1e52ad' 'clock data'
+    'clock until state writing.tool.color == "#1e52ad" within 5000'
+    'tap pen-preset-bold' 'clock data'
+    'clock until state writing.tool.width == 6.2 within 5000'
+    'tap folio-ink drag 125 45 from 100 120 over 240' 'clock data'
+    'clock until state writing.visibleStrokeCount == 1 within 5000'
+    'clock until state writing.dirty == false within 5000'
+  )
+fi
+if ! "${drive[@]}" --json --touch "$touch" --storage "$store" --reset-storage \
+    "${first[@]}" 'state writing' > "$scratch/first.jsonl" 2> "$scratch/first.log"; then
+  if grep -Fq 'the touch runner did not start (no hello in 30 s)' "$scratch/first.log"; then
+    printf '%s\n' 'Platform touch did not start within 30 seconds.' >&2
+  else
+    printf '%s\n' 'First launch failed before the final writing-state snapshot.' >&2
+  fi
   exit 1
 fi
-jq -es '
+jq -es --arg mode "$mode" '
   [.[] | objects | select(has("canvasMounted"))] | last
-  | .ready == true and .canvasMounted == true and .visibleStrokeCount == 0
-    and (.pages | length) == 2 and .active == .pages[0].id
+  | .ready == true and .canvasMounted == true and (.pages | length) == 2
+    and .active == .pages[0].id
+    and (if $mode == "--live" then
+      .visibleStrokeCount == 1 and .dirty == false and .failed == false
+      and .tool.color == "#1e52ad" and .tool.width == 6.2
+    else .visibleStrokeCount == 0 end)
 ' "$scratch/first.jsonl" >/dev/null
-printf '%s\n' 'First launch mounted a blank canvas and selected Page 1 of two.'
 
 container=$(xcrun simctl get_app_container "$EXACT_SIM" "$bundle" data)
 data="$container/Library/Caches/exact/$bundle/agent/$store/data"
-# Seed editable PencilKit ink through the existing storage fixture, after the
-# first process has exited. This isolates restore from live Pencil input.
-if ! xcrun swiftc -swift-version 5 -warnings-as-errors \
-    "$root/Storage/Sources/FolioStorage/PageStore.swift" "$root/modules/apple/InkPages.swift" \
-    "$root/modules/apple/InkNotebook.swift" "$root/tests/ink/InkPagesCheck.swift" \
-    -o "$scratch/ink-check" > "$scratch/fixture.log" 2>&1; then
-  printf '%s\n' 'Could not build the PencilKit archive fixture.' >&2
-  exit 1
+if [[ $mode == --live ]]; then
+  printf '%s\n' 'First launch drew and saved one native Simulator stroke with the selected tool.'
+else
+  printf '%s\n' 'First launch mounted a blank canvas and selected Page 1 of two.'
+  # Seed only in fixture mode, after the first process has exited.
+  if ! xcrun swiftc -swift-version 5 -warnings-as-errors \
+      "$root/Storage/Sources/FolioStorage/PageStore.swift" "$root/modules/apple/InkPages.swift" \
+      "$root/modules/apple/InkNotebook.swift" "$root/tests/ink/InkPagesCheck.swift" \
+      -o "$scratch/ink-check" > "$scratch/fixture.log" 2>&1; then
+    printf '%s\n' 'Could not build the PencilKit archive fixture.' >&2
+    exit 1
+  fi
+  if ! "$scratch/ink-check" --seed-reopen "$data" >> "$scratch/fixture.log" 2>&1; then
+    printf '%s\n' 'Could not seed the retained notebook through PageStore.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'Seeded the retained notebook with an editable two-stroke PencilKit fixture.'
 fi
-if ! "$scratch/ink-check" --seed-reopen "$data" >> "$scratch/fixture.log" 2>&1; then
-  printf '%s\n' 'Could not seed the retained notebook through PageStore.' >&2
-  exit 1
-fi
-printf '%s\n' 'Seeded the retained notebook with an editable two-stroke PencilKit fixture.'
 
 snapshot() {
   python3 - "$data" <<'PY'
@@ -96,16 +125,16 @@ if ! cmp -s "$scratch/before.json" "$scratch/after.json"; then
   exit 1
 fi
 printf '%s\n' 'Persisted pages, revisions, ink bytes, and tool settings match across launches.'
-jq -es --slurpfile disk "$scratch/before.json" '
+jq -ers --argjson strokes "$strokes" --slurpfile disk "$scratch/before.json" '
   [.[] | objects | select(has("canvasMounted"))] | last as $state
   | if $state == null then error("Relaunch did not report writing state.")
     elif $state.ready != true or $state.active != $disk[0].active
       then error("Relaunch did not restore the persisted active page through the bridge.")
     elif $state.canvasMounted != true
       then error("Relaunch restored the persisted active page but its canvas did not attach.")
-    elif $state.visibleStrokeCount != 2 or $state.tool.color != "#1e52ad" or $state.tool.width != 6.2
-      then error("Relaunch mounted a canvas but did not restore both strokes and tool settings.")
-    else "Reopened the same mounted page with two visible strokes and the selected tool."
+    elif $state.visibleStrokeCount != $strokes or $state.tool.color != "#1e52ad" or $state.tool.width != 6.2
+      then error("Relaunch mounted a canvas but did not restore the expected strokes and tool settings.")
+    else "Reopened the same mounted page with \($strokes) visible stroke(s) and the selected tool."
     end
 ' "$scratch/reopen.jsonl"
 exit "$reopen_status"
