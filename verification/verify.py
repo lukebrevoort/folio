@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 # Keep the tool checkout clean when the CLI imports its local modules.
 sys.dont_write_bytecode = True
+from ci_evidence import GITHUB_REPO
 from manual_evidence import ENVIRONMENTS, OUTCOMES, SHA, is_text, load_json, read_evidence
 from suite_results import test_count
 
@@ -54,12 +55,19 @@ def validate_plan(plan):
     lanes = plan.get("lanes", LANES)
     if not isinstance(lanes, (list, tuple)) or not lanes or not all(map(is_text, lanes)) or len(lanes) != len(set(lanes)):
         raise ValueError("Plan lanes must be distinct names.")
+    if "github_repository" in plan and not GITHUB_REPO.fullmatch(plan["github_repository"]):
+        raise ValueError("Use an owner/repository GitHub identifier in the plan.")
     for suite in plan["suites"].values():
         if "test_summary" in suite:
             summary = suite["test_summary"]
             if (summary["format"] not in ("bun", "exact-web") or type(summary["minimum"]) is not int
                     or summary["minimum"] < 1):
                 raise ValueError("Use a recognized suite summary and positive minimum pass count.")
+            if "names" in summary:
+                names = summary["names"]
+                if (not isinstance(names, list) or len(names) < summary["minimum"]
+                        or not all(map(is_text, names)) or len(set(names)) != len(names)):
+                    raise ValueError("Expected test names must be distinct and meet the minimum pass count.")
     ids = set()
     for check in plan["checks"]:
         check_id = check["id"]
@@ -79,6 +87,11 @@ def validate_plan(plan):
             raise ValueError(f"{check_id}: supply a recognized evidence profile and distinct assertions.")
         if "build_group" in evidence and evidence["build_group"] not in plan["build_groups"]:
             raise ValueError(f"{check_id}: unknown build group.")
+        if "ci" in evidence:
+            ci = evidence["ci"]
+            if (not plan.get("github_repository") or not isinstance(ci, dict)
+                    or ci.keys() != {"workflow", "job", "step", "runner_label"} or not all(map(is_text, ci.values()))):
+                raise ValueError(f"{check_id}: supply the CI workflow, job, step, and runner label in the plan.")
 
 
 def run_suite(name, suite, candidate, output, results):
@@ -89,6 +102,9 @@ def run_suite(name, suite, candidate, output, results):
         env["CHROME"] = chrome
     command = [part.replace("{harness}", str(HERE)) for part in suite["command"]]
     result = {"command": command, "environment": {}, "exit_code": None, "artifacts": []}
+    if suite.get("exact_no_cache"):
+        env["EXACT_NO_CACHE"] = "1"
+        result["environment"]["EXACT_NO_CACHE"] = "1"
 
     def incomplete(status, reason):
         return dict(result, status=status, reason=reason), ""
@@ -138,10 +154,11 @@ def run_suite(name, suite, candidate, output, results):
         reason = "" if status == "passed" else f"Command returned {completed.returncode}. See the log."
         if status == "passed" and "test_summary" in suite:
             summary = suite["test_summary"]
-            passes = test_count(log, summary["format"])
+            passes = test_count(log, summary)
             if passes is None or passes < summary["minimum"]:
                 status = "failed"
-                reason = f"Expected consistent results for at least {summary['minimum']} executed passes and zero failures or skips."
+                reason = (f"Expected consistent results for at least {summary['minimum']} fresh passes "
+                          "with the configured test names and zero failures or skips.")
             else:
                 result["tests_passed"] = passes
     except OSError as error:
@@ -282,6 +299,9 @@ def render(report):
                 location = quote(source, safe=":/?#%+=&@" if source.lower().startswith("https://") else "/")
                 coverage = f" · {md(', '.join(item['covers']))}" if "covers" in item else ""
                 lines.append(f"- [{md(item['label'])}]({location}){coverage}")
+            if row.get("ci_verified"):
+                source = row["ci"]
+                lines.append(f"- [Verified GitHub Actions job]({source['url']}) · runner {source['runner_id']}")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -333,8 +353,8 @@ def main():
             raise ValueError("--output must be outside the checkouts, under an existing private directory.")
 
         evidence_path = HERE / "sample-evidence.json" if synthetic else args.evidence
-        evidence = read_evidence(evidence_path, plan, sha)
         problem = None if synthetic else checkout_problem(candidate, sha)
+        evidence = read_evidence(evidence_path, plan, sha, verify_ci=not synthetic and not problem)
         os.umask(0o077)
         output.mkdir(mode=0o700)
         rows = observations(
@@ -350,7 +370,7 @@ def main():
             "schema": 1, "plan": plan["name"], "plan_sha256": hashlib.sha256(raw_plan).hexdigest(),
             "runner_sha256": hashlib.sha256(b"".join(
                 name.encode() + b"\0" + (HERE / name).read_bytes()
-                for name in ("verify.py", "manual_evidence.py", "suite_results.py")
+                for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py")
             )).hexdigest(),
             "checkout": None if synthetic else str(candidate),
             "synthetic": synthetic, "candidate_sha": sha, "checkout_head": None if synthetic else git(candidate, "rev-parse", "HEAD"),

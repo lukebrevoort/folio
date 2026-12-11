@@ -34,8 +34,16 @@
       },
       "test_summary": {
         "format": "bun",
-        "minimum": 4
-      }
+        "minimum": 4,
+        "file": "tests/bridge.test.mjs",
+        "names": [
+          "unsupported hosts report unavailable and never call the module",
+          "native state is observed and unsaved or undo state is preserved",
+          "page-scoped commands and tool changes reach native with only their expected fields",
+          "native refusal and transport failure cannot become successful saves"
+        ]
+      },
+      "exact_no_cache": true
     },
     "ink": {
       "command": [
@@ -82,7 +90,8 @@
       "test_summary": {
         "format": "exact-web",
         "minimum": 3
-      }
+      },
+      "exact_no_cache": true
     }
   },
   "checks": [
@@ -183,7 +192,13 @@
           "toolbar mounted",
           "page navigation worked",
           "rotation retained toolbar"
-        ]
+        ],
+        "ci": {
+          "workflow": ".github/workflows/portable.yml",
+          "job": "folio-ipad-smoke",
+          "step": "Mount Folio and exercise its Exact page controls",
+          "runner_label": "xcode-27"
+        }
       }
     },
     {
@@ -285,5 +300,6 @@
   ],
   "build_groups": {
     "TestFlight": "com.lukebrevoort.folio"
-  }
+  },
+  "github_repository": "lukebrevoort/folio"
 }

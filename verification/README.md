@@ -23,6 +23,8 @@ python3 verification/verify.py run --checkout /path/to/folio-candidate \
 
 `evidence.json` has a stable schema, key order, and exit status. It contains the plan fingerprint, requested SHA, checkout HEAD, check environment, commands or steps, observations, and references to artifacts. Repeating a run with the same check results and recorded context produces the same JSON. Command logs are stored separately and may contain timing and temporary paths. Skim `approval.md` by lane and open the linked logs and captures as needed.
 
+The Exact suites run with `EXACT_NO_CACHE=1`. A reported Exact test cache hit or skipped scenario invalidates the result. The Bun bridge suite must report every named case in `tests/bridge.test.mjs` with a passing outcome and consistent totals.
+
 The runner writes a new owner-accessible directory outside the checkouts. Keep the entire output directory and any separately collected evidence private. Publish only the sanitized summary and verification source. The command’s output is local evidence. An existing output directory is an input error. Use a fresh destination for each run.
 
 ## Collect observations from other hosts
@@ -89,7 +91,15 @@ This is the shape of an executed Simulator record. Replace the example SHA, step
 
 Record versions as numeric strings such as `"27.1"`. For TestFlight signing and install, add a `build` with `bundle_id` and `build_number` strings. Passing records require the configured Folio bundle ID and exactly matching build number. For a failed operation that produced no identity, set `build` to `null` and explain what happened.
 
-Use a nonempty local file or a private HTTPS link for each artifact. Each `covers` list identifies the executed assertions visible in that artifact. Different host profiles and lanes require separate captures. Use direct links with distinct paths for different artifacts. The runner validates the structure, coverage, candidate SHA, and build identity. The reviewer opens the references and attests that the contents support each claim.
+Use a nonempty local file or a private HTTPS link for each artifact. Each `covers` list identifies the executed assertions visible in that artifact. Different host profiles and lanes require separate captures. The runner compares local content by SHA-256 and remote references by canonical host and path. Use direct links with distinct paths for different artifacts. The reviewer inspects the contents, checks for edited copies, and decides whether the captures support the claims. A hash identifies bytes and a URL identifies a location. Neither establishes the behavior shown.
+
+### Corroborate a native pass
+
+Manual records preserve observations and gaps. A native pass can qualify readiness when an approved GitHub Actions job independently corroborates it. Add a `ci` object to the check record with positive integer `run_id`, `run_attempt`, `job_id`, and `runner_id` fields. Supply the canonical job `url` in the form `https://github.com/OWNER/REPO/actions/runs/RUN_ID/job/JOB_ID` and `log_sha256` for the raw job log. Use `gh` with Actions read access on hosts that can download the job log. The runner checks the run, job, runner label, and successful step directly against GitHub. [GitHub Actions job API](https://docs.github.com/en/rest/actions/workflow-jobs#get-a-job-for-a-workflow-run), [GitHub workflow run attempts API](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt)
+
+The plan binds a native check to a workflow path, job name, runner label, and step name. The designated step emits one `folio-verification-result ` line followed by JSON with `check`, `sha`, `assertions`, `environment`, and `build` fields. Set `build` to `null` for a non-release check. The reviewer confirms the step measures the actual Git checkout SHA and executes the assertions before emitting the record. The runner checks that the timestamped record appears within the designated step and agrees with the submitted observation and build identity.
+
+The current Folio plan names its existing Simulator smoke job as the producer for the mount check. That job needs an exact-checkout result record before it can qualify. The other native checks stay blocked for readiness until there are trusted producers for them. Unavailable logs, mismatched records, and skipped steps also block readiness.
 
 Bring the native evidence back to the portable runner. An independent reviewer checks the actual draft head again, re-runs the checks from their own clean checkout, verifies the supporting native evidence, and regenerates the brief.
 
@@ -124,7 +134,7 @@ Use the report’s `ready_for_owner_decision` and `owner_decision` fields for th
 
 ## Reuse in another repository
 
-Copy `verify.py`, `manual_evidence.py`, and `suite_results.py`. Replace `folio.json` with the repository’s trusted verification plan. Declare existing commands, prerequisites, expected observations, and optional full-line output markers in the suites and checks. The Folio Bun and Exact browser suites declare a minimum executed pass count and require consistent per-test results and summary counts. Put checks in the order their suites should run. Use `required` values of `merge`, `internal-release`, or `optional`. Add a `lanes` array to use project-specific section names. Use manual rows where the project needs observations a command cannot provide. Keep automated steps scoped to a trusted candidate and to disposable local data.
+Copy `verify.py`, `manual_evidence.py`, `ci_evidence.py`, and `suite_results.py`. Replace `folio.json` with the repository’s trusted verification plan. Declare existing commands, prerequisites, expected observations, and optional full-line output markers in the suites and checks. Put checks in the order their suites should run. Use `required` values of `merge`, `internal-release`, or `optional`. Add a `lanes` array to use project-specific section names. For native readiness, set `github_repository` and plan-approved CI producers. Keep automated steps scoped to a trusted candidate and to disposable local data.
 
 Run the synthetic example and exercise the runner’s gates through the command line. The synthetic fixture deliberately recovers an older revision so its expected exit is 1. It cannot qualify a candidate.
 

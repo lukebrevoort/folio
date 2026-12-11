@@ -1,9 +1,13 @@
 """Validate reviewer-supplied native observations and release identity."""
 
+import hashlib
 import json
+import posixpath
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
+
+from ci_evidence import verify_source
 
 SHA = re.compile(r"[0-9a-f]{40}")
 OUTCOMES = ("passed", "failed", "canceled", "blocked", "skipped", "not run")
@@ -60,15 +64,26 @@ def artifact_identity(artifact, directory):
     parsed = urlsplit(location)
     if parsed.scheme == "https" and parsed.hostname and parsed.username is None:
         # A different fragment or query does not make a separate capture.
-        return ("https", parsed.netloc.lower(), parsed.path or "/")
+        host = parsed.hostname.lower().rstrip(".")
+        if ":" in host:
+            host = f"[{host}]"
+        if parsed.port not in (None, 443):
+            host = f"{host}:{parsed.port}"
+        canonical_path = quote(posixpath.normpath("/" + unquote(parsed.path).lstrip("/")), safe="/")
+        artifact["canonical_url"] = f"https://{host}{canonical_path}"
+        return ("https", artifact["canonical_url"])
     if parsed.scheme or parsed.netloc:
         raise ValueError("Artifacts must be local files or HTTPS links.")
     local = (directory / location).resolve(strict=True)
     if not local.is_file() or local.stat().st_size == 0:
         raise ValueError("Local artifacts must be nonempty files.")
     artifact["location"] = str(local)
-    info = local.stat()
-    return ("file", info.st_dev, info.st_ino)
+    digest = hashlib.sha256()
+    with local.open("rb") as capture:
+        for chunk in iter(lambda: capture.read(1024 * 1024), b""):
+            digest.update(chunk)
+    artifact["sha256"] = digest.hexdigest()
+    return ("file", artifact["sha256"])
 
 
 def validate_artifacts(artifacts, assertions, directory, scope, sources):
@@ -92,7 +107,7 @@ def validate_artifacts(artifacts, assertions, directory, scope, sources):
         raise ValueError("Every executed assertion needs an artifact reference.")
 
 
-def read_evidence(path, plan, candidate_sha):
+def read_evidence(path, plan, candidate_sha, *, verify_ci):
     if not path:
         return {}
     path = path.resolve(strict=True)
@@ -111,6 +126,13 @@ def read_evidence(path, plan, candidate_sha):
             validate_entry(entry, allowed[check_id], path.parent, sources, builds, plan, candidate_sha)
         except (OSError, ValueError) as error:
             raise ValueError(f"{check_id}: {error}") from error
+    for check_id, entry in entries.items():
+        if entry["status"] != "passed" or not verify_ci:
+            continue
+        problem = verify_source(entry, allowed[check_id], plan.get("github_repository"), load_json)
+        entry["ci_verified"] = problem is None
+        if problem:
+            entry.update(status="blocked", reason=problem)
     return entries
 
 
@@ -128,8 +150,8 @@ def validate_entry(entry, check, directory, sources, builds, plan, candidate_sha
     fields = {"sha", "status", "reason", "environment", "assertions", "steps", "artifacts"}
     if group:
         fields.add("build")
-    if entry.keys() != fields:
-        raise ValueError(f"Executed evidence fields must be {', '.join(sorted(fields))}.")
+    if entry.keys() - {"ci"} != fields:
+        raise ValueError(f"Executed evidence fields must be {', '.join(sorted(fields))}, with optional CI provenance.")
     if not isinstance(entry["sha"], str) or not SHA.fullmatch(entry["sha"]):
         raise ValueError("Supply the full tested source SHA.")
     if (not isinstance(entry["reason"], str)

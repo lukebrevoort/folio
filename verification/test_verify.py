@@ -1,5 +1,7 @@
 import copy
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -24,10 +26,11 @@ class VerificationCLI(unittest.TestCase):
         self.sha = self.git("rev-parse", "HEAD")
         self.runner = self.root / "harness" / "verification"
         self.runner.mkdir(parents=True)
-        for name in ("verify.py", "manual_evidence.py", "suite_results.py"):
+        for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py"):
             shutil.copyfile(HERE / name, self.runner / name)
         self.plan = {
             "name": "Gate fixture",
+            "github_repository": "example/verification-fixture",
             "build_groups": {"TestFlight": "com.example.fixture"},
             "suites": {"portable": {"command": [sys.executable, "check.py"], "paths": ["check.py"]}},
             "checks": [
@@ -51,7 +54,28 @@ class VerificationCLI(unittest.TestCase):
                               "build_group": "TestFlight"}},
             ],
         }
+        for check in self.plan["checks"]:
+            if "evidence" in check:
+                check["evidence"]["ci"] = {
+                    "workflow": ".github/workflows/native.yml", "job": check["id"],
+                    "step": "Verify behavior at checked-out SHA", "runner_label": "fixture-runner",
+                }
         self.write_plan()
+        self.fixture_bin = self.root / "bin"
+        self.fixture_bin.mkdir()
+        gh = self.fixture_bin / "gh"
+        gh.write_text(f"""#!{sys.executable}
+import json
+import os
+import sys
+
+if sys.argv[1:6] != ["api", "--hostname", "github.com", "--method", "GET"]:
+    sys.exit(1)
+with open(os.environ["FOLIO_TEST_PROVIDER"]) as file:
+    routes = json.load(file)
+sys.stdout.write(routes[sys.argv[6]])
+""")
+        gh.chmod(0o700)
         for name in ("sim", "pencil", "sign", "install"):
             (self.root / f"{name}.log").write_text(f"Synthetic {name} gate evidence.\n")
 
@@ -79,7 +103,43 @@ class VerificationCLI(unittest.TestCase):
         }
         if "build_group" in profile:
             entry["build"] = {"bundle_id": "com.example.fixture", "build_number": "42"}
+        repository = self.plan["github_repository"]
+        job_id = 20 + self.plan["checks"].index(check)
+        entry["ci"] = {
+            "run_id": 90, "run_attempt": 1, "job_id": job_id, "runner_id": 50 + job_id,
+            "url": f"https://github.com/{repository}/actions/runs/90/job/{job_id}",
+            "log_sha256": hashlib.sha256(self.fixture_job_log(check_id, entry).encode()).hexdigest(),
+        }
         return entry
+
+    @staticmethod
+    def fixture_job_log(check_id, entry):
+        receipt = {key: entry[key] for key in ("sha", "environment", "assertions")}
+        receipt.update(check=check_id, build=entry.get("build"))
+        return f"2026-12-11T12:00:01.1234567Z folio-verification-result {json.dumps(receipt)}\n"
+
+    def provider(self):
+        repository = self.plan["github_repository"]
+        root = f"repos/{repository}/actions"
+        routes = {
+            f"{root}/runs/90/attempts/1": json.dumps({
+                "id": 90, "run_attempt": 1, "head_sha": self.sha, "status": "completed",
+                "repository": {"full_name": repository}, "path": ".github/workflows/native.yml",
+            })
+        }
+        for check_id, entry in self.matching_release().items():
+            source = entry["ci"]
+            job = f"{root}/jobs/{source['job_id']}"
+            routes[job] = json.dumps({
+                "id": source["job_id"], "run_id": 90, "run_attempt": 1, "runner_id": source["runner_id"],
+                "head_sha": self.sha, "status": "completed", "conclusion": "success",
+                "html_url": source["url"], "name": check_id, "labels": ["fixture-runner"],
+                "steps": [{"name": "Verify behavior at checked-out SHA", "status": "completed",
+                           "conclusion": "success", "started_at": "2026-12-11T12:00:00Z",
+                           "completed_at": "2026-12-11T12:00:02Z"}],
+            })
+            routes[f"{job}/logs"] = self.fixture_job_log(check_id, entry)
+        return routes
 
     def matching_release(self):
         return {name: self.native_entry(name) for name in ("sim", "pencil", "sign", "install")}
@@ -92,7 +152,7 @@ class VerificationCLI(unittest.TestCase):
         self.git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid",
                  "commit", "--quiet", "-m", "Synthetic test checkout")
 
-    def invoke(self, name, *, evidence=None, raw=None, review=True, sha=None, flags=()):
+    def invoke(self, name, *, evidence=None, raw=None, review=True, sha=None, flags=(), provider=None):
         output = self.root / name
         command = [
             sys.executable, "-B", str(self.runner / "verify.py"), "run",
@@ -104,9 +164,12 @@ class VerificationCLI(unittest.TestCase):
             manual = self.root / "native.json"
             manual.write_text(raw if raw is not None else json.dumps({"schema": 2, "checks": evidence}))
             command.extend(["--evidence", str(manual)])
-        return subprocess.run(command + list(flags), capture_output=True, text=True), output / "evidence.json"
+        provider_path = self.root / "provider.json"
+        provider_path.write_text(json.dumps(self.provider() if provider is None else provider))
+        env = dict(os.environ, FOLIO_TEST_PROVIDER=str(provider_path), PATH=f"{self.fixture_bin}:{os.environ['PATH']}")
+        return subprocess.run(command + list(flags), capture_output=True, text=True, env=env), output / "evidence.json"
 
-    def entry(self, name, *, evidence=True, stale=False, review=True, sha=None, flags=()):
+    def entry(self, name, *, evidence=True, stale=False, review=True, sha=None, flags=(), provider=None):
         records = None
         if evidence is True:
             records = {"sim": self.native_entry("sim")}
@@ -114,7 +177,7 @@ class VerificationCLI(unittest.TestCase):
                 records["sim"]["sha"] = "1" * 40
         elif evidence is not False:
             records = evidence
-        completed, report_file = self.invoke(name, evidence=records, review=review, sha=sha, flags=flags)
+        completed, report_file = self.invoke(name, evidence=records, review=review, sha=sha, flags=flags, provider=provider)
         self.assertTrue(report_file.exists(), completed.stderr)
         report = json.loads(report_file.read_text())
         self.assertEqual(completed.returncode, report["decision"]["exit_code"], completed.stderr)
@@ -139,6 +202,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(report["decision"]["owner_decision"], "pending")
         self.assertEqual(rows["portable"]["sha"], self.sha)
         self.assertEqual(rows["sim"]["sha"], self.sha)
+        self.assertTrue(rows["sim"]["ci_verified"])
         self.assertEqual(rows["install"]["status"], "not run")
         self.assertTrue((self.root / "complete" / "portable.log").is_file())
 
@@ -208,11 +272,15 @@ class VerificationCLI(unittest.TestCase):
     def check_summary(self, format_name, valid_log, invalid_logs, expected_passes):
         folio = json.loads((HERE / "folio.json").read_text())
         suite = "exact" if format_name == "bun" else "toolbar"
-        self.plan["suites"]["portable"]["test_summary"] = folio["suites"][suite]["test_summary"]
+        reference = folio["suites"][suite]
+        self.plan["suites"]["portable"]["test_summary"] = reference["test_summary"]
+        self.plan["suites"]["portable"]["exact_no_cache"] = reference["exact_no_cache"]
         self.write_plan()
         for name, log in [("valid", valid_log), *invalid_logs.items()]:
             with self.subTest(summary=format_name, case=name):
-                self.script.write_text(f"print({log!r})\n")
+                self.script.write_text(
+                    f"import os\nassert os.environ.get('EXACT_NO_CACHE') == '1'\nprint({log!r})\n"
+                )
                 self.commit()
                 self.sha = self.git("rev-parse", "HEAD")
                 report, rows = self.entry(name)
@@ -226,8 +294,10 @@ class VerificationCLI(unittest.TestCase):
                     self.assertIn("consistent results", rows["portable"]["reason"])
 
     def test_bun_requires_execution_and_consistent_counts(self):
-        cases = "\n".join(f"(pass) case {i} [0.10ms]" for i in range(1, 5))
-        header = "verified fixture\nbun test v1.4.2 (fixture)\n"
+        folio = json.loads((HERE / "folio.json").read_text())
+        names = folio["suites"]["exact"]["test_summary"]["names"]
+        cases = "\n".join(f"(pass) {name} [0.10ms]" for name in names)
+        header = "verified fixture\nbun test v1.4.2 (fixture)\ntests/bridge.test.mjs:\n"
         valid = header + cases + "\n4 pass\n0 fail\nRan 4 tests across 1 file."
         invalid = {
             "ten-fail": valid.replace("0 fail", "10 fail"),
@@ -242,10 +312,12 @@ class VerificationCLI(unittest.TestCase):
             "wrong-total": valid.replace("Ran 4", "Ran 5"),
             "wrong-files": valid.replace("1 file", "0 files"),
             "no-case-events": valid.replace(cases, ""),
-            "duplicate-event": valid.replace("case 2", "case 1"),
-            "failed-event": valid.replace("(pass) case 1", "(fail) case 1"),
+            "duplicate-event": valid.replace(names[1], names[0]),
+            "failed-event": valid.replace(f"(pass) {names[0]}", f"(fail) {names[0]}"),
             "duplicate-total": valid + "\nRan 4 tests across 1 file.",
-            "too-few": valid.replace("(pass) case 1 [0.10ms]\n", "").replace("4 pass", "3 pass").replace("Ran 4", "Ran 3"),
+            "unrelated-name": valid.replace(names[0], "arbitrary passing test"),
+            "wrong-bridge-file": valid.replace("tests/bridge.test.mjs:", "unrelated.test.mjs:"),
+            "too-few": valid.replace(f"(pass) {names[0]} [0.10ms]\n", "").replace("4 pass", "3 pass").replace("Ran 4", "Ran 3"),
         }
         self.check_summary("bun", valid, invalid, 4)
 
@@ -258,6 +330,9 @@ class VerificationCLI(unittest.TestCase):
             "wrong-total": valid.replace("3 passed", "4 passed"),
             "duplicate-event": valid.replace('"one"', '"two"'),
             "contradictory-summary": valid + "\n0 passed, 3 failed",
+            "cached-all": valid + "\ntest cache: 3 passed (unchanged, skipped re-run; --no-cache forces a fresh run)",
+            "cached-partial": valid + "\ntest cache (app.test.contract): 1 unchanged (skipped re-run), 2 ran (--no-cache forces a fresh run)",
+            "skipped-summary": valid.replace("0 failed", "0 failed, 1 skipped"),
         }
         self.check_summary("exact-web", valid, invalid, 3)
 
@@ -333,6 +408,105 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(report["decision"]["exit_code"], 1)
         self.assertFalse(report["decision"]["ready_for_owner_decision"])
         self.assertEqual(rows["sign"]["build"]["bundle_id"], "com.example.other")
+
+    def test_manual_observations_alone_cannot_qualify(self):
+        records = self.matching_release()
+        for entry in records.values():
+            del entry["ci"]
+        for target in ("merge", "internal-release"):
+            with self.subTest(target=target):
+                report, rows = self.entry(f"manual-{target}", evidence=records, flags=("--target", target))
+                self.assert_incomplete(report)
+                self.assertEqual(rows["sim"]["status"], "blocked")
+                self.assertIn("require independent CI evidence", rows["sim"]["reason"])
+        sim = self.plan["checks"][1]
+        del sim["evidence"]["ci"]
+        self.write_plan()
+        report, rows = self.entry("unconfigured-ci", evidence={"sim": self.native_entry("sim")})
+        self.assert_incomplete(report)
+        self.assertIn("does not designate a CI producer", rows["sim"]["reason"])
+
+    def test_local_capture_copy_cannot_support_another_lane(self):
+        records = self.matching_release()
+        shutil.copyfile(self.root / "sim.log", self.root / "pencil.log")
+        self.assert_rejected("identical-copy", "across verification lanes",
+                             evidence=records, flags=("--target", "internal-release"))
+
+    def test_canonical_capture_url_detects_cross_lane_aliases(self):
+        records = self.matching_release()
+        records["sim"]["artifacts"][0]["location"] = "https://CAPTURES.example:443/logs/%72un/../mount#step"
+        records["pencil"]["artifacts"][0]["location"] = "https://captures.example/logs/mount?token=alias"
+        self.assert_rejected("url-alias", "across verification lanes",
+                             evidence=records, flags=("--target", "internal-release"))
+
+    def test_ci_metadata_identity_and_status_are_verified(self):
+        entry = self.native_entry("sim")
+        root = f"repos/{self.plan['github_repository']}/actions"
+        run_key = f"{root}/runs/90/attempts/1"
+        job_key = f"{root}/jobs/{entry['ci']['job_id']}"
+        cases = [
+            ("run-sha", run_key, {"head_sha": "1" * 40}, "Verified CI run"),
+            ("run-attempt", run_key, {"run_attempt": 2}, "Verified CI run"),
+            ("workflow", run_key, {"path": ".github/workflows/unrelated.yml"}, "Verified CI run"),
+            ("run-status", run_key, {"status": "in_progress"}, "Verified CI run"),
+            ("job-sha", job_key, {"head_sha": "1" * 40}, "Verified CI job"),
+            ("job-id", job_key, {"id": 333}, "Verified CI job"),
+            ("runner-id", job_key, {"runner_id": 333}, "Verified CI job"),
+            ("runner-label", job_key, {"labels": ["unrelated"]}, "Verified CI job"),
+            ("job-name", job_key, {"name": "storage"}, "Verified CI job"),
+            ("job-failed", job_key, {"conclusion": "failure"}, "Verified CI job"),
+            ("step-skipped", job_key, {"steps": [{"name": "Verify behavior at checked-out SHA",
+                                                 "status": "completed", "conclusion": "skipped"}]}, "behavior step"),
+        ]
+        for name, endpoint, changes, reason in cases:
+            with self.subTest(case=name):
+                provider = self.provider()
+                provider[endpoint] = json.dumps(dict(json.loads(provider[endpoint]), **changes))
+                report, rows = self.entry(f"ci-{name}", evidence={"sim": entry}, provider=provider)
+                self.assert_incomplete(report)
+                self.assertEqual(rows["sim"]["status"], "blocked")
+                self.assertIn(reason, rows["sim"]["reason"])
+
+    def test_ci_requires_canonical_url_exact_log_and_matching_receipt(self):
+        template = self.native_entry("sim")
+        job = f"repos/{self.plan['github_repository']}/actions/jobs/{template['ci']['job_id']}"
+        valid_log = self.fixture_job_log("sim", template)
+        cases = [
+            ("alias", {"url": template["ci"]["url"] + "?query=alias"}, valid_log, "canonical"),
+            ("hash", {"log_sha256": "b" * 64}, valid_log, "log SHA-256"),
+            ("missing", {}, "2026-12-11T12:00:01.0000000Z no receipt\n", "no unique matching"),
+            ("duplicate", {}, valid_log + valid_log, "no unique matching"),
+            ("different-sha", {}, valid_log.replace(self.sha, "2" * 40), "no unique matching"),
+            ("contradictory-assertion", {}, valid_log.replace('"app launched": "passed"', '"app launched": "failed"'),
+             "no unique matching"),
+            ("outside-step", {}, valid_log.replace("12:00:01.", "12:00:05."), "no unique matching"),
+            ("unreadable", {}, None, "could not be verified"),
+        ]
+        for name, changes, log, reason in cases:
+            with self.subTest(case=name):
+                entry = copy.deepcopy(template)
+                provider = self.provider()
+                if log is None:
+                    del provider[f"{job}/logs"]
+                else:
+                    provider[f"{job}/logs"] = log
+                    entry["ci"]["log_sha256"] = hashlib.sha256(log.encode()).hexdigest()
+                entry["ci"].update(changes)
+                report, rows = self.entry(f"ci-detail-{name}", evidence={"sim": entry}, provider=provider)
+                self.assert_incomplete(report)
+                self.assertEqual(rows["sim"]["status"], "blocked")
+                self.assertIn(reason, rows["sim"]["reason"])
+
+    def test_release_build_identity_must_match_verified_receipt(self):
+        records = self.matching_release()
+        for check_id in ("sign", "install"):
+            records[check_id]["build"]["build_number"] = "43"
+        report, rows = self.entry("release-false-matched-build", evidence=records,
+                                  flags=("--target", "internal-release"))
+        self.assert_incomplete(report)
+        self.assertEqual(rows["sign"]["status"], "blocked")
+        self.assertEqual(rows["install"]["status"], "blocked")
+        self.assertIn("matching checkout and assertion record", rows["install"]["reason"])
 
     def test_synthetic_failure_has_deterministic_report(self):
         for name in ("sample-a", "sample-b"):
