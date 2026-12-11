@@ -14,6 +14,7 @@ final class FolioInkModule: ExactModule {
     @MainActor private var tail: Task<Void, Never>?
     @MainActor private var savingPage: UUID?
     @MainActor private var closed = false
+    @MainActor private var inputLocks = 0
     @MainActor private weak var surface: InkSurface?
 
     @MainActor
@@ -28,6 +29,11 @@ final class FolioInkModule: ExactModule {
     fileprivate func selected(_ id: UUID) -> InkPages.Snapshot? {
         guard notebook?.active == id else { return nil }
         return notebook?.pages.snapshot(for: id)
+    }
+
+    @MainActor
+    fileprivate func acceptsInk(on id: UUID) -> Bool {
+        inputLocks == 0 && selected(id) != nil
     }
 
     @MainActor
@@ -61,10 +67,19 @@ final class FolioInkModule: ExactModule {
             }
             let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
             let tool = PenSettings(request: request["tool"])
-            if ["newPage", "openPage", "undo", "redo"].contains(op ?? "") {
+            let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+            if pausesInk {
                 surface?.capture()
+                inputLocks += 1
+                surface?.updateInput()
             }
-            enqueue { session in
+            enqueue { [self] session in
+                defer {
+                    if pausesInk {
+                        inputLocks -= 1
+                        surface?.updateInput()
+                    }
+                }
                 do {
                     let notebook = try session.get()
                     if op == "state" {
@@ -90,6 +105,10 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func perform(_ op: String, pageID: UUID, tool: PenSettings?, notebook: InkNotebook) async throws {
+        if (op == "openPage" || op == "newPage"),
+           let active = notebook.active, notebook.pages.snapshot(for: active)?.pending == true {
+            throw WritingRefusal("Retry the unsaved ink before leaving this page.")
+        }
         if op == "openPage" {
             guard notebook.contains(pageID) else { throw WritingRefusal("That page is unavailable.") }
             let page = try await notebook.pages.open(pageID)
@@ -112,7 +131,11 @@ final class FolioInkModule: ExactModule {
                 try await persist(edit, in: notebook)
             }
         case "retry":
-            try await saving(pageID) { _ = try await notebook.pages.retry(pageID) }
+            try await saving(pageID) {
+                guard try await notebook.pages.retry(pageID) else {
+                    throw WritingRefusal("There is no current unsaved edit to retry.")
+                }
+            }
         case "saveTool":
             guard let tool else { throw WritingRefusal("Invalid pen settings.") }
             try notebook.updateTool(tool)
@@ -124,7 +147,7 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func edited(_ archive: Data, pageID: UUID) {
-        enqueue { result in
+        enqueue { [self] result in
             guard let notebook = try? result.get(),
                   let edit = notebook.pages.replace(archive, on: pageID) else { return }
             // The pending archive remains visible. The writing resource reports the failure.
@@ -257,7 +280,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func updateInput() {
-        let acceptsInput = pageID.flatMap(module.selected(_:)) != nil && pageID == requestedID
+        let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
             capture()
             canvas?.resignFirstResponder()
@@ -296,7 +319,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func capture() {
-        guard let canvas, let pageID else { return }
+        guard let canvas, let pageID, module.acceptsInk(on: pageID) else { return }
         let archive = canvas.drawing.dataRepresentation()
         guard archive != lastArchive else { return }
         lastArchive = archive
