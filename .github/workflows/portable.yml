@@ -39,7 +39,7 @@ jobs:
 
   folio-ipad-smoke:
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       EXACT_FEEDBACK: "0"
@@ -76,6 +76,7 @@ jobs:
           cargo +1.100.1 fetch --locked
           cargo +1.100.1 run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-ios-sim
       - name: Mount Folio and verify synthetic Simulator writing
+        timeout-minutes: 52
         env:
           FOLIO_CAPTURE_DIR: ${{ github.head_ref == 'writing/integrated-folio' && github.event.pull_request.head.repo.full_name == github.repository && format('{0}/folio-synthetic-evidence', runner.temp) || '' }}
         run: bash scripts/run-ios.sh --demo

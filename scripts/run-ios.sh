@@ -79,9 +79,13 @@ finish_capture() {
 if [[ -n $capture ]]; then
   trap finish_capture EXIT
   # Use only synthetic notebook data on the disposable Simulator.
-  xcrun simctl status_bar "$EXACT_SIM" override --time '9:41' --dataNetwork wifi \
-    --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
-  xcrun simctl io "$EXACT_SIM" screenshot "$capture/launch.png"
+  if ! xcrun simctl status_bar "$EXACT_SIM" override --time '9:41' --dataNetwork wifi \
+    --wifiMode active --wifiBars 3 --operatorName '' --batteryState discharging --batteryLevel 100; then
+    printf '%s\n' 'Simulator status-bar formatting failed; continuing with app verification.' >&2
+  fi
+  if ! xcrun simctl io "$EXACT_SIM" screenshot "$capture/launch.png"; then
+    printf '%s\n' 'Launch screenshot failed; continuing with app verification.' >&2
+  fi
   if [[ $mode == --demo ]]; then
     xcrun simctl io "$EXACT_SIM" recordVideo --codec=h264 "$capture/folio-simulator.mp4" &
     record_pid=$!
