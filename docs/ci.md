@@ -41,3 +41,7 @@ The existing mirror, installer and locked SHA checks are inherited from #3. The 
 4. Compare the live PR check results with the trigger table and verify the tested merge checkout is for the intended head. For an independently authorized native run, inspect setup, build, fixture and live outcomes individually. A false assertion must fail the result. A touch skip cannot stand in for live ink or release evidence.
 
 Follow-up work includes a hosted native trial, an authenticated runner image revision for caching, measured cold and warm timings, an approved #11 reporter integration, and updating the approval manifest if a verified hosted smoke eventually supplies its specific required assertions.
+
+## Bound setup probe for #3
+
+The setup probe is an explicit maintainer opt-in on this draft. It runs the `xcode-27` prerequisites and frozen Exact dependency setup from #3 at `607228c1eeb1a4477de29f4e8454708d05c8a12d`. It records the hosted image, SDK, compatible iPads, Exact pin, and the candidate's existing locked Hermes installer result. Its summary marks the app build and Simulator assertions skipped. The Exact iOS bundler invokes ad-hoc `codesign` for the Simulator bundle even with `--no-install`, so app execution requires a separately authorized native run. Remove the temporary probe workflow after the bound result is recorded and reviewed.

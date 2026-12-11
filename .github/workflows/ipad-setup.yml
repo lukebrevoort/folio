@@ -1,0 +1,77 @@
+name: Folio iPad setup probe
+
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: folio-ipad-setup-${{ github.event.pull_request.base.sha }}
+  cancel-in-progress: false
+
+jobs:
+  ipad-setup:
+    name: iPad SDK and pinned Hermes setup
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'codex/folio-ci-baseline' &&
+      github.event.pull_request.base.ref == 'writing/integrated-folio' &&
+      github.event.pull_request.base.sha == '607228c1eeb1a4477de29f4e8454708d05c8a12d' &&
+      github.event.changes.body &&
+      contains(github.event.pull_request.body, 'Request hosted iPad setup for 607228c1eeb1a4477de29f4e8454708d05c8a12d') &&
+      !contains(github.event.changes.body.from, 'Request hosted iPad setup for 607228c1eeb1a4477de29f4e8454708d05c8a12d')
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      CANDIDATE: 607228c1eeb1a4477de29f4e8454708d05c8a12d
+      HERMES_LEAN_SYS_MIRROR: https://github.com/expo/ibex2/releases/download
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 607228c1eeb1a4477de29f4e8454708d05c8a12d
+          persist-credentials: false
+      - name: Confirm candidate and hosted Simulator prerequisites
+        id: runner
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          grep -Fx "      HERMES_LEAN_SYS_MIRROR: $HERMES_LEAN_SYS_MIRROR" .github/workflows/portable.yml
+          test "$(uname -sm)" = 'Darwin arm64'
+          sw_vers
+          printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          xcodebuild -version
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
+          xcrun swift --version | grep -E 'Swift version 6\.([4-9]|[1-9][0-9])([. ]|$)'
+          xcrun simctl list devices available --json | jq -e '
+            [.devices | to_entries[]
+             | select(.key == "com.apple.CoreSimulator.SimRuntime.iOS-27-1" or .key == "com.apple.CoreSimulator.SimRuntime.iOS-27-0")
+             | .key as $runtime | .value[]
+             | select(.isAvailable and (.name | startswith("iPad")))
+             | {name, runtime: $runtime}]
+             | select(length > 0)
+          '
+      - name: Fetch the Exact source pinned by the candidate
+        id: exact
+        run: bash scripts/fetch-exact.sh "$RUNNER_TEMP/exact"
+      - name: Prepare Exact iOS dependencies with the candidate mirror
+        id: deps
+        timeout-minutes: 12
+        run: |
+          cd "$RUNNER_TEMP/exact"
+          npm install --global bun@1.4.2
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools --target aarch64-apple-ios-sim --no-self-update
+          bun install --frozen-lockfile
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-ios-sim
+      - name: Record setup-only outcomes
+        if: always()
+        env:
+          RUNNER_OUTCOME: ${{ steps.runner.outcome }}
+          EXACT_OUTCOME: ${{ steps.exact.outcome }}
+          DEPS_OUTCOME: ${{ steps.deps.outcome }}
+        run: |
+          printf 'Candidate source: `%s`\n\n| Stage | Outcome |\n| --- | --- |\n| Runner and SDK | %s |\n| Exact source | %s |\n| Hermes and iOS dependencies | %s |\n| App build and Simulator assertions | skipped (setup probe) |\n' \
+            "$CANDIDATE" "$RUNNER_OUTCOME" "$EXACT_OUTCOME" "$DEPS_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
