@@ -111,6 +111,7 @@ public actor PageStore {
     @discardableResult public func commit(_ save: PendingPageSave) throws -> Bool {
         let page = save.page
         guard save.session == session, issued[page.id] == page.revision else { return false }
+        try Task.checkCancellation()
         try write(page)
         return true
     }
