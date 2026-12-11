@@ -57,7 +57,7 @@ component PaperToolbar
     widthSettingsOpen = event.newState == "open"
 
   action beginCustomColor
-    draft = color.toUpperCase()
+    draft = ""
     editingColor = true
     focus(hexID)
 
@@ -92,16 +92,16 @@ component PaperToolbar
 
   view
     row role="group" aria-label="Pen settings" testId=`${idPrefix}-toolbar` gap=8 flex-wrap="wrap" align-items="center" justify-content="center" flex-shrink=0
-      row role="group" aria-label="Favorite colors" gap=0 align-items="center" flex-shrink=0
+      row role="group" aria-label="Favorite colors" gap=0 align-items="center" justify-content="center" flex-wrap="wrap" max-width="100%" flex-shrink=0
         for favorite in directFavorites key=favorite
           PenColorButton(hex=favorite, selected=color, label=penInkLabel(hues, favorite), target=`${idPrefix}-favorite-${favorite.slice(1)}`, disabled=disabled, onPick=selectColor(favorite, false))
         button press=togglePalette disabled=disabled id=paletteTrigger testId=paletteTrigger aria-label=`Color palette, ${penInkLabel(hues, color)}` aria-haspopup="dialog" aria-controls=paletteID aria-expanded=paletteOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
           row align-items="center" justify-content="center" gap=3
             view width=16 height=16 border-radius=8 background-color=color border="1px solid -exact-separator"
             text "⌄" font-size=14 color="light-dark(#4d594f, #b8c5bb)"
-      row role="group" aria-label="Pen widths" gap=0 align-items="center" flex-shrink=0
+      row role="group" aria-label="Pen widths" gap=0 align-items="center" justify-content="center" flex-wrap="wrap" max-width="100%" flex-shrink=0
         for preset in widths key=preset.name
-          button press=selectPreset(preset.width) disabled=disabled testId=`${idPrefix}-preset-${preset.name.toLowerCase()}` aria-label=`${preset.name} pen width` aria-pressed=(preset.width == width) width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(preset.width == width ? "light-dark(#e7eee7, #364e3d)" : "transparent")
+          button press=selectPreset(preset.width) disabled=disabled testId=`${idPrefix}-preset-${preset.name.toLowerCase()}` aria-label=`${preset.name} pen width` aria-pressed=(preset.width == width) width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 box-sizing="border-box" border=(preset.width == width ? "1px solid light-dark(#777e73, #b2b8ae)" : "1px solid transparent") background-color=(preset.width == width ? "light-dark(#eceae2, #3b423b)" : "transparent")
             view width=20 height=preset.width border-radius=5 background-color=color
         button press=toggleWidthSettings disabled=disabled id=widthTrigger testId=widthTrigger aria-label=`Width settings, ${width.toFixed(2)} points` aria-haspopup="dialog" aria-controls=widthID aria-expanded=widthSettingsOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
           row align-items="center" justify-content="center" gap=3
@@ -114,14 +114,15 @@ component PaperToolbar
         if editingColor
           row gap=8 align-items="center"
             view width=28 height=28 border-radius=6 background-color=(validDraft == "" ? "transparent" : validDraft) border="1px solid -exact-separator" testId=`${idPrefix}-custom-swatch`
-            input type="text" value=draft input=editHex id=hexID testId=hexID placeholder="#783BB3" aria-label="Hex color" aria-invalid=(validDraft == "") autocapitalize="none" autocorrect="off" spellcheck=false min-height=44 flex=1 min-width=0
-          if validDraft == ""
+            input type="text" value=draft input=editHex id=hexID testId=hexID placeholder="#783BB3" aria-label="Hex color" aria-invalid=(draft.trim() != "" and validDraft == "") autocapitalize="none" autocorrect="off" spellcheck=false min-height=44 flex=1 min-width=0
+          if draft.trim() != "" and validDraft == ""
             text "Enter a 3- or 6-digit hex color." role="status" font-size=13 color="light-dark(#a73542, #ff9da5)" testId=`${idPrefix}-hex-error`
           row gap=6 flex-wrap="wrap"
             button "Palette" press=backToPalette min-height=44
             button "Use color" press=saveCustomColor(false) disabled=(disabled or validDraft == "") testId=`${idPrefix}-use-color` min-height=44
             button "Add to favorites" press=saveCustomColor(true) disabled=(disabled or validDraft == "") testId=`${idPrefix}-add-favorite` min-height=44
         else
+          button "Add color" press=beginCustomColor testId=`${idPrefix}-add-color` min-height=44 align-self="flex-start"
           row role="group" aria-label="Colors by hue" flex-wrap="wrap" gap=0
             for swatch in hues key=swatch.hex
               PenColorButton(hex=swatch.hex, selected=color, label=penInkLabel(hues, swatch.hex), target=`${idPrefix}-hue-${swatch.hex.slice(1)}`, disabled=disabled, onPick=selectColor(swatch.hex, false))
@@ -136,7 +137,6 @@ component PaperToolbar
               row role="group" aria-label="More favorites" flex-wrap="wrap" gap=0
                 for older in olderFavorites key=older
                   PenColorButton(hex=older, selected=color, label=penInkLabel(hues, older), target=`${idPrefix}-older-${older.slice(1)}`, disabled=disabled, onPick=selectColor(older, false))
-          button "Add color" press=beginCustomColor testId=`${idPrefix}-add-color` min-height=44 align-self="flex-start"
       column popover="auto" toggle=widthSettingsToggled id=widthID testId=widthID role="dialog" aria-label="Stroke width" width="19.5rem" max-width="calc(100vw - 24px)" box-sizing="border-box" padding=12 gap=6 border="1px solid -exact-separator" border-radius=12 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
         row align-items="center" justify-content="space-between"
           text "Stroke width" font-size=16 font-weight=600 color="light-dark(#29332c, #f1f0e8)"
@@ -157,5 +157,5 @@ component PenColorButton
     disabled: bool
     onPick: action
   view
-    button press=onPick disabled=disabled aria-label=label aria-pressed=(selected == hex) testId=target width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(selected == hex ? "light-dark(#e7eee7, #364e3d)" : "transparent")
-      view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid -exact-separator")
+    button press=onPick disabled=disabled aria-label=label aria-pressed=(selected == hex) testId=target width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 box-sizing="border-box" border=(selected == hex ? "1px solid light-dark(#777e73, #b2b8ae)" : "1px solid transparent") background-color=(selected == hex ? "light-dark(#eceae2, #3b423b)" : "transparent")
+      view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border="1px solid -exact-separator"
