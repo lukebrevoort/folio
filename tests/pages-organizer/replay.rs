@@ -85,8 +85,8 @@ fn main() {
                             last = Some((tile.x, tile.y));
                         }
                         println!(
-                            "Checked 50 ordered tile and label frames at width {width}, scroll height {}, grid height {}",
-                            port.height, grid.height
+                            "Checked 50 ordered tiles at {width}x{height}, scroll height {}, tile height {}, grid height {}",
+                            port.height, f.height, grid.height
                         );
                     }
                 } else {

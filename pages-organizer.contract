@@ -29,13 +29,16 @@ component PagesOrganizer
     requestTrashConfirmation: action
 
   derive ids = catalog.pageIDs
+  // Remount on each observed capability change. Restoring access must
+  // start a new session even if notebook membership never changed.
+  derive permissions = `${catalog.canAdd}:${catalog.canImport}:${catalog.canExport}:${catalog.canTrash}`
   derive invalid = catalog.notebookID.trim() == "" or ids.filter(id => id.trim() == "" or ids.filter(other => other == id).length != 1).length > 0
 
   view
     if invalid
       text "Pages are unavailable. Refresh this notebook." role="status" testId="invalid-pages"
     else
-      for session in [`${catalog.notebookID}:${catalog.membershipRevision}`] key=session
+      for session in [`${catalog.notebookID}:${catalog.membershipRevision}:${permissions}`] key=session
         PageGrid(catalog=catalog, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=requestTrashConfirmation)
 
 component PageGrid

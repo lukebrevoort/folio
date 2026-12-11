@@ -35,7 +35,10 @@ component App
     pendingTrash = none
 
   action replace(next: string)
-    revision = revision + 1
+    // These three fixture modes have identical page membership.
+    let samePages = ["normal", "locked", "limited"]
+    if not (samePages.includes(mode) and samePages.includes(next))
+      revision = revision + 1
     mode = next
     pendingTrash = none
 
@@ -63,4 +66,6 @@ component App
             button press=replace(sample) testId=sample min-height=48 min-width=62
               text sample
       text `${requests} requests` testId="count"
-      text receipt testId="receipt" overflow-wrap="anywhere"
+      // Keep the complete synthetic receipt in state, but reserve at most
+      // two lines for its preview so bulk IDs cannot displace the grid.
+      text (receipt.length > 48 ? receipt.slice(0, 47) + "…" : receipt) testId="receipt" overflow-wrap="anywhere" max-height=44 overflow="hidden"
