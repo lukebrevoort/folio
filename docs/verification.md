@@ -25,3 +25,7 @@ For each candidate, record its SHA, the test environment, commands, exit status,
 Before any public push, list the candidate's changed paths and confirm each belongs in scope. Read the entire candidate diff. Keep private evidence in its approved private location and summarize it in the PR with synthetic inputs and sanitized outputs. Publish only the candidate files and public verification summary.
 
 On a clean iPad Simulator, run `bash scripts/run-ios.sh --smoke`, then `bash scripts/check-ipad-ink.sh`. The second command uses Exact platform touches on a separate synthetic store. It expects an actual canvas drag to enable undo, checks undo and redo, and confirms the first page's history survives a switch through a blank second page. This exercises Simulator callback ordering at the native surface. It does not force a callback to arrive after replacement or establish physical Pencil or palm behavior.
+
+## Approval brief
+
+Run the [local verification entry point](../verification/README.md) from a separate checkout to collect structured evidence and generate a private approval brief for the candidate SHA.
