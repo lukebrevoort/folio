@@ -1,23 +1,22 @@
-# Exact Notebook
+# Folio
 
-An experimental, Pencil-first iPad notebook for offline writing. The first milestone is a reliable writing surface, not an AI assistant.
+Folio is an offline iPad notebook for writing with Apple Pencil. The first milestone is a reliable writing surface with editable ink that survives relaunch and interrupted saves.
 
-| Boundary | Stack |
-| --- | --- |
-| Notebook UI and tools | [Exact](https://github.com/expo/exact) Contract UI |
-| Native ink | Swift, iPadOS, and PencilKit |
-| Portable compiler and tests | Rust on Linux |
-| iPad build and beta testing | Xcode and internal TestFlight |
+GitHub is the source of record for implementation, review decisions, and verification. Start with [AGENTS.md](AGENTS.md), the [architecture map](docs/architecture.md), and the [verification guide](docs/verification.md).
 
-## First milestone
+## Current status
 
-- Create, rename, open, and add pages to a blank notebook.
-- Write, erase, select, and undo with PencilKit.
-- Preserve editable ink and page identity across offline relaunch and interrupted saves.
-- Verify the integrated app separately in Simulator and on a physical iPad.
+The pinned Exact compiler has been built and tested on Linux. It compiles Exact's upstream Hello sample and rejects malformed Contract input. Folio still needs an integrated app build, an iPad Simulator mount, and physical Apple Pencil verification.
 
-The Exact toolchain and sample compile have been independently reproduced on Linux. This repository is the integration home; the iPad app is not yet buildable from this repository. PDF support and additional notebook organization are later milestones. AI, recognition, cloud sync, and accounts are outside the first build.
+## Portable quickstart
 
-## Changes and review
+On Linux with Git, rustup, and a C compiler/linker:
 
-Use one focused branch per workstream and open a draft pull request. Include the exact revision, repeatable verification commands, a useful failure case, and what was not tested. Keep secrets, signing material, private notes, and personal data out of the repository. Use synthetic fixtures. No automatic merges or releases.
+```bash
+git clone https://github.com/lukebrevoort/folio.git
+cd folio
+rustup toolchain install 1.100.1 --profile minimal --no-self-update
+bash scripts/check-exact.sh
+```
+
+The check builds the pinned compiler with the upstream Cargo lockfile, compiles Hello into a nonempty plan, and requires a specific diagnostic from malformed input. See the [verification guide](docs/verification.md) for native prerequisites and evidence requirements.
