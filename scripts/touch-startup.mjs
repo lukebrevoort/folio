@@ -40,14 +40,19 @@ try {
   }
   record('teardown', 'completed');
 } catch (error) {
-  // Only a known Exact error before a session opens identifies the hello boundary.
-  const message = String(error?.message ?? error);
-  if (phase === 'setup' &&
-      /^the touch runner did not start \((?:no hello in 30 s|xcodebuild (?:exited|was ended by))\b/.test(message)) {
-    record('setup', 'completed');
-    phase = 'handshake';
-  }
-  console.error(error);
-  record(phase, 'failed');
   process.exitCode = 1;
+  // Keep the original exception even if recording a phase fails.
+  console.error(error);
+  try {
+    // Only a known Exact error before a session opens identifies the hello boundary.
+    const message = String(error?.message ?? error);
+    if (phase === 'setup' &&
+        /^the touch runner did not start \((?:no hello in 30 s|xcodebuild (?:exited|was ended by))\b/.test(message)) {
+      phase = 'handshake';
+      record('setup', 'completed');
+    }
+    record(phase, 'failed');
+  } catch (phaseError) {
+    console.error('Could not record touch preflight phase:', phaseError);
+  }
 }

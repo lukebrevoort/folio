@@ -35,7 +35,9 @@ evidence_parent=$(mktemp -d)
 FOLIO_TOUCH_EVIDENCE_PARENT="$evidence_parent" bash scripts/check-ipad-touch-startup.sh
 ```
 
-The script creates a private `folio-touch-evidence.*` child directory. It keeps the driver exception in `driver.log`, phase records in `phases.log`, and the original XCTest log bytes in `xctest.log`. The last file can be empty if this invocation opens no new XCTest log. Raw files can contain paths or runner data. Keep them private and share only a reviewed summary. The terminal emits phase names and outcomes.
+The script creates a private `folio-touch-evidence.*` child directory. It keeps the driver exception in `driver.log`, phase records in `phases.log`, and the original XCTest log bytes in `xctest.log`. The last file can be empty if this invocation opens no new XCTest log. Raw files can contain paths or runner data. Keep them local unless an authorized private evidence route is available. Folio's GitHub repository is public. For hosted checks, publish only the harness's allowlisted phase labels and exit outcome. Keep raw XCTest output, driver logs, filesystem paths, and secrets out of public Actions artifacts, console output, and summaries.
+
+For a future authorized hosted run, bound the touch preflight step with `timeout-minutes: 8` in addition to the job timeout. A timeout or cancellation leaves preflight incomplete and blocks dependent native app checks. A hosted runner may be discarded before private evidence can be retrieved.
 
 The compile phase verifies the pinned, prebuilt Simulator runner cache. An explicit cache miss exits 3. The startup path blocks signing, including a cold build if the cache disappears after inspection. A recognized Exact failure waiting for hello appears as a handshake failure. Other errors opening a session appear as setup failures. A returned or thrown teardown error fails the gate even after a completed handshake. Continue to native app checks only after both handshake and teardown complete successfully.
 

@@ -52,7 +52,7 @@ esac`,
     writeFileSync(join(exact, 'host/apple/touches.mjs'), `
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -67,7 +67,12 @@ export async function openTouches(options) {
   appendFileSync(log, 'xctest start ' + process.env.MOCK_PRIVATE_PATH + '\\n');
   appendFileSync(process.env.FOLIO_TOUCH_TRACE, 'open\\n');
   if (scenario === 'setup-error') throw new Error(process.env.MOCK_SECRET);
-  if (scenario === 'timeout') {
+  if (scenario === 'phase-write-error') {
+    // A directory at the log path forces a write error even for a privileged test user.
+    rmSync(process.argv[2]);
+    mkdirSync(process.argv[2]);
+  }
+  if (scenario === 'timeout' || scenario === 'phase-write-error') {
     throw new Error('the touch runner did not start (no hello in 30 s):\\n' + process.env.MOCK_SECRET);
   }
   if (scenario === 'cold-signing') {
@@ -109,7 +114,12 @@ export async function openTouches(options) {
     assert.equal(statSync(evidence).mode & 0o777, 0o700);
     const files = readdirSync(evidence).sort();
     assert.deepEqual(files, ['driver.log', 'phases.log', 'xctest.log']);
-    for (const file of files) assert.equal(statSync(join(evidence, file)).mode & 0o777, 0o600);
+    for (const file of files) {
+      const info = statSync(join(evidence, file));
+      const replacedPhaseLog = scenario === 'phase-write-error' && file === 'phases.log';
+      assert.equal(info.isDirectory(), replacedPhaseLog);
+      assert.equal(info.mode & 0o777, replacedPhaseLog ? 0o700 : 0o600);
+    }
     return {
       status: result.status, output, trace: readFileSync(trace, 'utf8'),
       driver: readFileSync(join(evidence, 'driver.log'), 'utf8'),
@@ -144,3 +154,16 @@ for (const [name, scenario, status, marker, trace, xctest, driverMarker] of case
     if (status !== 0) assert.ok(!result.output.includes('handshake and teardown passed'));
   });
 }
+
+test('phase write failure preserves the original hello error first', () => {
+  const result = checkPreflight('phase-write-error');
+  assert.equal(result.status, 1);
+  assert.equal(result.trace, 'open\n');
+  assert.equal(result.xctest, start);
+  const hello = result.driver.indexOf('the touch runner did not start (no hello in 30 s)');
+  const phaseWrite = result.driver.indexOf('Could not record touch preflight phase:');
+  assert.ok(hello >= 0 && phaseWrite > hello);
+  assert.match(result.driver.slice(phaseWrite), /EISDIR/);
+  assert.ok(!result.output.includes('handshake and teardown passed'));
+  assert.ok(!result.output.includes('EISDIR'));
+});
