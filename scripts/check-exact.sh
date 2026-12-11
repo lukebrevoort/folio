@@ -23,6 +23,7 @@ cd -- "$exact_root"
 test "$(git rev-parse HEAD)" = "$revision"
 test -z "$(git status --porcelain)"
 export EXACT_ROOT="$exact_root"
+bun install --frozen-lockfile
 cargo "+$toolchain" --version
 
 compiler=(cargo "+$toolchain" run --quiet --locked -p contract --bin contract --)
@@ -38,6 +39,7 @@ negative=$(printf 'component\n' | "${compiler[@]}" build "$source" --stdin --jso
 printf 'Malformed Contract exit status: %s\n%s\n' "$exit_status" "$negative"
 test "$exit_status" -eq 1
 [[ "$negative" == *'"id":"syntax-expected-name"'* ]]
+[[ "$negative" != *'"id":"analyze-ambient-api"'* ]]
 
 cd -- "$app"
 bun test tests/bridge.test.mjs
