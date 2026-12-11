@@ -223,4 +223,82 @@ final class CreationTests: XCTestCase {
         XCTAssertEqual(state.items.first?.pageIDs, [])
         XCTAssertEqual(try Data(contentsOf: file(t)), bytes)
     }
+
+    private func checkLinks(at path: URL, targetBytes: Data,
+                            attempt: () async throws -> Void) async throws {
+        let fm = FileManager.default
+        let outside = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: outside) }
+        let target = outside.appendingPathComponent("fixture")
+        let legacy = data.appendingPathComponent("folio-pages")
+        try fm.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let ink = legacy.appendingPathComponent(UUID().uuidString + ".folio-page")
+        let index = data.appendingPathComponent("folio-notebook.plist")
+        try seed.write(to: ink)
+        try Data([4, 5]).write(to: index)
+        try fm.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for exists in [true, false] {
+            if exists { try targetBytes.write(to: target) }
+            try fm.createSymbolicLink(at: path, withDestinationURL: target)
+            do {
+                try await attempt()
+                XCTFail("Accepted link at \(path.lastPathComponent), target exists = \(exists)")
+            } catch {
+                XCTAssertEqual(error as? PageCreationError, .unsafePath)
+            }
+            XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: path.path), target.path)
+            if exists {
+                XCTAssertEqual(try Data(contentsOf: target), targetBytes)
+                try fm.removeItem(at: target)
+            } else {
+                XCTAssertFalse(fm.fileExists(atPath: target.path))
+            }
+            XCTAssertEqual(try Data(contentsOf: ink), seed)
+            XCTAssertEqual(try Data(contentsOf: index), Data([4, 5]))
+            try fm.removeItem(at: path)
+        }
+    }
+
+    func testCatalogLinksRefusedBeforeOpeningLibrary() async throws {
+        let catalog = try PropertyListSerialization.data(
+            fromPropertyList: ["format": 1, "items": []] as [String: Any], format: .binary, options: 0)
+        let path = library.appendingPathComponent("folio-library.plist")
+        try await checkLinks(at: path, targetBytes: catalog) { _ = try NotebookPages(appData: self.data) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: library.appendingPathComponent(".folio-library.lock").path))
+        try catalog.write(to: path)
+        _ = try NotebookPages(appData: data)
+        XCTAssertEqual(try Data(contentsOf: path), catalog)
+    }
+
+    func testLibraryLockLinksRefused() async throws {
+        let path = library.appendingPathComponent(".folio-library.lock")
+        try await checkLinks(at: path, targetBytes: seed) { _ = try NotebookPages(appData: self.data) }
+        try seed.write(to: path)
+        _ = try NotebookPages(appData: data)
+        XCTAssertEqual(try Data(contentsOf: path), seed)
+    }
+
+    func testWriterLinksRefusedOnReserveAndFinish() async throws {
+        let pages = try NotebookPages(appData: data)
+        let id = try await notebook(pages)
+        let path = directory(id).appendingPathComponent(".writer")
+        try await checkLinks(at: path, targetBytes: seed) { _ = try await pages.reserve(in: id) }
+        let last = try await pages.lastCreation()
+        XCTAssertNil(last)
+        try seed.write(to: path)
+        let ticket = try await pages.reserve(in: id)
+        XCTAssertEqual(try Data(contentsOf: path), seed)
+        try FileManager.default.removeItem(at: path)
+        try await checkLinks(at: path, targetBytes: seed) {
+            _ = try await pages.finish(ticket, initialArchive: self.seed)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file(ticket).path))
+        let state = await pages.snapshot()
+        XCTAssertEqual(state.items.first?.pageIDs, [])
+        try seed.write(to: path)
+        let published = try await pages.finish(ticket, initialArchive: seed)
+        XCTAssertEqual(published.items.first?.pageIDs, [ticket.pageID])
+        XCTAssertEqual(try Data(contentsOf: path), seed)
+    }
 }

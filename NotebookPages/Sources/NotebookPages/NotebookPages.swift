@@ -23,6 +23,8 @@ public actor NotebookPages {
         guard appData.isFileURL else { throw PageCreationError.unsafePath }
         root = appData.appendingPathComponent("folio-library", isDirectory: false)
         try Self.check(root, type: .typeDirectory)
+        try Self.check(root.appendingPathComponent("folio-library.plist", isDirectory: false), type: .typeRegular)
+        try Self.check(root.appendingPathComponent(".folio-library.lock", isDirectory: false), type: .typeRegular)
         receipt = root.appendingPathComponent("last-creation.plist")
         library = try LibraryStore(directory: root)
     }
@@ -106,6 +108,7 @@ public actor NotebookPages {
         let directory = root.appendingPathComponent(id.uuidString, isDirectory: false)
         try Self.check(root, type: .typeDirectory)
         try Self.check(directory, type: .typeDirectory)
+        try Self.check(directory.appendingPathComponent(".writer", isDirectory: false), type: .typeRegular)
         return directory
     }
 

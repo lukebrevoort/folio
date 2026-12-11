@@ -11,7 +11,9 @@ Give one `NotebookPages` actor the trusted app data directory. It owns the libra
 | `folio-library/<notebook UUID>/<page UUID>.folio-page` | PageStore owns the archive and revision. |
 | `folio-notebook.plist` and `folio-pages/` | Reserved for the existing notebook and never opened here. |
 
-Notebook IDs must resolve to catalog notebooks. The actor constructs paths from UUIDs and refuses symbolic links in place of the library root, notebook directory, receipt or target archive. As with both stores, assume a trusted private container and cooperating writers. Do not relocate live directories or open a separate writer for the notebook during creation.
+Notebook IDs must resolve to catalog notebooks. The actor constructs paths from UUIDs. Before opening LibraryStore it checks the library root, `folio-library.plist` and `.folio-library.lock`. Before opening PageStore it checks the notebook directory and `.writer`. These checks reject preexisting symbolic links, including dangling links. The receipt and target archive are also checked before use.
+
+The boundary assumes a trusted app data directory and cooperating writers. A path can change between checking its type and opening it. These checks do not defend against concurrent hostile path replacement or hard links. Do not relocate live directories or open a separate writer for the notebook during creation.
 
 ## One outstanding reservation per library
 
