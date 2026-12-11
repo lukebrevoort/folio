@@ -69,6 +69,27 @@ struct EvidenceFixtures {
             rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: unrelated, reopened: unrelated) }
             rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: unrelated) }
         }
+        var dots = paper
+        for segment in 0..<8 {
+            let start = 0.29 + Double(segment) * 0.0525
+            let segmentColumns = (0..<width).filter { column in
+                let x = FolioEvidence.Stroke.position(column).x
+                return x >= start && x < start + 0.0525
+            }
+            for (offset, column) in segmentColumns.prefix(13).enumerated() {
+                dots[(offset.isMultiple(of: 2) ? 25 : 39) * width + column] = 40
+            }
+        }
+        precondition(dots.filter { $0 == 40 }.count == 104)
+        rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: dots, reopened: dots) }
+        rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: dots) }
+
+        let shifted = withMark(columns: columns.map { $0 + 1 }, rows: [32, 33, 34])
+        _ = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: shifted)
+
+        var softened = drawn
+        for row in 31...33 { softened[row * width + 126] = 235 }
+        _ = try FolioEvidence.rendering(blank: paper, drawn: softened, reopened: softened)
         print("PASS: archive and geometry-specific rendering evidence fixtures")
     }
 }

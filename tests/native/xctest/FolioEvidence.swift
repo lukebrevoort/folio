@@ -88,14 +88,45 @@ struct FolioEvidence: Equatable {
             return columns.allSatisfy { Double($0.count) >= expectedColumns * 0.60 }
         }
 
+        func neighbors(_ index: Int) -> [Int] {
+            let x = index % Stroke.width
+            let y = index / Stroke.width
+            return (max(0, y - 1)...min(Stroke.height - 1, y + 1)).flatMap { row in
+                (max(0, x - 1)...min(Stroke.width - 1, x + 1)).map { row * Stroke.width + $0 }
+            }
+        }
+        func connectedStroke(in image: [UInt8], strong: Set<Int>) -> Set<Int> {
+            // Faint edge pixels can connect dark pixels for antialiasing,
+            // but only strong pixels contribute to span or overlap.
+            var remaining = Set(blank.indices.filter {
+                onPath($0) && Int(blank[$0]) - Int(image[$0]) >= 10
+            })
+            while let seed = remaining.popFirst() {
+                var component = [seed]
+                var cursor = 0
+                while cursor < component.count {
+                    for neighbor in neighbors(component[cursor]) {
+                        if let connected = remaining.remove(neighbor) { component.append(connected) }
+                    }
+                    cursor += 1
+                }
+                let visible = strong.intersection(component)
+                if visible.count * 10 >= strong.count * 9 && spansStroke(visible) {
+                    return visible
+                }
+            }
+            return []
+        }
+
         let drawnDark = darkened(drawn)
         let reopenedDark = darkened(reopened)
-        let marked = Set(drawnDark.filter(onPath))
-        let reopenedMarked = Set(reopenedDark.filter(onPath))
-        let restored = marked.intersection(reopenedMarked)
-        guard spansStroke(marked), spansStroke(restored),
-              marked.count * 10 >= drawnDark.count * 9,
-              reopenedMarked.count * 10 >= reopenedDark.count * 9,
+        let marked = connectedStroke(in: drawn, strong: drawnDark)
+        let reopenedMarked = connectedStroke(in: reopened, strong: reopenedDark)
+        // Compare connected components with at most one resampled pixel of drift.
+        let restored = Set(marked.filter { index in
+            neighbors(index).contains { reopenedMarked.contains($0) }
+        })
+        guard !reopenedMarked.isEmpty, spansStroke(restored),
               restored.count * 10 >= marked.count * 8,
               reopenedDark.count * 10 <= drawnDark.count * 12 else { throw Invalid.rendering }
         return (marked.count, restored.count)
