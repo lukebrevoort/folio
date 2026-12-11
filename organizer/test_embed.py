@@ -54,6 +54,17 @@ class Inputs(unittest.TestCase):
         self.embed["resources"].append("missing")
         self.assertRaises(FileNotFoundError, self.check)
 
+    def make_package(self):
+        package = self.root / "host/apple"
+        module = package / "Sources/CExact/module.modulemap"
+        module.parent.mkdir(parents=True)
+        module.write_text('module CExact { header "../../../../kernel/tables/back-history.h" }')
+        (package / "include").mkdir()
+        header = self.root / "kernel/tables/back-history.h"
+        header.parent.mkdir(parents=True)
+        header.write_text("#include <stdint.h>\n")
+        return package
+
     def test_project_from_receipt(self):
         import plistlib
         from project import generate
@@ -64,8 +75,7 @@ class Inputs(unittest.TestCase):
         (self.root / "Resources").mkdir()
         (self.root / "Resources/Assets.car").write_bytes(b"fixture")
         self.check()
-        package = self.root / "host/apple"
-        package.mkdir(parents=True)
+        package = self.make_package()
         original = 'let libDir = "default"\nlet libName = "sample"\n'
         (package / "Package.swift").write_text(original)
         out = self.root / "generated"
@@ -86,6 +96,11 @@ class Inputs(unittest.TestCase):
         self.assertNotIn("Assets.car", json.dumps(target["sources"]))
         self.assertIn('let libName = "folio"', (out / "Exact/Package.swift").read_text())
         self.assertEqual(original, (package / "Package.swift").read_text())
+        module = "Sources/CExact/module.modulemap"
+        self.assertIn("../../../../kernel/", (package / module).read_text())
+        self.assertIn('../../include/back-history.h', (out / "Exact" / module).read_text())
+        self.assertEqual((out / "Exact/include/back-history.h").read_bytes(),
+                         (self.root / "kernel/tables/back-history.h").read_bytes())
         info = plistlib.loads((out / "Info.plist").read_bytes())
         self.assertEqual(info["ExactModuleConfig"], {"fixture": True})
         self.assertFalse(info["UIApplicationSceneManifest"]["UIApplicationSupportsMultipleScenes"])
@@ -101,8 +116,7 @@ class Inputs(unittest.TestCase):
 
         self.embed.update(infoPlist={}, entitlements={"app": {}})
         self.check()
-        package = self.root / "host/apple"
-        package.mkdir(parents=True)
+        package = self.make_package()
         (package / "Package.swift").write_text('let libDir = ""\nlet libName = ""\n')
         out = self.root / "archive-project"
         generate(self.root, self.root, out, "1.0", "9")
@@ -119,3 +133,16 @@ class Inputs(unittest.TestCase):
         binary = info["CFBundleExecutable"].replace("$(EXECUTABLE_NAME)", settings["EXECUTABLE_NAME"])
         wrapper = settings["PRODUCT_NAME"] + ".app"
         self.assertEqual(f"{wrapper}/{binary}", "Folio.app/Folio")
+
+    def test_missing_kernel_header(self):
+        from project import localize_headers
+        package = self.make_package()
+        (self.root / "kernel/tables/back-history.h").unlink()
+        self.assertRaisesRegex(ValueError, "BackHistory", localize_headers, self.root, package)
+
+    def test_unresolved_module_header(self):
+        from project import localize_headers
+        package = self.make_package()
+        with (package / "Sources/CExact/module.modulemap").open("a") as module:
+            module.write('\nheader "../../include/missing.h"')
+        self.assertRaisesRegex(ValueError, "missing.h", localize_headers, self.root, package)

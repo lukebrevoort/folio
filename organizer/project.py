@@ -30,6 +30,26 @@ def bind_library(manifest, archive):
     return manifest
 
 
+def localize_headers(exact, package):
+    # The upstream CExact module map reaches beyond host/apple into the kernel.
+    module = package / "Sources/CExact/module.modulemap"
+    text = module.read_text()
+    external = 'header "../../../../kernel/tables/back-history.h"'
+    source = exact / "kernel/tables/back-history.h"
+    if text.count(external) != 1 or source.is_symlink() or not source.is_file():
+        raise ValueError("Expected pinned CExact BackHistory declaration and kernel header")
+    destination = package / "include/back-history.h"
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Unexpected existing BackHistory header")
+    shutil.copy2(source, destination)
+    text = text.replace(external, 'header "../../include/back-history.h"')
+    for name in re.findall(r'\bheader\s+"([^"]+)"', text):
+        header = (module.parent / name).resolve()
+        if package.resolve() not in header.parents or not header.is_file():
+            raise ValueError(f"Unresolved package-local CExact header: {name}")
+    module.write_text(text)
+
+
 def generate(folder, exact, output, version, build):
     data = inventory(folder)
     embed = data["embed"]
@@ -46,6 +66,7 @@ def generate(folder, exact, output, version, build):
     package = output / "Exact"
     shutil.copytree(exact / "host/apple", package, symlinks=True,
                     ignore=shutil.ignore_patterns(".build", ".swiftpm", ".git"))
+    localize_headers(exact, package)
     manifest = package / "Package.swift"
     manifest.write_text(bind_library(manifest.read_text(), embed["link"]["archive"]))
     (output / "Embed").symlink_to(folder.resolve(), target_is_directory=True)
@@ -121,6 +142,6 @@ if __name__ == "__main__":
     git = ["git", "-C", str(args.exact)]
     if subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip() != PIN:
         parser.error("Wrong Exact revision")
-    if subprocess.check_output(git + ["status", "--porcelain", "--", "host/apple"]):
+    if subprocess.check_output(git + ["status", "--porcelain", "--", "host/apple", "kernel/tables/back-history.h"]):
         parser.error("Use a clean pinned Apple package")
     generate(args.embed, args.exact, args.output, args.version, args.build)

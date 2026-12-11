@@ -43,8 +43,9 @@ EXACT_VERSION=0.1.0 EXACT_BUILD_NUMBER=7 bash organizer/prepare.sh
 Replace the example version and build with the intended values. The script
 stages the production app and merged PageStore, invokes Exact's unsigned
 device embed mode and generates Folio.xcodeproj with a shared Release archive
-scheme. Only the private SwiftPM copy's libDir and libName are bound to the
-emitted archive so Organizer doesn't need the builder's environment.
+scheme. The private SwiftPM copy binds libDir and libName to the emitted archive.
+Its CExact module map points to a local copy of the pinned kernel BackHistory
+header. The generator checks all CExact header references before XcodeGen.
 Keep the entire private work directory and linked embed output together.
 Use the printed directory as WORK. Run these checks in order with a fresh
 archive path. They disable signing and contain no upload action.
