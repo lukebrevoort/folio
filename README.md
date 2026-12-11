@@ -50,3 +50,14 @@ xcrun simctl list devices available
 Set `EXACT_SIM` to the UUID of a disposable iPad with an available compatible runtime, then run `bash scripts/run-ios.sh --demo`. For narrower checks, use `--smoke` to verify the attached PencilKit canvas and Exact page controls using the agent carrier, and `bash scripts/check-ipad-ink.sh` for the authored platform-touch ink flow. Each test resets only its own named synthetic store, separate from the ordinary Folio store. Set `FOLIO_CAPTURE_DIR` to a fresh private directory for screenshots and a continuous Simulator recording. This capture mode builds the same app source with a separate synthetic bundle identifier so the recording starts in its own app container.
 
 A pinned-source or Hermes download failure is setup. An incompatible iPad is Simulator selection. A timeout before the XCTest touch runner connects blocks the ink flow. The mount check uses the current Simulator orientation. The authored `tests/native/mount.test.contract` additionally covers rotation on a Simulator where the platform carrier is available. Use `bash scripts/run-ios.sh --build-only` to check native compilation without installing, then inspect mount and touch assertions separately. Apple Pencil input and palm rejection require a physical iPad.
+
+### Diagnose Simulator touch startup
+
+On an arm64 development Mac with Xcode 27.1, Bun 1.4.2 and a booted disposable iPad Simulator, use an existing pinned Exact checkout that already contains its XCTest runner cache.
+
+```bash
+EXACT_ROOT=/path/to/pinned/exact EXACT_SIM=BOOTED_IPAD_UUID \
+  bash scripts/check-ipad-touch-startup.sh
+```
+
+Use the simulator's actual UUID in place of the placeholder. This checks only the runner handshake and teardown. Exact allows 30 seconds for the handshake after XCTest starts. The script requires a reusable runner cache and blocks cold runner signing. If the handshake passes and Folio is already staged on that Simulator, use `bash scripts/check-ipad-reopen.sh --live` with the same environment to check writing and reopening.
