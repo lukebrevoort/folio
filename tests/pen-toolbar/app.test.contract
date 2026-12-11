@@ -1,0 +1,62 @@
+test "portrait controls update future strokes and preview each width step" on web, ios
+  size 768x1024
+  tap "write-stroke"
+  tap "pen-favorite-1e52ad"
+  tap "pen-preset-fine"
+  tap "write-stroke"
+  tap "pen-preset-medium"
+  tap "pen-preset-bold"
+  tap "pen-width-toggle"
+  expect text "pen-width-value" == "6.20 pt"
+  expect tree has "pen-stroke-preview"
+  type "pen-width-slider" key "ArrowRight"
+  expect text "pen-width-value" == "6.25 pt"
+  expect state width == 6.25
+  tap "pen-width-close"
+  tap "write-stroke"
+  expect text "stroke-0" == "#23272c / 3.35"
+  expect text "stroke-1" == "#1e52ad / 2.10"
+  expect text "stroke-2" == "#1e52ad / 6.25"
+
+test "landscape keeps older favorites and rejects invalid custom input" on web, ios
+  size 1024x768
+  tap "pen-palette-toggle"
+  tap "pen-add-color"
+  type "pen-hex" "#zzzzzz"
+  expect text "pen-hex-error" == "Enter a 3- or 6-digit hex color."
+  expect state color == "#23272c"
+  expect state custom == []
+  type "pen-hex" "#A3C"
+  expect tree missing "pen-hex-error"
+  tap "pen-add-favorite"
+  expect tree has "pen-favorite-aa33cc"
+  tap "pen-palette-toggle"
+  tap "pen-add-color"
+  type "pen-hex" "#2C5C69"
+  tap "pen-add-favorite"
+  expect tree has "pen-favorite-2c5c69"
+  expect tree missing "pen-favorite-aa33cc"
+  tap "pen-palette-toggle"
+  expect tree has "pen-older-aa33cc"
+  tap "pen-older-aa33cc"
+  tap "pen-palette-toggle"
+  expect tree has "pen-recent-aa33cc"
+  tap "pen-add-color"
+  type "pen-hex" "#c86421"
+  tap "pen-use-color"
+  expect state color == "#c86421"
+  expect state recents == ["#c86421", "#aa33cc", "#2c5c69", "#23272c"]
+  expect state custom == ["#2c5c69", "#aa33cc"]
+  reload
+  expect state color == "#c86421"
+  expect tree has "pen-favorite-2c5c69"
+  tap "pen-palette-toggle"
+  tap "pen-recent-aa33cc"
+  expect state color == "#aa33cc"
+
+test "drag previews width before committing the selection" on web
+  size 768x1024
+  tap "pen-width-toggle"
+  tap "pen-width-slider" drag 90 0 from 79 22 hold 20 during "expect state width == 3.35" "expect text \"pen-width-value\" == \"6.40 pt\""
+  expect text "pen-width-value" == "6.40 pt"
+  expect state width == 6.4

@@ -1,0 +1,16 @@
+{
+  "name": "Folio Toolbar Fixture",
+  "id": "com.folio.pentoolbar.fixture",
+  "start_url": "/",
+  "host": {
+    "ios": {
+      "deviceFamily": [
+        "ipad"
+      ]
+    }
+  },
+  "app": {
+    "id": "com.folio.pentoolbar.fixture",
+    "name": "Folio Toolbar Fixture"
+  }
+}

@@ -1,0 +1,161 @@
+shape PenSwatch
+  name: string
+  hex: string
+
+shape PenWidthPreset
+  name: string
+  width: number
+
+fn normalizePenHex(raw: string): string = expandPenHex(raw.trim().toLowerCase().startsWith("#") ? raw.trim().toLowerCase().slice(1) : raw.trim().toLowerCase())
+fn expandPenHex(hex: string): string = hex.split("").filter(c => "0123456789abcdef".includes(c)).join("") != hex ? "" : hex.length == 6 ? `#${hex}` : hex.length == 3 ? `#${hex.split("").map(c => c + c).join("")}` : ""
+fn penInkLabel(hues: PenSwatch[], hex: string): string = match first(hues.filter(swatch => swatch.hex == hex)) { case some(swatch) => `${swatch.name} ink`, case none => `Custom ink ${hex.toUpperCase()}` }
+
+component PaperToolbar
+  props
+    color: string
+    width: number
+    recents: string[]
+    custom: string[]
+    disabled: bool
+    chooseColor: action
+    addFavorite: action
+    chooseWidth: action
+
+  state editingColor = false
+  state paletteOpen = false
+  state widthSettingsOpen = false
+  state draft = ""
+  state previewWidth = 3.35
+
+  derive hues = [PenSwatch(name="Graphite", hex="#23272c"), PenSwatch(name="Blue", hex="#1e52ad"), PenSwatch(name="Red", hex="#ad3946"), PenSwatch(name="Green", hex="#317158"), PenSwatch(name="Ochre", hex="#a46225"), PenSwatch(name="Purple", hex="#6341a4"), PenSwatch(name="Slate", hex="#697683"), PenSwatch(name="Coral", hex="#cd675f"), PenSwatch(name="Gold", hex="#c3892e"), PenSwatch(name="Teal", hex="#338e83"), PenSwatch(name="Sky", hex="#4d81c3"), PenSwatch(name="Plum", hex="#964264")]
+  derive defaults = ["#23272c", "#1e52ad", "#ad3946", "#317158"]
+  derive favorites = custom.filter(hex => not defaults.includes(hex))
+  derive directFavorites = defaults.concat(favorites.slice(0, 1))
+  derive olderFavorites = favorites.slice(1)
+  derive visibleRecents = recents.slice(0, 5)
+  derive idPrefix = "pen"
+  derive widths = [PenWidthPreset(name="Fine", width=2.1), PenWidthPreset(name="Medium", width=3.35), PenWidthPreset(name="Bold", width=6.2)]
+  derive paletteID = `${idPrefix}-palette`
+  derive paletteTrigger = `${idPrefix}-palette-toggle`
+  derive widthID = `${idPrefix}-width-settings`
+  derive widthTrigger = `${idPrefix}-width-toggle`
+  derive hexID = `${idPrefix}-hex`
+  derive validDraft = normalizePenHex(draft)
+
+  action toggleWidthSettings
+    previewWidth = width
+    togglePopover(widthID, source=widthTrigger)
+
+  action togglePalette
+    editingColor = false
+    togglePopover(paletteID, source=paletteTrigger)
+
+  action paletteToggled(event: ToggleEvent)
+    paletteOpen = event.newState == "open"
+
+  action widthSettingsToggled(event: ToggleEvent)
+    widthSettingsOpen = event.newState == "open"
+
+  action beginCustomColor
+    draft = color.toUpperCase()
+    editingColor = true
+    focus(hexID)
+
+  action backToPalette
+    editingColor = false
+
+  action editHex(value: string)
+    draft = value
+
+  action saveCustomColor(favorite: bool)
+    if validDraft != ""
+      selectColor(validDraft, favorite)
+
+  action selectColor(next: string, favorite: bool)
+    if not disabled
+      if favorite and not defaults.includes(next)
+        addFavorite(next)
+      else
+        chooseColor(next)
+      hidePopover(paletteID)
+
+  action previewWidthChange(next: number)
+    previewWidth = next
+
+  action selectWidth(next: number)
+    if not disabled
+      chooseWidth(next)
+
+  action selectPreset(next: number)
+    selectWidth(next)
+    hidePopover(widthID)
+
+  view
+    row role="group" aria-label="Pen settings" testId=`${idPrefix}-toolbar` gap=8 flex-wrap="wrap" align-items="center" justify-content="center" flex-shrink=0
+      row role="group" aria-label="Favorite colors" gap=0 align-items="center" flex-shrink=0
+        for favorite in directFavorites key=favorite
+          PenColorButton(hex=favorite, selected=color, label=penInkLabel(hues, favorite), target=`${idPrefix}-favorite-${favorite.slice(1)}`, disabled=disabled, onPick=selectColor(favorite, false))
+        button press=togglePalette disabled=disabled id=paletteTrigger testId=paletteTrigger aria-label=`Color palette, ${penInkLabel(hues, color)}` aria-haspopup="dialog" aria-controls=paletteID aria-expanded=paletteOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
+          row align-items="center" justify-content="center" gap=3
+            view width=16 height=16 border-radius=8 background-color=color border="1px solid -exact-separator"
+            text "⌄" font-size=14 color="light-dark(#4d594f, #b8c5bb)"
+      row role="group" aria-label="Pen widths" gap=0 align-items="center" flex-shrink=0
+        for preset in widths key=preset.name
+          button press=selectPreset(preset.width) disabled=disabled testId=`${idPrefix}-preset-${preset.name.toLowerCase()}` aria-label=`${preset.name} pen width` aria-pressed=(preset.width == width) width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(preset.width == width ? "light-dark(#e7eee7, #364e3d)" : "transparent")
+            view width=20 height=preset.width border-radius=5 background-color=color
+        button press=toggleWidthSettings disabled=disabled id=widthTrigger testId=widthTrigger aria-label=`Width settings, ${width.toFixed(2)} points` aria-haspopup="dialog" aria-controls=widthID aria-expanded=widthSettingsOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
+          row align-items="center" justify-content="center" gap=3
+            view width=16 height=width border-radius=5 background-color=color
+            text "⌄" font-size=14 color="light-dark(#4d594f, #b8c5bb)"
+      column popover="auto" toggle=paletteToggled id=paletteID testId=paletteID role="dialog" aria-label="Pen colors" width="19.5rem" max-width="calc(100vw - 24px)" box-sizing="border-box" padding=12 gap=6 border="1px solid -exact-separator" border-radius=12 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
+        row align-items="center" justify-content="space-between"
+          text (editingColor ? "Add color" : "Pen colors") font-size=16 font-weight=600 color="light-dark(#29332c, #f1f0e8)"
+          button "Done" popovertarget=paletteID popovertargetaction="hide" testId=`${idPrefix}-palette-close` min-width=44 min-height=44
+        if editingColor
+          row gap=8 align-items="center"
+            view width=28 height=28 border-radius=6 background-color=(validDraft == "" ? "transparent" : validDraft) border="1px solid -exact-separator" testId=`${idPrefix}-custom-swatch`
+            input type="text" value=draft input=editHex id=hexID testId=hexID placeholder="#783BB3" aria-label="Hex color" aria-invalid=(validDraft == "") autocapitalize="none" autocorrect="off" spellcheck=false min-height=44 flex=1 min-width=0
+          if validDraft == ""
+            text "Enter a 3- or 6-digit hex color." role="status" font-size=13 color="light-dark(#a73542, #ff9da5)" testId=`${idPrefix}-hex-error`
+          row gap=6 flex-wrap="wrap"
+            button "Palette" press=backToPalette min-height=44
+            button "Use color" press=saveCustomColor(false) disabled=(disabled or validDraft == "") testId=`${idPrefix}-use-color` min-height=44
+            button "Add to favorites" press=saveCustomColor(true) disabled=(disabled or validDraft == "") testId=`${idPrefix}-add-favorite` min-height=44
+        else
+          row role="group" aria-label="Colors by hue" flex-wrap="wrap" gap=0
+            for swatch in hues key=swatch.hex
+              PenColorButton(hex=swatch.hex, selected=color, label=penInkLabel(hues, swatch.hex), target=`${idPrefix}-hue-${swatch.hex.slice(1)}`, disabled=disabled, onPick=selectColor(swatch.hex, false))
+          if visibleRecents.length > 0
+            text "Recents" font-size=13 font-weight=600 color="light-dark(#4d594f, #b8c5bb)"
+            row role="group" aria-label="Recents" flex-wrap="wrap" gap=0
+              for recent in visibleRecents key=recent
+                PenColorButton(hex=recent, selected=color, label=penInkLabel(hues, recent), target=`${idPrefix}-recent-${recent.slice(1)}`, disabled=disabled, onPick=selectColor(recent, false))
+          if olderFavorites.length > 0
+            text "More favorites" font-size=13 font-weight=600 color="light-dark(#4d594f, #b8c5bb)"
+            scroll max-height=90
+              row role="group" aria-label="More favorites" flex-wrap="wrap" gap=0
+                for older in olderFavorites key=older
+                  PenColorButton(hex=older, selected=color, label=penInkLabel(hues, older), target=`${idPrefix}-older-${older.slice(1)}`, disabled=disabled, onPick=selectColor(older, false))
+          button "Add color" press=beginCustomColor testId=`${idPrefix}-add-color` min-height=44 align-self="flex-start"
+      column popover="auto" toggle=widthSettingsToggled id=widthID testId=widthID role="dialog" aria-label="Stroke width" width="19.5rem" max-width="calc(100vw - 24px)" box-sizing="border-box" padding=12 gap=6 border="1px solid -exact-separator" border-radius=12 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
+        row align-items="center" justify-content="space-between"
+          text "Stroke width" font-size=16 font-weight=600 color="light-dark(#29332c, #f1f0e8)"
+          button "Done" popovertarget=widthID popovertargetaction="hide" testId=`${idPrefix}-width-close` min-width=44 min-height=44
+        row align-items="center" justify-content="space-between"
+          text "Pen size" font-size=14 color="light-dark(#29332c, #f1f0e8)"
+          text `${previewWidth.toFixed(2)} pt` testId=`${idPrefix}-width-value` font-size=14 color="light-dark(#4d594f, #b8c5bb)"
+        input type="range" min=1 max=10 step=0.05 value=previewWidth input=previewWidthChange change=selectWidth disabled=disabled testId=`${idPrefix}-width-slider` aria-label="Pen size" aria-valuetext=`${previewWidth.toFixed(2)} points` height=44 width="100%" accent-color="light-dark(#317158, #87bd9d)"
+        row role="img" aria-label=`Stroke preview, ${penInkLabel(hues, color)}, ${previewWidth.toFixed(2)} points` testId=`${idPrefix}-stroke-preview` width="100%" height=44 box-sizing="border-box" padding="0 12px" align-items="center" background-color="light-dark(#fffcf2, #fffcf2)" border="1px solid -exact-separator" border-radius=6
+          view flex=1 height=previewWidth border-radius=5 background-color=color
+
+component PenColorButton
+  props
+    hex: string
+    selected: string
+    label: string
+    target: string
+    disabled: bool
+    onPick: action
+  view
+    button press=onPick disabled=disabled aria-label=label aria-pressed=(selected == hex) testId=target width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(selected == hex ? "light-dark(#e7eee7, #364e3d)" : "transparent")
+      view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid -exact-separator")
