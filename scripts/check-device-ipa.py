@@ -16,7 +16,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check_paths(archive):
+def check_paths(archive, *, allowed_profile=None):
     # Track implicit parent directories too, even if the ZIP omits directory records.
     paths = {}
     for entry in archive.infolist():
@@ -31,7 +31,8 @@ def check_paths(archive):
             key = unicodedata.normalize("NFKC", part).casefold()
             require(key and not key.endswith((" ", ".")) and
                     not any(c in key for c in "/\\:"), "invalid archive path")
-            require(key != "embedded.mobileprovision",
+            profile_entry = name == allowed_profile and index == len(parts) - 1 and not entry.is_dir()
+            require(key != "embedded.mobileprovision" or profile_entry,
                     "provisioned build requires separate Apple validation")
             prefix += (key,)
             directory = index < len(parts) - 1 or entry.is_dir()
