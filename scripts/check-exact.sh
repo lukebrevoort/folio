@@ -13,23 +13,30 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 exact_root=${EXACT_ROOT:-"$scratch/exact"}
 if [[ -z ${EXACT_ROOT:-} ]]; then
-  git init -q "$exact_root"
-  git -C "$exact_root" fetch --depth=1 https://github.com/expo/exact.git "$revision"
-  git -C "$exact_root" switch --detach FETCH_HEAD
+  bash "$app/scripts/fetch-exact.sh" "$exact_root"
 fi
 
 exact_root=$(cd -- "$exact_root" && pwd -P)
 cd -- "$exact_root"
-test "$(git rev-parse HEAD)" = "$revision"
-test -z "$(git status --porcelain)"
+actual=$(git rev-parse HEAD)
+if [[ $actual != "$revision" ]]; then
+  printf 'Exact source identity mismatch: expected %s, found %s\n' "$revision" "$actual" >&2
+  exit 1
+fi
+if [[ -n $(git status --porcelain) ]]; then
+  printf '%s\n' 'Use a clean Exact checkout for reproducible verification.' >&2
+  exit 1
+fi
 export EXACT_ROOT="$exact_root"
 bun install --frozen-lockfile
 cargo "+$toolchain" --version
 
 compiler=(cargo "+$toolchain" run --quiet --locked -p contract --bin contract --)
 source="$app/app.contract"
-positive=$("${compiler[@]}" build "$source" --json --errors-only -o "$scratch/folio.plan")
+exit_status=0
+positive=$("${compiler[@]}" build "$source" --json --errors-only -o "$scratch/folio.plan") || exit_status=$?
 printf 'Folio diagnostics: %s\n' "$positive"
+if [[ $exit_status != 0 ]]; then exit "$exit_status"; fi
 test "$positive" = '[]'
 test -s "$scratch/folio.plan"
 sha256sum "$scratch/folio.plan"

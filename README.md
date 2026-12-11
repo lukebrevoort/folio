@@ -15,6 +15,13 @@ On Linux with Git, rustup, Bun 1.4.2 and a C compiler/linker:
 ```bash
 git clone https://github.com/lukebrevoort/folio.git
 cd folio
+# For PR review, set FOLIO_SHA to the candidate's full SHA before running this block.
+if [ -n "${FOLIO_SHA:-}" ]; then
+  git fetch --no-tags origin "$FOLIO_SHA"
+  git switch --detach "$FOLIO_SHA"
+  test "$(git rev-parse HEAD)" = "$FOLIO_SHA" || exit 1
+fi
+git rev-parse HEAD
 rustup toolchain install 1.100.1 --profile minimal --no-self-update
 bash scripts/check-exact.sh
 ```
@@ -23,4 +30,23 @@ The check builds the pinned Exact compiler with its lockfile, compiles Folio int
 
 ## iPad Simulator
 
-Use a development Mac with the [pinned native SDK prerequisites](docs/verification.md) and set `EXACT_ROOT` to the verified Exact checkout. Run the pinned Exact checkout’s `bun scripts/exact.mjs setup` once, then run `bash scripts/run-ios.sh` from Folio. Set `EXACT_SIM` to an iPad Simulator name or UUID for repeatable testing. Apple Pencil input and palm rejection require a physical iPad.
+Use an Apple silicon development Mac with Xcode 27.1 and a provisioned iPad Simulator. Keep the iOS 27.1 build SDK. If the 27.1 runtime only offers iPhone Duo, choose a provisioned iPad on the 27.0 runtime. This setup mirrors the iPad CI job.
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+export EXACT_ROOT="$(mktemp -d)/exact"
+bash scripts/fetch-exact.sh "$EXACT_ROOT"
+(
+  cd "$EXACT_ROOT"
+  rustup toolchain install 1.100.1 --profile minimal --component llvm-tools --target aarch64-apple-ios-sim --no-self-update
+  bun install --frozen-lockfile
+  cargo +1.100.1 fetch --locked
+  cargo +1.100.1 run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-ios-sim
+)
+xcrun --sdk iphonesimulator --show-sdk-version
+xcrun simctl list devices available
+```
+
+Set `EXACT_SIM` to the UUID of a disposable iPad with an available compatible runtime, then run `bash scripts/run-ios.sh --smoke` and `bash scripts/check-ipad-ink.sh`. The mount smoke assumes an empty Folio store. The ink check resets only its named test store. Set `FOLIO_CAPTURE_DIR` to a private directory to retain mount screenshots.
+
+A pinned-source or Hermes download failure is setup. An incompatible iPad is Simulator selection. Use `bash scripts/run-ios.sh --build-only` to check native compilation without installing, then inspect mount and touch assertions separately. Apple Pencil input and palm rejection require a physical iPad.
