@@ -16,7 +16,21 @@ case "$mode" in
 esac
 
 scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
+finish() {
+  status=$?
+  trap - EXIT
+  if [[ ${FOLIO_CI_LOGS:-0} == 1 ]]; then
+    for file in first.log fixture.log reopen.log; do
+      if [[ -s "$scratch/$file" ]]; then
+        printf '\n--- %s ---\n' "$file"
+        cat -- "$scratch/$file" || true
+      fi
+    done
+  fi
+  rm -rf -- "$scratch"
+  exit "$status"
+}
+trap finish EXIT
 bundle=$(jq -er '.id | select(. == "com.lukebrevoort.folio" or . == "com.lukebrevoort.folio.syntheticdemo")' "$stage/app.json")
 store="folio-reopen-$(basename "$scratch")"
 drive=(bun "$exact/scripts/agent.mjs" ios --app "$stage")
