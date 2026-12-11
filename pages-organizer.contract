@@ -1,0 +1,157 @@
+// The host supplies ordered IDs and changes membershipRevision when pages
+// are added, removed or replaced. A pure reorder keeps the same revision.
+shape PageCatalog
+  notebookID: string
+  membershipRevision: number
+  pageIDs: string[]
+  currentID: option<string>
+  canAdd: bool
+  canImport: bool
+  canExport: bool
+  canTrash: bool
+
+shape PageBatch
+  notebookID: string
+  membershipRevision: number
+  pageIDs: string[]
+
+shape PageDestination
+  notebookID: string
+  membershipRevision: number
+
+component PagesOrganizer
+  props
+    catalog: PageCatalog
+    openPage: action
+    addPage: action
+    importPages: action
+    exportPages: action
+    requestTrashConfirmation: action
+
+  derive ids = catalog.pageIDs
+  derive invalid = catalog.notebookID.trim() == "" or ids.filter(id => id.trim() == "" or ids.filter(other => other == id).length != 1).length > 0
+
+  view
+    if invalid
+      text "Pages are unavailable. Refresh this notebook." role="status" testId="invalid-pages"
+    else
+      for session in [`${catalog.notebookID}:${catalog.membershipRevision}`] key=session
+        PageGrid(catalog=catalog, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=requestTrashConfirmation)
+
+component PageGrid
+  props
+    catalog: PageCatalog
+    openPage: action
+    addPage: action
+    importPages: action
+    exportPages: action
+    requestTrashConfirmation: action
+
+  state selecting = false
+  state adding = false
+  state picked: string[] = []
+  derive ids = catalog.pageIDs
+  derive ordered = ids.filter(id => picked.includes(id))
+  derive count = ordered.length
+  derive all = count > 0 and count == ids.length
+  derive canSelect = ids.length > 0 and (catalog.canExport or catalog.canTrash)
+  derive active = selecting and canSelect
+  derive valid = count > 0 and count == picked.length and active
+  derive batch = PageBatch(notebookID=catalog.notebookID, membershipRevision=catalog.membershipRevision, pageIDs=ordered)
+  derive destination = PageDestination(notebookID=catalog.notebookID, membershipRevision=catalog.membershipRevision)
+  derive deletion = count == 1 ? "Delete 1 page" : `Delete ${count} pages`
+
+  action finish
+    selecting = false
+    adding = false
+    picked = []
+
+  action begin
+    if canSelect
+      adding = false
+      picked = []
+      selecting = true
+
+  action toggleAll
+    if active
+      picked = all ? [] : ids
+
+  action tapPage(id: string)
+    if ids.includes(id)
+      if active
+        picked = ordered.includes(id) ? ordered.filter(p => p != id) : ordered.concat([id])
+      else
+        adding = false
+        openPage(catalog.notebookID, id)
+
+  action toggleAdd
+    adding = not adding
+
+  action add
+    if not active and adding and catalog.canAdd
+      adding = false
+      addPage(destination)
+
+  action startImport
+    if not active and adding and catalog.canImport
+      adding = false
+      importPages(destination)
+
+  action share
+    if valid and catalog.canExport
+      exportPages(batch)
+      finish()
+
+  // Only request a host confirmation. Revalidate the batch before presenting
+  // and again before committing. Require recoverable Trash with Undo.
+  action askToDelete
+    if valid and catalog.canTrash
+      requestTrashConfirmation(batch)
+      finish()
+
+  view
+    column flex=1 min-height=0 width="100%" background-color="light-dark(#f7f6f1, #202623)"
+      column padding=16 gap=8 flex-shrink=0
+        row align-items="center" gap=8 flex-wrap="wrap"
+          text (active ? `${count} selected` : "Pages") font-size=23 font-weight=700 flex-grow=1 role="status" testId="pages-heading" color="light-dark(#23372f, #eff5ee)"
+          if active
+            button "Done" press=finish testId="done" aria-label="End page selection" min-width=64 min-height=48
+          else
+            if canSelect
+              button "Select" press=begin testId="select" aria-label="Select pages" min-width=74 min-height=48
+            if catalog.canAdd or catalog.canImport
+              button "+" press=toggleAdd testId="plus" aria-label="Add pages" aria-expanded=adding width=48 height=48 appearance="none" font-size=26 border-radius=24 color="#ffffff" background-color="#285c50"
+        if active
+          if count != picked.length
+            text "Pages changed. Review your selection." role="status" testId="stale-selection"
+          row align-items="center" gap=8 flex-wrap="wrap" role="group" aria-label="Selected page actions"
+            button press=toggleAll testId="toggle-all" min-height=48 min-width=98
+              text (all ? "Deselect All" : "Select All") testId="toggle-title"
+            if valid and catalog.canExport
+              button "Export" press=share testId="export" aria-label=`Export ${count} selected` min-height=48 min-width=76
+            if valid and catalog.canTrash
+              button press=askToDelete testId="delete" aria-label=`${deletion}, requires confirmation` min-height=48 min-width=126
+                text deletion testId="delete-title" color="light-dark(#a73542, #ffacb6)"
+        else if adding
+          row gap=8 justify-content="flex-end" flex-wrap="wrap"
+            if catalog.canAdd
+              button "Blank page" press=add testId="add" aria-label="Add blank page" min-height=48 min-width=108
+            if catalog.canImport
+              button "Import" press=startImport testId="import" aria-label="Import pages" min-height=48 min-width=88
+      if ids.length == 0
+        text "No pages yet" role="status" testId="empty-pages" text-align="center" font-size=18
+      else
+        scroll flex=1 min-height=0 testId="page-scroll"
+          view display="grid" grid-template-columns="repeat(auto-fill, minmax(124px, 1fr))" gap=12 padding=16 width="100%" box-sizing="border-box" testId="page-grid"
+            for id, index in ids key=id
+              button press=tapPage(id) testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? ordered.includes(id) : catalog.currentID == some(id)) appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
+                column width=80 height=100 align-items="center" justify-content="center" gap=8 background-color="light-dark(#fffefa, #303b36)" border="1px solid -exact-separator" border-radius=5
+                  if active
+                    text (ordered.includes(id) ? "✓" : "○") testId=`mark-${id}` font-size=23 color="light-dark(#285348, #c1e5d4)"
+                  else if catalog.currentID == some(id)
+                    text "Current" testId="current-page" font-size=14 color="light-dark(#285348, #c1e5d4)"
+                  column gap=6
+                    view width=46 height=2 background-color="light-dark(#d9ded7, #56645d)"
+                    view width=46 height=2 background-color="light-dark(#d9ded7, #56645d)"
+                    view width=30 height=2 background-color="light-dark(#d9ded7, #56645d)"
+                text `Page ${index + 1}` font-size=16 testId=`label-${id}` color="light-dark(#23372f, #eff5ee)"
