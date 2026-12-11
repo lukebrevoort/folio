@@ -8,9 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 
@@ -617,6 +618,35 @@ else:
         report, rows = self.entry("duplicate-step-number", evidence={"sim": entry}, provider=provider)
         self.assert_incomplete(report)
         self.assertIn("uniquely identify", rows["sim"]["reason"])
+
+    def test_corrupt_deflate_step_log_produces_incomplete_reports(self):
+        entry = self.native_entry("sim")
+        provider = self.provider()
+        member = "sim/2_Verify behavior at checked-out SHA.txt"
+        buffer = BytesIO()
+        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+            archive.writestr(member, self.fixture_job_log("sim", entry))
+
+        corrupted = bytearray(buffer.getvalue())
+        # The single local header has no extra fields. Corrupt the first block type.
+        data_offset = 30 + len(member.encode())
+        corrupted[data_offset] |= 0b110
+        with ZipFile(BytesIO(corrupted)) as archive:
+            self.assertEqual(archive.namelist(), [member])
+            with self.assertRaises(zlib.error):
+                archive.read(member)
+
+        repository = self.plan["github_repository"]
+        provider[f"repos/{repository}/actions/runs/90/attempts/1/logs"] = {
+            "zip": base64.b64encode(corrupted).decode(),
+        }
+        report, rows = self.entry("corrupt-deflate", evidence={"sim": entry}, provider=provider)
+        self.assert_incomplete(report)
+        self.assertEqual(rows["sim"]["status"], "blocked")
+        self.assertIn("could not be verified", rows["sim"]["reason"])
+        brief = (self.root / "corrupt-deflate" / "approval.md").read_text()
+        self.assertIn("### sim · blocked", brief)
+        self.assertIn("GitHub Actions metadata or logs could not be verified.", brief)
 
     def test_release_build_identity_must_match_verified_receipt(self):
         records = self.matching_release()

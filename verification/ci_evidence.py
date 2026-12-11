@@ -3,6 +3,7 @@
 import hashlib
 import re
 import subprocess
+import zlib
 from collections import Counter
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -128,6 +129,8 @@ def verify_source(entry, check, repository, parse_json):
         expected.update(check=check["id"], build=entry.get("build"))
         if not matching_receipt(job_log, step_log, expected, step, parse_json):
             return "The designated step has no unique matching checkout and assertion record."
-    except (BadZipFile, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired):
+    except (
+        BadZipFile, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired, zlib.error,
+    ):
         return "GitHub Actions metadata or logs could not be verified."
     return None
