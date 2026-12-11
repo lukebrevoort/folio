@@ -113,11 +113,11 @@ final class InkNotebook {
         if next != index { try save(next) }
     }
 
-    func state(saving: Bool) -> [String: Any] {
+    func state(saving: Bool, canvasMounted: Bool = false) -> [String: Any] {
         let snapshot = active.flatMap(pages.snapshot(for:))
         let pending = !pages.pendingPageIDs.isEmpty
         return [
-            "ready": true, "error": "",
+            "ready": true, "canvasMounted": canvasMounted, "error": "",
             "pages": index.order.enumerated().map { ["id": $0.element.uuidString, "title": "Page \($0.offset + 1)"] },
             "active": active?.uuidString ?? "",
             "tool": index.tool.reply, "dirty": pending, "failed": pending && !saving,

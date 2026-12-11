@@ -48,5 +48,11 @@ test "$exit_status" -eq 1
 [[ "$negative" == *'"id":"syntax-expected-name"'* ]]
 [[ "$negative" != *'"id":"analyze-ambient-api"'* ]]
 
+for test_file in "$app"/tests/native/*.test.contract; do
+  "${compiler[@]}" test "$test_file" > "$scratch/native-test.json"
+  test -s "$scratch/native-test.json"
+  printf 'Parsed native test: %s\n' "$(basename -- "$test_file")"
+done
+
 cd -- "$app"
 bun test tests/bridge.test.mjs

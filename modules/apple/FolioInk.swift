@@ -62,7 +62,7 @@ final class FolioInkModule: ExactModule {
         MainActor.assumeIsolated {
             let op = request["op"] as? String
             if op == "state", let notebook {
-                reply.send(notebook.state(saving: savingPage != nil))
+                reply.send(notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true))
                 return
             }
             let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
@@ -87,7 +87,7 @@ final class FolioInkModule: ExactModule {
                 do {
                     let notebook = try session.get()
                     if op == "state" {
-                        reply.send(notebook.state(saving: false))
+                        reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true))
                     } else if let op, let id {
                         try await perform(op, pageID: id, tool: tool, notebook: notebook)
                         reply.send(["ok": true, "error": ""])
@@ -180,6 +180,11 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
+    fileprivate func canvasChanged() {
+        DispatchQueue.main.async { [weak self] in self?.changed() }
+    }
+
+    @MainActor
     private func changed() {
         if !closed { context.changed("writing") }
     }
@@ -230,6 +235,7 @@ private final class InkCanvas: PKCanvasView {
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
     private var canvas: PKCanvasView?
+    var canvasMounted: Bool { pageID != nil && canvas?.window != nil }
     private var pageID: UUID?
     private var requestedID: UUID?
     private var lastArchive: Data?
@@ -247,6 +253,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        module.canvasChanged()
+    }
 
     func setProps(_ props: [String: String]) throws {
         requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
@@ -314,6 +325,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         self.pageID = pageID
         next.delegate = self
         addSubview(next)
+        module.canvasChanged()
         toolNeedsUpdate = false
     }
 

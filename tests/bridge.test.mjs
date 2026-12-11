@@ -4,7 +4,7 @@ import { answer } from '../app.ts';
 
 const tool = { color: '#8730c1', width: 5.5, custom: ['#8730c1'], recents: ['#8730c1'] };
 const state = {
-  ready: true, error: '', pages: [{ id: 'a', title: 'Page 1' }, { id: 'b', title: 'Page 2' }],
+  ready: true, canvasMounted: true, error: '', pages: [{ id: 'a', title: 'Page 1' }, { id: 'b', title: 'Page 2' }],
   active: 'b', tool, dirty: true, failed: true, canUndo: true, canRedo: false,
 };
 const call = (source, args, native = null) => answer(source, args, null, null, native);
@@ -15,7 +15,9 @@ test('unsupported hosts report unavailable and never call the module', async () 
   const never = () => assert.fail('unsupported host called the native module');
   const native = { available: true, watch: never, later: never };
   assert.equal((await call('writingState', ['web'], native)).ready, false);
-  assert.equal((await call('writingState', ['ios'])).ready, false);
+  const unavailable = await call('writingState', ['ios']);
+  assert.equal(unavailable.ready, false);
+  assert.equal(unavailable.canvasMounted, false);
 });
 
 test('native state is observed and unsaved or undo state is preserved', async () => {

@@ -1,6 +1,8 @@
 test "A native canvas drag stays with its page through undo and switching" on ios
   rotate portrait
   clock data
+  clock until state writing.canvasMounted == true within 5000
+  expect state writing.canvasMounted == true
   expect text "pages" == "Page 1"
   expect disabled "undo"
   tap "folio-ink" drag 125 45 from 100 120 over 240

@@ -66,6 +66,7 @@ struct InkPagesCheck {
         let reopened = try InkNotebook(directory: directory)
         try await reopened.resume(blank: Data())
         let state = reopened.state(saving: false)
+        try require(state["canvasMounted"] as? Bool == false, "storage state cannot claim a UIKit canvas")
         let listing = state["pages"] as? [[String: String]]
         try require(listing?.map { $0["id"] } == [first.uuidString, second.uuidString], "page ordering survives reopen")
         try require(listing?.map { $0["title"] } == ["Page 1", "Page 2"], "page labels match ordering")

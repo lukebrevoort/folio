@@ -4,6 +4,7 @@ export const grants = '';
 
 const offline = (error: string): Result<'writingState'> => ({
   ready: false,
+  canvasMounted: false,
   error,
   pages: [],
   active: '',

@@ -1,5 +1,7 @@
 test "Folio mounts and switches pages in portrait and landscape" on ios
   clock data
+  clock until state writing.canvasMounted == true within 5000
+  expect state writing.canvasMounted == true
   expect tree has "folio-ink"
   expect tree has "pen-toolbar"
   expect text "pages" == "Page 1"
