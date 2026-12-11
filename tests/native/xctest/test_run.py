@@ -82,7 +82,7 @@ class HarnessFixtures(unittest.TestCase):
         self.assertEqual(test["UITargetAppPath"], str(paths[2]))
         self.assertEqual(test["TestingEnvironmentVariables"], {"FOLIO_XCTEST_STORE": str(paths[3])})
 
-    def simulator_fixture(self, failure=None, *, cleanup_error=False, build_only=False):
+    def simulator_fixture(self, failure=None, *, cleanup_error=False, build_only=False, timeout=False):
         runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
         iPad = "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5"
         udid = "01234567-89AB-CDEF-0123-456789ABCDEF"
@@ -133,7 +133,15 @@ class HarnessFixtures(unittest.TestCase):
                     return subprocess.CompletedProcess(args, 0, b"")
             if build_only and args[:3] == ("/usr/bin/codesign", "-dv", "--verbose=4"):
                 return subprocess.CompletedProcess(args, 0, b"Signature=adhoc\n")
+            if operation == "bootstatus":
+                self.assertEqual(args[3:], (udid, "-b"))
+                self.assertEqual(kwargs["timeout"], 180)
+            if operation == "ui":
+                self.assertEqual(args[3:], (udid, "appearance", "light"))
+                self.assertEqual(kwargs["timeout"], 60)
             if failure and operation == failure:
+                if timeout:
+                    raise subprocess.TimeoutExpired(args, kwargs["timeout"], output=TIMEOUT_STDOUT)
                 return subprocess.CompletedProcess(args, 1, b"")
             if args not in responses and operation not in ("boot", "bootstatus", "ui", "shutdown", "delete"):
                 self.fail(f"Unexpected command after failing prerequisite: {args}")
@@ -161,10 +169,13 @@ class HarnessFixtures(unittest.TestCase):
             public
         ), redirect_stderr(stderr):
             status = run.run(self.root, runtime, iPad, build_only=build_only)
-            self.assertEqual(status, 0 if build_only and not cleanup_error else 1)
+            self.assertEqual(status, 0 if build_only and not failure and not cleanup_error else 1)
 
-        if build_only:
+        if build_only and not failure:
             build.assert_called_once()
+            self.assertIn(("xcrun", "simctl", "bootstatus", udid, "-b"), calls)
+            self.assertFalse(any(call[:3] == ("xcrun", "simctl", "ui") for call in calls))
+            self.assertNotIn("simulator-appearance", public.getvalue())
             self.assertEqual(calls[-2:], [("xcrun", "simctl", "shutdown", udid), ("xcrun", "simctl", "delete", udid)])
             self.assertNotIn("PHASE install", public.getvalue())
             self.assertNotIn("PHASE xctest", public.getvalue())
@@ -174,14 +185,15 @@ class HarnessFixtures(unittest.TestCase):
 
         if failure != "hermes-timeout":
             self.assertFalse(any("hermes-lean-sys-installer" in arg for call in calls for arg in call))
-        self.assertFalse(any(arg.endswith("run-ios.sh") for call in calls for arg in call))
+        build.assert_not_called()
         self.assertEqual(
             [call[2] for call in calls if call[:2] == ("xcrun", "simctl") and call[2] != "list"],
             {"runtime": [], "create": ["create"], "boot": ["create", "boot", "shutdown", "delete"],
              "bootstatus": ["create", "boot", "bootstatus", "shutdown", "delete"],
+             "ui": ["create", "boot", "bootstatus", "ui", "shutdown", "delete"],
              "hermes-timeout": ["create", "boot", "bootstatus", "ui", "shutdown", "delete"]}[failure],
         )
-        if failure in ("boot", "bootstatus", "hermes-timeout"):
+        if failure in ("boot", "bootstatus", "ui", "hermes-timeout"):
             self.assertEqual(calls[-2:], [("xcrun", "simctl", "shutdown", udid), ("xcrun", "simctl", "delete", udid)])
 
         self.assertEqual(stderr.getvalue(), "")
@@ -191,10 +203,10 @@ class HarnessFixtures(unittest.TestCase):
 
     def test_outer_temporary_cleanup_preserves_the_original_failure_phase(self):
         output, private = self.simulator_fixture("bootstatus", cleanup_error=True)
-        self.assertIn("FAILURE phase=simulator-readiness reason=command-failed "
-                      "last-attempted=simulator-readiness last-completed=simulator-boot", output)
+        self.assertIn("FAILURE phase=simulator-boot-status reason=command-failed "
+                      "last-attempted=simulator-boot-status last-completed=simulator-boot", output)
         self.assertIn("OUTER_FAILURE phase=workspace-cleanup reason=filesystem-or-os "
-                      "last-attempted=simulator-readiness last-completed=simulator-boot", output)
+                      "last-attempted=simulator-boot-status last-completed=simulator-boot", output)
         self.assertIn("private-fixture-secret", private)
         self.assertNotIn("PHASE workspace-cleanup completed", output)
 
@@ -375,6 +387,21 @@ os.write(1, b"exact-step swift\nexact-step package")
 
     def test_failed_simulator_boot_reaps_owned_device_before_build(self):
         self.simulator_fixture("boot")
+
+    def test_build_only_boot_status_timeout_blocks_dependencies(self):
+        output, _ = self.simulator_fixture("bootstatus", build_only=True, timeout=True)
+        self.assertIn("FAILURE phase=simulator-boot-status reason=command-timeout "
+                      "last-attempted=simulator-boot-status last-completed=simulator-boot", output)
+        self.assertNotIn("PHASE pinned-sources", output)
+        self.assertNotIn("PASS:", output)
+
+    def test_appearance_timeout_follows_completed_boot_status(self):
+        output, _ = self.simulator_fixture("ui", timeout=True)
+        self.assertIn("PHASE simulator-boot-status completed", output)
+        self.assertIn("FAILURE phase=simulator-appearance reason=command-timeout "
+                      "last-attempted=simulator-appearance last-completed=simulator-boot-status", output)
+        self.assertNotIn("PHASE pinned-sources", output)
+        self.assertNotIn("PASS:", output)
 
     def test_failed_bootstatus_reaps_owned_device_before_build(self):
         self.simulator_fixture("bootstatus")

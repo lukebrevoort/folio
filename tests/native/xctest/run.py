@@ -100,7 +100,8 @@ def configuration(runner, bundle, app, store):
 
 RUN_PHASES = frozenset({
     "configuration", "evidence-directory", "workspace", "toolchain", "simulator-inventory",
-    "simulator-create", "simulator-boot", "simulator-readiness", "pinned-sources",
+    "simulator-create", "simulator-boot", "simulator-boot-status", "simulator-appearance",
+    "pinned-sources",
     "dependencies", "hermes", "folio-build", "verify-build", "install", "xctest-runner",
     "xctest", "xctest-result",
 })
@@ -340,9 +341,11 @@ def run_native(parent, runtime, device_type, progress, *, build_only=False):
             require(UUID.fullmatch(simulator), "Missing newly created device UUID")
             progress.start("simulator-boot")
             command("xcrun", "simctl", "boot", simulator)
-            progress.start("simulator-readiness")
+            progress.start("simulator-boot-status")
             command("xcrun", "simctl", "bootstatus", simulator, "-b", seconds=180)
-            command("xcrun", "simctl", "ui", simulator, "appearance", "light")
+            if not build_only:
+                progress.start("simulator-appearance")
+                command("xcrun", "simctl", "ui", simulator, "appearance", "light", seconds=60)
 
             progress.start("pinned-sources")
             app_source, exact, output = scratch / "folio", scratch / "exact", scratch / "output"

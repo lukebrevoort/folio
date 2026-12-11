@@ -36,6 +36,10 @@ The Swift fixtures test positive and negative evidence cases, including zero or 
 
 [Xcode command-line testing](https://developer.apple.com/library/archive/technotes/tn2339/_index.html) · [XCUIApplication lifecycle](https://developer.apple.com/documentation/xcuiautomation/xcuiapplication) · [Xcode result bundles](https://help.apple.com/xcode/mac/current/en.lproj/devc38fc7392.html)
 
+## Simulator readiness
+
+The [earlier timeout](https://github.com/lukebrevoort/folio/actions/runs/48877669569/job/150310563971) covered two commands. Both modes now require `simulator-boot-status` (`simctl bootstatus <uuid> -b`, 180 seconds) after the boot request. Only the full screenshot test requires `simulator-appearance` (`simctl ui <uuid> appearance light`, 60 seconds). The pinned build-only script invokes Exact with `--ios --no-install` and takes no screenshots. Either required command failing stops the run before dependency preparation. Include the new labels in any external phase and failure filters.
+
 ## Diagnosing a slow Folio build
 
 The prior [hosted run](https://github.com/lukebrevoort/folio/actions/runs/48863356129/job/150259959704) completed iPad readiness and the locked Hermes installer, then hit the 2,400-second limit in `run-ios.sh --build-only`. Simulator cleanup completed. The separate workspace cleanup error does not identify the slow build step or its own filesystem cause.
