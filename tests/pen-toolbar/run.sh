@@ -14,6 +14,11 @@ mkdir "$fixture"
 cp "$root/toolbar.contract" "$fixture/"
 cp "$root/tests/pen-toolbar/"{app.contract,app.json,app.test.contract} "$fixture/"
 
+for size in 280x600 768x1024 1024x768; do
+  printf '\n' >> "$fixture/app.test.contract"
+  sed "s/@VIEWPORT@/$size/g" "$root/tests/pen-toolbar/writing-walk.contract.in" >> "$fixture/app.test.contract"
+done
+
 export EXACT_ROOT="$exact_root" EXACT_APP_DIR="$fixture"
 (
   cd -- "$exact_root"

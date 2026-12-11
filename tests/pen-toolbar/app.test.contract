@@ -60,3 +60,23 @@ test "drag previews width before committing the selection" on web
   tap "pen-width-slider" drag 90 0 from 79 22 hold 20 during "expect state width == 3.35" "expect text \"pen-width-value\" == \"6.40 pt\""
   expect text "pen-width-value" == "6.40 pt"
   expect state width == 6.4
+
+test "compact toolbar keeps direct tools and add color available" on web
+  size 280x600
+  tap "pen-favorite-317158"
+  expect state color == "#317158"
+  tap "pen-preset-bold"
+  expect state width == 6.2
+  tap "pen-palette-toggle"
+  tap "pen-add-color"
+  expect disabled "pen-add-favorite"
+  expect tree missing "pen-hex-error"
+  type "pen-hex" "#A3C"
+  tap "pen-add-favorite"
+  expect tree has "pen-favorite-aa33cc"
+  tap "pen-favorite-1e52ad"
+  expect state color == "#1e52ad"
+  tap "pen-favorite-aa33cc"
+  expect state color == "#aa33cc"
+  tap "pen-preset-fine"
+  expect state width == 2.1
