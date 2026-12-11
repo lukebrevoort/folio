@@ -6,7 +6,7 @@ GitHub is the source of record. Start with [AGENTS.md](AGENTS.md), the [architec
 
 ## Writing candidate
 
-Exact owns the notebook shell, selection, tool actions and save feedback. The writing surface requires the iOS PencilKit and storage adapter. See the [integration interfaces](docs/writing-seams.md) for the toolbar and adapter boundaries. Compiler and bridge tests run on Linux. The iPad mount and physical input need separate evidence.
+Exact owns the notebook shell, selection, tool actions and save feedback. The Paper-first toolbar runs in Exact Contract. A native view provides the writing surface through PencilKit and the merged page storage. See the [integration interfaces](docs/writing-seams.md) for the toolbar and adapter boundaries. Compiler and bridge tests run on Linux. The iPad mount and physical input need separate evidence.
 
 ## Portable check
 
@@ -23,4 +23,4 @@ The check builds the pinned Exact compiler with its lockfile, compiles Folio int
 
 ## iPad Simulator
 
-Use a development Mac with the [pinned native SDK prerequisites](docs/verification.md) and set `EXACT_ROOT` to the verified Exact checkout. Once the iOS module is present, run `bash scripts/run-ios.sh`. Set `EXACT_SIM` to an iPad Simulator name or UUID for repeatable testing. Apple Pencil input and palm rejection require a physical iPad.
+Use a development Mac with the [pinned native SDK prerequisites](docs/verification.md) and set `EXACT_ROOT` to the verified Exact checkout. Run the pinned Exact checkout’s `bun scripts/exact.mjs setup` once, then run `bash scripts/run-ios.sh` from Folio. Set `EXACT_SIM` to an iPad Simulator name or UUID for repeatable testing. Apple Pencil input and palm rejection require a physical iPad.

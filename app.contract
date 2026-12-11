@@ -103,7 +103,7 @@ component Folio
           text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
           button press=refreshWriting min-height=44 testId="reopen"
             text "Try again"
-        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%"
+        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
         if failed(operation) or error != ""
           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
       else

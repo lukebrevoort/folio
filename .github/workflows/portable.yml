@@ -29,4 +29,37 @@ jobs:
           test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
           xcrun swift --version
       - name: Test editable ink storage
-        run: swift test --package-path Storage
+        run: |
+          swift test --package-path Storage
+          check=$(mktemp -d)
+          swiftc -swift-version 5 -warnings-as-errors \
+            Storage/Sources/FolioStorage/PageStore.swift modules/apple/InkPages.swift \
+            modules/apple/InkNotebook.swift tests/ink/InkPagesCheck.swift -o "$check/ink-check"
+          "$check/ink-check"
+
+  folio-ipad-smoke:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      EXACT_FEEDBACK: "0"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: npm install --global bun@1.4.2
+      - name: Prepare pinned Exact iOS dependencies
+        run: |
+          exact="$RUNNER_TEMP/exact"
+          git init -q "$exact"
+          git -C "$exact" fetch --depth=1 https://github.com/expo/exact.git 26396c4acb2ac22328b0f72f84af28f460e73c75
+          git -C "$exact" switch --detach FETCH_HEAD
+          cd "$exact"
+          bun scripts/exact.mjs setup
+          printf 'EXACT_ROOT=%s\n' "$exact" >> "$GITHUB_ENV"
+      - name: Select a fresh iPad Simulator
+        run: |
+          xcrun simctl list runtimes --json | jq -e '.runtimes[] | select(.identifier == "com.apple.CoreSimulator.SimRuntime.iOS-27-1" and .isAvailable)' >/dev/null
+          type=$(xcrun simctl list devicetypes --json | jq -er '[.devicetypes[] | select(.name == "iPad Pro 11-inch (M5)") | .identifier] | first')
+          sim=$(xcrun simctl create "Folio fresh iPad" "$type" com.apple.CoreSimulator.SimRuntime.iOS-27-1)
+          printf 'EXACT_SIM=%s\n' "$sim" >> "$GITHUB_ENV"
+      - name: Mount Folio and exercise its Exact page controls
+        run: bash scripts/run-ios.sh --smoke

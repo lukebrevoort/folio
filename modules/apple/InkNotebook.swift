@@ -6,7 +6,7 @@ struct PenSettings: Codable, Equatable {
     let custom: [String]
     let recents: [String]
 
-    static let initial = Self(color: "#23272c", width: 2.5, custom: [], recents: [])
+    static let initial = Self(color: "#23272c", width: 3.35, custom: [], recents: [])
 
     static func rgb(_ color: String) -> UInt32? {
         let digits = color.dropFirst()
