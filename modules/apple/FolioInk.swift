@@ -246,7 +246,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             && canvas.bounds.width > 0 && canvas.bounds.height > 0
     }
     var visibleStrokeCount: Int { canvasMounted ? canvas?.drawing.strokes.count ?? 0 : 0 }
-    private var reportedMount = false
+    private var reportedMountedPage: UUID?
     private var pageID: UUID?
     private var requestedID: UUID?
     private var lastArchive: Data?
@@ -276,9 +276,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func reportMountIfChanged() {
-        let mounted = canvasMounted
-        guard mounted != reportedMount else { return }
-        reportedMount = mounted
+        // The view can replace one attached canvas with another in a render pass.
+        // Publish the new page even when attachment stayed true across the swap.
+        let mountedPage = canvasMounted ? pageID : nil
+        guard mountedPage != reportedMountedPage else { return }
+        reportedMountedPage = mountedPage
         module.canvasChanged()
     }
 
