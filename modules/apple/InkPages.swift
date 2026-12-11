@@ -76,6 +76,20 @@ final class InkPages {
         return page.snapshot
     }
 
+    // A warm page cache is not proof that its durable record still exists.
+    func openDurable(_ id: UUID, validate: (Data) throws -> Void) async throws {
+        let stored = try await store.load(id)
+        if let page = pages[id] {
+            guard page.revision == stored.revision, page.archive == stored.ink,
+                  page.pending == nil else { throw PageStoreError.invalidRecord }
+            try validate(page.archive)
+            return
+        }
+        // Failed decoding must leave the cache empty so a repaired record can be retried.
+        try validate(stored.ink)
+        pages[id] = Page(stored)
+    }
+
     func snapshot(for id: UUID) -> Snapshot? { pages[id]?.snapshot }
 
     func replace(_ archive: Data, on id: UUID) -> Edit? {

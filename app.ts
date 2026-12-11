@@ -4,6 +4,7 @@ export const grants = '';
 
 const offline = (error: string): Result<'writingState'> => ({
   ready: false,
+  inLibrary: false,
   canvasMounted: false,
   visibleStrokeCount: 0,
   error,
@@ -16,7 +17,7 @@ const offline = (error: string): Result<'writingState'> => ({
   canRedo: false,
 });
 
-const operations = new Set(['newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
+const operations = new Set(['recoverPage', 'continueWriting', 'libraryHome', 'newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
 
 export const sources: Sources = {
   async writingState([platform], _store, _storage, native) {
@@ -24,7 +25,11 @@ export const sources: Sources = {
     native.watch('writing');
     try {
       // Exact validates the reply against the WritingState shape above the native bridge.
-      return await native.later({ op: 'state' }) as Result<'writingState'>;
+      const state = await native.later({ op: 'state' });
+      if (state.catalogRecoveryRequired === true) {
+        return offline('No pages were found in this notebook. Restore the notebook files, then try again. No replacement page was created.');
+      }
+      return state as Result<'writingState'>;
     } catch {
       return offline('Couldn’t open the notebook.');
     }

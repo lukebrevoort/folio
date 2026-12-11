@@ -1,5 +1,11 @@
 test "Folio mounts and switches pages in portrait and landscape" on ios
   clock data
+  expect tree has "library-continue"
+  expect tree missing "library-add"
+  expect tree missing "library-more-legacy"
+  expect tree missing "folio-ink"
+  tap "library-continue"
+  clock data
   clock until state writing.canvasMounted == true within 5000
   expect state writing.canvasMounted == true
   expect tree has "folio-ink"
@@ -9,6 +15,13 @@ test "Folio mounts and switches pages in portrait and landscape" on ios
   screenshot ".exact/folio-capture/portrait.png"
   tap "new-page"
   clock data
+  expect text "pages" == "Page 2"
+  tap "library-home"
+  clock data
+  expect text "continue-target" == "My notebook · Page 2"
+  tap "library-continue"
+  clock data
+  clock until state writing.canvasMounted == true within 5000
   expect text "pages" == "Page 2"
   tap "pages"
   tap "Page 1"

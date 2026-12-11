@@ -1,3 +1,4 @@
+use LibraryItem, NotebookLibrary, ReadingPosition from "./library.contract"
 use PaperToolbar from "./toolbar.contract"
 
 shape HostPage
@@ -15,6 +16,7 @@ shape PenSettings
 
 shape WritingState
   ready: bool
+  inLibrary: bool
   canvasMounted: bool
   visibleStrokeCount: number
   error: string
@@ -38,6 +40,25 @@ component Folio
   derive blocked = pending(operation) or pending(writing) or not writing.ready
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
+
+  // The existing notebook has no catalog UUID. Never persist this display key.
+  derive legacy = LibraryItem(id="legacy", parentID=none, title="My notebook", kind="notebook", pageIDs=writing.pages.map(p => p.id))
+  derive position = ReadingPosition(notebookID=legacy.id, pageID=writing.active, reachable=writing.ready)
+
+  action continueNotebook(id: string, page: option<string>)
+    if id == legacy.id and page == some(writing.active)
+      run("continueWriting", writing.active)
+
+  // Required callbacks are unreachable while the catalog is read-only.
+  action unavailableFolder(id: option<string>)
+    refresh writing
+
+  action unavailableItem(id: string)
+    refresh writing
+
+  action libraryHome
+    showingPages = false
+    run("libraryHome", writing.active)
 
   action togglePages
     showingPages = not showingPages
@@ -74,24 +95,35 @@ component Folio
   view
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
-        row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
-          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
-            text (activeTitle == "" ? "Pages" : activeTitle)
-          button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
-            text "New page"
-          button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
-            text "Undo"
-          button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
-            text "Redo"
-        if writing.ready
-          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
-        if showingPages
-          scroll max-height=180 testId="page-list"
+        if writing.ready and writing.inLibrary and writing.active == ""
+          text "Library" font-size=30 font-weight=700
+          text "Your last page is unavailable. Choose a page to open or retry." role="status" testId="library-recovery"
+          scroll flex=1 min-height=0
             column
               for page in writing.pages key=page.id
-                button press=openPage(page.id) disabled=(blocked or writing.failed) min-height=44 testId=`open-page-${page.id}`
+                button press=run("recoverPage", page.id) disabled=blocked min-height=48 testId=`recover-${page.id}`
                   text page.title
-        if writing.ready
+        else if writing.ready and writing.inLibrary
+          NotebookLibrary(canManage=false, items=[legacy], positions=[position], recentID=some(legacy.id), folderID=none, browse=unavailableFolder, openNotebook=continueNotebook, createNotebook=unavailableFolder, createFolder=unavailableFolder, renameItem=unavailableItem, moveItem=unavailableItem)
+        else if writing.ready
+          row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
+            button press=libraryHome disabled=(blocked or writing.dirty) min-width=64 min-height=44 testId="library-home"
+              text "Library"
+            button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
+              text (activeTitle == "" ? "Pages" : activeTitle)
+            button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
+              text "New page"
+            button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
+              text "Undo"
+            button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
+              text "Redo"
+          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+          if showingPages
+            scroll max-height=180 testId="page-list"
+              column
+                for page in writing.pages key=page.id
+                  button press=openPage(page.id) disabled=(blocked or writing.failed) min-height=44 testId=`open-page-${page.id}`
+                    text page.title
           if writing.failed
             row align-items="center" gap=8
               text "Unsaved ink. Retry before switching pages." testId="unsaved-ink"
@@ -99,13 +131,13 @@ component Folio
                 text "Retry save"
           else if writing.dirty
             text "Saving…" testId="saving"
+          folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
         else if pending(writing)
           text "Opening notebook…" testId="opening"
         else
           text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
           button press=refreshWriting min-height=44 testId="reopen"
             text "Try again"
-        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
         if failed(operation) or error != ""
           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
       else

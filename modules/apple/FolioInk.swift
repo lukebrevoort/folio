@@ -36,7 +36,7 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func acceptsInk(on id: UUID) -> Bool {
-        inputLocks == 0 && selected(id) != nil
+        inputLocks == 0 && notebook?.inLibrary == false && selected(id) != nil
     }
 
     @MainActor
@@ -48,10 +48,7 @@ final class FolioInkModule: ExactModule {
                 if notebook == nil {
                     let opened = try InkNotebook(directory: context.data)
                     try await opened.resume(blank: PKDrawing().dataRepresentation())
-                    if let id = opened.active {
-                        let page = try await opened.pages.open(id)
-                        _ = try decodeDrawing(page.archive)
-                    }
+                    await opened.checkResume { _ = try decodeDrawing($0) }
                     notebook = opened
                 }
                 if let notebook { await operation(.success(notebook)) }
@@ -71,7 +68,7 @@ final class FolioInkModule: ExactModule {
             }
             let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
             let tool = PenSettings(request: request["tool"])
-            let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+            let pausesInk = ["libraryHome", "continueWriting", "recoverPage", "newPage", "openPage", "undo", "redo"].contains(op ?? "")
             if pausesInk {
                 if surface?.allowsTransition == false {
                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
@@ -100,7 +97,9 @@ final class FolioInkModule: ExactModule {
                         reply.send(["ok": false, "error": "Missing writing action or page."])
                     }
                 } catch {
-                    if op == "state" {
+                    if op == "state", error is InkNotebook.EmptyCatalog {
+                        reply.send(["catalogRecoveryRequired": true])
+                    } else if op == "state" {
                         reply.fail("Folio couldn’t open its local notebook.")
                     } else {
                         let message = error is InkNotebookError
@@ -117,10 +116,29 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func perform(_ op: String, pageID: UUID, tool: PenSettings?, notebook: InkNotebook) async throws {
+        if op == "libraryHome" || op == "continueWriting" || op == "recoverPage" {
+            surface?.capture()
+            do {
+                if op == "libraryHome" {
+                    try notebook.showLibrary(pageID: pageID)
+                } else {
+                    try await notebook.enterWriter(pageID: pageID, recover: op == "recoverPage") {
+                        _ = try decodeDrawing($0)
+                    }
+                }
+            } catch InkNotebook.NavigationError.unavailable {
+                changed()
+                throw WritingRefusal("That page is unavailable. Choose another page or retry.")
+            } catch InkNotebook.NavigationError.stalePage {
+                throw WritingRefusal("That page is no longer selected.")
+            }
+            changed()
+            return
+        }
+        guard !notebook.inLibrary else { throw WritingRefusal("Open the notebook first.") }
         if op == "openPage" {
             guard notebook.contains(pageID) else { throw WritingRefusal("That page is unavailable.") }
-            let page = try await notebook.pages.open(pageID)
-            _ = try decodeDrawing(page.archive)
+            try await notebook.pages.openDurable(pageID) { _ = try decodeDrawing($0) }
             try notebook.select(pageID)
             surface?.updateInput()
             changed()
@@ -159,7 +177,7 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func edited(_ archive: Data, pageID: UUID) {
-        guard let notebook, let edit = notebook.pages.replace(archive, on: pageID) else { return }
+        guard let notebook, let edit = notebook.stageCapture(archive, on: pageID) else { return }
         // Stage callback bytes immediately, even if a prior operation is suspended on disk.
         enqueue { [self] _ in
             try? await persist(edit, in: notebook)

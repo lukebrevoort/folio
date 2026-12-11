@@ -4,7 +4,7 @@ import { answer } from '../app.ts';
 
 const tool = { color: '#8730c1', width: 5.5, custom: ['#8730c1'], recents: ['#8730c1'] };
 const state = {
-  ready: true, canvasMounted: true, visibleStrokeCount: 2, error: '', pages: [{ id: 'a', title: 'Page 1' }, { id: 'b', title: 'Page 2' }],
+  ready: true, inLibrary: false, canvasMounted: true, visibleStrokeCount: 2, error: '', pages: [{ id: 'a', title: 'Page 1' }, { id: 'b', title: 'Page 2' }],
   active: 'b', tool, dirty: true, failed: true, canUndo: true, canRedo: false,
 };
 const call = (source, args, native = null) => answer(source, args, null, null, native);
@@ -34,10 +34,11 @@ test('native state is observed and unsaved or undo state is preserved', async ()
 test('page-scoped commands and tool changes reach native with only their expected fields', async () => {
   const sent = [];
   const native = { available: true, later: request => { sent.push(request); return { ok: true }; } };
-  for (const [op, page] of [['newPage', 'a'], ['openPage', 'b'], ['undo', 'b'], ['redo', 'b'], ['retry', 'b'], ['saveTool', 'b']]) {
+  for (const [op, page] of [['recoverPage', 'a'], ['continueWriting', 'b'], ['libraryHome', 'b'], ['newPage', 'a'], ['openPage', 'b'], ['undo', 'b'], ['redo', 'b'], ['retry', 'b'], ['saveTool', 'b']]) {
     assert.deepEqual(await command(op, page, native), { ok: true, error: '' });
   }
   assert.deepEqual(sent, [
+    { op: 'recoverPage', page: 'a' }, { op: 'continueWriting', page: 'b' }, { op: 'libraryHome', page: 'b' },
     { op: 'newPage', page: 'a' }, { op: 'openPage', page: 'b' }, { op: 'undo', page: 'b' },
     { op: 'redo', page: 'b' }, { op: 'retry', page: 'b' }, { op: 'saveTool', page: 'b', tool },
   ]);
@@ -53,4 +54,13 @@ test('native refusal and transport failure cannot become successful saves', asyn
   assert.equal((await command('retry', 'b', broken)).ok, false);
   assert.equal((await call('writingState', ['ios'], broken)).ready, false);
   assert.equal((await command('unknown', 'b', refused)).ok, false);
+});
+
+test('empty catalog offers recovery without presenting a replacement page', async () => {
+  const native = { available: true, watch() {}, later: () => ({ catalogRecoveryRequired: true }) };
+  const recovery = await call('writingState', ['ios'], native);
+  assert.equal(recovery.ready, false);
+  assert.equal(recovery.active, '');
+  assert.deepEqual(recovery.pages, []);
+  assert.match(recovery.error, /Restore the notebook files, then try again/);
 });
