@@ -229,6 +229,37 @@ class HarnessFixtures(unittest.TestCase):
             run.run_command(timeout_fixture(self.root), cwd=self.root, env={}, log=log, seconds=1, merge=True)
         self.assertEqual(path.read_bytes(), TIMEOUT_STDOUT + TIMEOUT_STDERR)
 
+    def test_cargo_units_only_match_pinned_command_shapes(self):
+        ios = ["--target", "aarch64-apple-ios-sim"]
+        for crate in ("exact-svg-raster", "exact-canvas-vello"):
+            args = ["rustc", "--crate-type", "cdylib", "-p", crate, *ios]
+            self.assertEqual(run.cargo_unit(args), crate)
+        self.assertEqual(run.cargo_unit(["build", "--bin", "exact-update-trust-gate-check"]), "trust-gate")
+        self.assertEqual(run.cargo_unit(["rustc", "--crate-type", "staticlib", *ios]), "ios-staticlib")
+        self.assertIsNone(run.cargo_unit(["rustc", "--crate-type", "cdylib", "-p", "private", *ios]))
+        self.assertIsNone(run.cargo_unit(["rustc", "--crate-type", "staticlib", "--", *ios]))
+        self.assertIsNone(run.cargo_unit(["build", "-p", "exact-js-bake-tool", *ios]))
+
+    def test_cargo_dispatch_preserves_args_private_output_and_failure(self):
+        guard = self.root / "guard"
+        guard.mkdir()
+        cargo = self.root / "cargo"
+        cargo.write_text("""#!/bin/sh\nprintf '%s\\n' "$@"\necho private-stderr >&2\nexit 17\n""")
+        cargo.chmod(0o700)
+        args = ["build", "--profile", "host-dev", "-p", "exact-js-bake-tool",
+                "--target", "aarch64-apple-darwin", "-q", "--config", "private value"]
+        env = {"FOLIO_ADHOC_ROOT": str(self.root), "PATH": f"{guard}:{self.root}:{os.environ['PATH']}"}
+        path = self.root / "commands.log"
+        public = io.StringIO()
+        with path.open("w+b") as log, redirect_stdout(public), self.assertRaises(subprocess.CalledProcessError) as error:
+            run.run_folio_build(["sh", "-c", 'cargo "$@"; cargo "$@"', "fixture", *args],
+                                cwd=self.root, env=env, log=log, seconds=5)
+        self.assertEqual(error.exception.returncode, 17)
+        self.assertEqual(path.read_text(), ("\n".join(args) + "\nprivate-stderr\n") * 2)
+        self.assertEqual(public.getvalue().count("CARGO dispatch=exact-js-bake-tool "), 1)
+        self.assertIn("BUILD state=failed", public.getvalue())
+        self.assertNotIn("private", public.getvalue())
+
     def test_live_build_markers_are_exact_and_raw_output_stays_private(self):
         path = self.root / "commands.log"
         acknowledged = self.root / "marker-observed"

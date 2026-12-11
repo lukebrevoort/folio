@@ -185,9 +185,52 @@ EXACT_BUILD_STEPS = ("prepare", "cargo", "swift", "arms", "modules", "package")
 BUILD_HEARTBEAT_LIMIT = 80
 
 
+# Fixed labels only. Exact also sends Cargo output to JSON pipes and module-specific logs.
+CARGO_UNITS = ("trust-gate", "exact-svg-raster", "exact-canvas-vello", "exact-js-bake-tool", "ios-staticlib")
+
+
+def cargo_unit(args):
+    # Ignore any rustc arguments passed through after Cargo's separator.
+    if "--" in args:
+        args = args[:args.index("--")]
+
+    def option(flag):
+        return args[args.index(flag) + 1] if flag in args[:-1] else None
+
+    if args[:1] == ["build"]:
+        if option("--bin") == "exact-update-trust-gate-check":
+            return "trust-gate"
+        if option("-p") == "exact-js-bake-tool" and option("--target") == "aarch64-apple-darwin":
+            return "exact-js-bake-tool"
+    if args[:1] == ["rustc"] and option("--target") == "aarch64-apple-ios-sim":
+        if option("--crate-type") == "staticlib":
+            return "ios-staticlib"
+        if option("--crate-type") == "cdylib" and option("-p") in ("exact-svg-raster", "exact-canvas-vello"):
+            return option("-p")
+    return None
+
+
+def dispatch_cargo(argv):
+    probe = Path(argv[0]).parent.resolve()
+    # Preserve rustup's cargo basename and the existing signing guard on PATH.
+    search = os.pathsep.join(part for part in os.get_exec_path() if Path(part).resolve() != probe)
+    cargo = shutil.which("cargo", path=search)
+    require(cargo, "Missing Cargo executable")
+    unit = cargo_unit(argv[1:])
+    if unit:
+        (probe / (unit + ".seen")).touch()
+    os.execv(cargo, [cargo, *argv[1:]])
+
+
 def run_folio_build(args, *, cwd, env, log, seconds, heartbeat=30, poll_interval=0.25):
     """Relay only Exact's fixed step tags while keeping command bytes private."""
     tags = {f"exact-step {step}".encode(): index for index, step in enumerate(EXACT_BUILD_STEPS)}
+    probe = Path(env["FOLIO_ADHOC_ROOT"]) / "cargo-probe" if "FOLIO_ADHOC_ROOT" in env else None
+    if probe:
+        probe.mkdir()
+        (probe / "cargo").symlink_to(Path(__file__).resolve())
+        env = env | {"PATH": os.pathsep.join([str(probe), env["PATH"]])}
+    pending_units = list(CARGO_UNITS)
     last_index = -1
     heartbeats = 0
     pending = b""
@@ -234,6 +277,12 @@ def run_folio_build(args, *, cwd, env, log, seconds, heartbeat=30, poll_interval
                     chunk = source.read(65536)
                     if chunk:
                         observe(chunk)
+                    if probe:
+                        for unit in pending_units.copy():
+                            if (probe / (unit + ".seen")).is_file():
+                                pending_units.remove(unit)
+                                elapsed = int(time.monotonic() - started)
+                                print(f"CARGO dispatch={unit} elapsed-seconds={elapsed}", flush=True)
                     now = time.monotonic()
                     if status is not None and (not chunk or now >= deadline):
                         break
@@ -506,6 +555,8 @@ def run_native(parent, runtime, device_type, progress, *, build_only=False):
 
 if __name__ == "__main__":
     import sys
+    if Path(sys.argv[0]).name == "cargo":
+        dispatch_cargo(sys.argv)
     if Path(sys.argv[0]).name == "codesign":
         root = os.environ.get("FOLIO_ADHOC_ROOT")
         if not root or not allowed_sign(sys.argv[1:], Path(root)):
