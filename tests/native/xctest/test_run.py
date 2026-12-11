@@ -1,12 +1,14 @@
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import io
+import os
 import json
 from pathlib import Path
 import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -80,7 +82,7 @@ class HarnessFixtures(unittest.TestCase):
         self.assertEqual(test["UITargetAppPath"], str(paths[2]))
         self.assertEqual(test["TestingEnvironmentVariables"], {"FOLIO_XCTEST_STORE": str(paths[3])})
 
-    def check_simulator_failure(self, failure, *, cleanup_error=False):
+    def simulator_fixture(self, failure=None, *, cleanup_error=False, build_only=False):
         runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
         iPad = "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5"
         udid = "01234567-89AB-CDEF-0123-456789ABCDEF"
@@ -118,8 +120,8 @@ class HarnessFixtures(unittest.TestCase):
             args = tuple(args)
             calls.append(args)
             operation = args[2] if args[:2] == ("xcrun", "simctl") else None
-            if failure == "hermes-timeout":
-                if args[:3] == ("cargo", "+1.100.1", "run"):
+            if failure == "hermes-timeout" or build_only:
+                if failure == "hermes-timeout" and args[:3] == ("cargo", "+1.100.1", "run"):
                     self.assertTrue(public.getvalue().endswith("PHASE hermes started\n"))
                     return real_run(
                         [*timeout_fixture(self.root), private], **(kwargs | {"cwd": self.root, "timeout": 1})
@@ -129,20 +131,46 @@ class HarnessFixtures(unittest.TestCase):
                     return subprocess.CompletedProcess(args, 0, pin.encode())
                 if args[0] in ("git", "bash", "rustup", "bun", "cargo") and args not in responses:
                     return subprocess.CompletedProcess(args, 0, b"")
-            if operation == failure:
+            if build_only and args[:3] == ("/usr/bin/codesign", "-dv", "--verbose=4"):
+                return subprocess.CompletedProcess(args, 0, b"Signature=adhoc\n")
+            if failure and operation == failure:
                 return subprocess.CompletedProcess(args, 1, b"")
             if args not in responses and operation not in ("boot", "bootstatus", "ui", "shutdown", "delete"):
                 self.fail(f"Unexpected command after failing prerequisite: {args}")
             return subprocess.CompletedProcess(args, 0, responses.get(args, "").encode())
 
+        def fake_build(args, *, cwd, env, log, seconds):
+            self.assertEqual(Path(args[1]), cwd / "scripts/run-ios.sh")
+            self.assertEqual(args[2], "--build-only")
+            self.assertEqual(seconds, 2400)
+            app = Path(env["EXACT_APPLE_OUTPUT"]) / "Folio.app"
+            app.mkdir(parents=True)
+            (app / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": run.BUNDLE, "CFBundleExecutable": "Folio",
+                "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+            }))
+            (app / "Folio").write_bytes(b"fixture binary")
+
         with patch.object(run.platform, "system", return_value="Darwin"), patch.object(
             run.platform, "machine", return_value="arm64"
         ), patch.dict(run.os.environ, {"PATH": "/mock/bin"}, clear=True), patch.object(
             run.subprocess, "run", side_effect=fake_command
-        ), patch.object(run.tempfile, "TemporaryDirectory", side_effect=workspace), redirect_stdout(
+        ), patch.object(run, "run_folio_build", side_effect=fake_build) as build, patch.object(
+            run.tempfile, "TemporaryDirectory", side_effect=workspace
+        ), redirect_stdout(
             public
         ), redirect_stderr(stderr):
-            self.assertEqual(run.run(self.root, runtime, iPad), 1)
+            status = run.run(self.root, runtime, iPad, build_only=build_only)
+            self.assertEqual(status, 0 if build_only and not cleanup_error else 1)
+
+        if build_only:
+            build.assert_called_once()
+            self.assertEqual(calls[-2:], [("xcrun", "simctl", "shutdown", udid), ("xcrun", "simctl", "delete", udid)])
+            self.assertNotIn("PHASE install", public.getvalue())
+            self.assertNotIn("PHASE xctest", public.getvalue())
+            self.assertNotIn(str(self.root), public.getvalue())
+            self.assertEqual(stderr.getvalue(), "")
+            return public.getvalue(), next(self.root.glob("folio-xctest-*/build-inputs.json"))
 
         if failure != "hermes-timeout":
             self.assertFalse(any("hermes-lean-sys-installer" in arg for call in calls for arg in call))
@@ -162,7 +190,7 @@ class HarnessFixtures(unittest.TestCase):
         return public.getvalue(), next(self.root.glob("folio-xctest-*/failures.log")).read_text()
 
     def test_outer_temporary_cleanup_preserves_the_original_failure_phase(self):
-        output, private = self.check_simulator_failure("bootstatus", cleanup_error=True)
+        output, private = self.simulator_fixture("bootstatus", cleanup_error=True)
         self.assertIn("FAILURE phase=simulator-readiness reason=command-failed "
                       "last-attempted=simulator-readiness last-completed=simulator-boot", output)
         self.assertIn("OUTER_FAILURE phase=workspace-cleanup reason=filesystem-or-os "
@@ -171,7 +199,7 @@ class HarnessFixtures(unittest.TestCase):
         self.assertNotIn("PHASE workspace-cleanup completed", output)
 
     def test_hermes_timeout_emits_started_phase_before_command_and_keeps_private_output(self):
-        output, private = self.check_simulator_failure("hermes-timeout")
+        output, private = self.simulator_fixture("hermes-timeout")
         self.assertIn("FAILURE phase=hermes reason=command-timeout "
                       "last-attempted=hermes last-completed=dependencies", output)
         self.assertIn("private-fixture-secret", private)
@@ -255,6 +283,76 @@ os.write(1, b"exact-step swift\nexact-step package")
         self.assertNotIn("private-build-tail", output.getvalue())
         self.assertEqual(path.read_bytes(), b"exact-step cargo\nprivate-build-tail\xff")
 
+    def test_build_marker_flood_is_deduplicated_without_losing_private_bytes(self):
+        output = io.StringIO()
+        path = self.root / "commands.log"
+        cycle = b"exact-step prepare\nexact-step cargo\nexact-step prepare\nexact-step cargo\n"
+        child = f"import os, time; os.write(1, {cycle!r} * 1024); time.sleep(0.2)"
+        with path.open("w+b") as log, redirect_stdout(output), patch.object(run, "BUILD_HEARTBEAT_LIMIT", 2):
+            run.run_folio_build([sys.executable, "-c", child], cwd=self.root, env={}, log=log,
+                                seconds=3, heartbeat=0.01, poll_interval=0.005)
+        states = [line.split()[1:3] for line in output.getvalue().splitlines()]
+        self.assertEqual([step for state, step in states if state == "state=observed"],
+                         ["exact-step=prepare", "exact-step=cargo"])
+        self.assertEqual(sum(state == "state=heartbeat" for state, _ in states), 2)
+        self.assertEqual(len(states), 6)
+        self.assertEqual(path.read_bytes(), cycle * 1024)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux process-state assertion")
+    def test_build_timeout_stops_in_group_grandchild_and_leaves_unrelated_job(self):
+        output = io.StringIO()
+        path = self.root / "commands.log"
+        child_pid = self.root / "private-grandchild-pid"
+        grandchild = (
+            "import os, sys, time; from pathlib import Path; "
+            "Path(sys.argv[1]).write_text(f'{os.getpid()} {os.getpgrp()}'); time.sleep(30)"
+        )
+        parent = (
+            "import os, subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]); "
+            "print(os.getpgrp(), flush=True); time.sleep(30)"
+        )
+        unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                     start_new_session=True)
+        self.addCleanup(unrelated.wait, 5)
+        self.addCleanup(unrelated.kill)
+        start = time.monotonic()
+        with path.open("w+b") as log, redirect_stdout(output), self.assertRaises(subprocess.TimeoutExpired):
+            run.run_folio_build([sys.executable, "-c", parent, grandchild, str(child_pid)],
+                                cwd=self.root, env={}, log=log, seconds=1, poll_interval=0.01)
+        pid, group = map(int, child_pid.read_text().split())
+        self.assertEqual(group, int(path.read_bytes().strip()))
+        self.assertNotIn(group, (os.getpgrp(), unrelated.pid))
+        state_file = Path(f"/proc/{pid}/stat")
+        while time.monotonic() < start + 3:
+            try:
+                state = state_file.read_text().rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                break
+            if state == "Z":
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("In-group grandchild still running after timeout")
+        self.assertIsNone(unrelated.poll())
+        self.assertIn("state=timed-out", output.getvalue())
+        self.assertNotIn("private-grandchild", output.getvalue())
+
+    def test_build_only_verifies_build_and_cleans_up_without_running_xctest(self):
+        public, inputs = self.simulator_fixture(build_only=True)
+        self.assertIn("PHASE verify-build completed", public)
+        self.assertIn("PHASE workspace-cleanup completed", public)
+        self.assertTrue(public.endswith("PASS: pinned Folio Simulator build verified.\n"))
+        self.assertEqual(json.loads(inputs.read_text())["binarySHA256"],
+                         hashlib.sha256(b"fixture binary").hexdigest())
+
+    def test_build_only_workspace_cleanup_failure_cannot_pass(self):
+        public, _ = self.simulator_fixture(build_only=True, cleanup_error=True)
+        self.assertIn("OUTER_FAILURE phase=workspace-cleanup", public)
+        self.assertIn("last-completed=verify-build", public)
+        self.assertNotIn("private-fixture-secret", public)
+        self.assertNotIn("PASS", public)
+
     def test_outer_evidence_filesystem_error_does_not_expose_paths(self):
         out, stderr = io.StringIO(), io.StringIO()
         with patch.object(run.platform, "system", return_value="Darwin"), patch.object(
@@ -270,16 +368,16 @@ os.write(1, b"exact-step swift\nexact-step package")
         self.assertEqual(stderr.getvalue(), "")
 
     def test_unavailable_runtime_refuses_creation_and_build(self):
-        self.check_simulator_failure("runtime")
+        self.simulator_fixture("runtime")
 
     def test_failed_simulator_create_skips_hermes_and_build(self):
-        self.check_simulator_failure("create")
+        self.simulator_fixture("create")
 
     def test_failed_simulator_boot_reaps_owned_device_before_build(self):
-        self.check_simulator_failure("boot")
+        self.simulator_fixture("boot")
 
     def test_failed_bootstatus_reaps_owned_device_before_build(self):
-        self.check_simulator_failure("bootstatus")
+        self.simulator_fixture("bootstatus")
 
     @unittest.skipUnless(sys.platform == "linux", "Linux-specific refusal test")
     def test_linux_refuses_native_execution_without_creating_evidence(self):

@@ -9,6 +9,7 @@ import platform
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -180,12 +181,14 @@ def run_command(args, *, cwd, env, log, seconds, merge=False):
 
 
 EXACT_BUILD_STEPS = ("prepare", "cargo", "swift", "arms", "modules", "package")
+BUILD_HEARTBEAT_LIMIT = 80
 
 
 def run_folio_build(args, *, cwd, env, log, seconds, heartbeat=30, poll_interval=0.25):
     """Relay only Exact's fixed step tags while keeping command bytes private."""
-    tags = {f"exact-step {step}".encode(): step for step in EXACT_BUILD_STEPS}
-    last = "awaiting-exact"
+    tags = {f"exact-step {step}".encode(): index for index, step in enumerate(EXACT_BUILD_STEPS)}
+    last_index = -1
+    heartbeats = 0
     pending = b""
     discard = False
     started = time.monotonic()
@@ -194,17 +197,18 @@ def run_folio_build(args, *, cwd, env, log, seconds, heartbeat=30, poll_interval
 
     def report(state):
         elapsed = int(time.monotonic() - started)
+        last = EXACT_BUILD_STEPS[last_index] if last_index >= 0 else "awaiting-exact"
         print(f"BUILD state={state} exact-step={last} elapsed-seconds={elapsed} "
               f"budget-seconds={seconds}", flush=True)
 
     def observe(chunk):
-        nonlocal pending, discard, last
+        nonlocal pending, discard, last_index
         lines = chunk.split(b"\n")
         for fragment in lines[:-1]:
             if not discard:
                 step = tags.get(pending + fragment)
-                if step and step != last:
-                    last = step
+                if step is not None and step > last_index:
+                    last_index = step
                     report("observed")
             pending, discard = b"", False
         if not discard:
@@ -215,35 +219,46 @@ def run_folio_build(args, *, cwd, env, log, seconds, heartbeat=30, poll_interval
     log.flush()
     report("started")
     try:
+        wait_flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
         with open(log.name, "rb", buffering=0) as source:
             source.seek(log.tell())
-            with subprocess.Popen(
+            child = subprocess.Popen(
                 [str(arg) for arg in args], cwd=cwd, env=env | {"EXACT_BUILD_STEPS": "1"},
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            ) as child:
+                start_new_session=True,
+            )
+            try:
+                while True:
+                    status = os.waitid(os.P_PID, child.pid, wait_flags)
+                    chunk = source.read(65536)
+                    if chunk:
+                        observe(chunk)
+                    now = time.monotonic()
+                    if status is not None and (not chunk or now >= deadline):
+                        break
+                    if now >= deadline:
+                        raise subprocess.TimeoutExpired(args, seconds)
+                    if now >= next_heartbeat and heartbeats < BUILD_HEARTBEAT_LIMIT:
+                        report("heartbeat")
+                        heartbeats += 1
+                        next_heartbeat = now + heartbeat
+                    if not chunk:
+                        time.sleep(min(poll_interval, deadline - now))
+            finally:
+                # Keep the session leader waitable until after signaling its group so its ID
+                # cannot be recycled. Refuse to signal if we no longer own the child.
+                os.waitid(os.P_PID, child.pid, wait_flags)
                 try:
-                    while True:
-                        status = child.poll()
-                        chunk = source.read(65536)
-                        if chunk:
-                            observe(chunk)
-                        now = time.monotonic()
-                        if status is not None and (not chunk or now >= deadline):
-                            if status:
-                                raise subprocess.CalledProcessError(status, args)
-                            report("completed")
-                            return
-                        if now >= deadline:
-                            report("timed-out")
-                            raise subprocess.TimeoutExpired(args, seconds)
-                        if now >= next_heartbeat:
-                            report("heartbeat")
-                            next_heartbeat = now + heartbeat
-                        if not chunk:
-                            time.sleep(min(poll_interval, deadline - now))
-                finally:
-                    if child.poll() is None:
-                        child.kill()
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait(timeout=5)
+        if child.returncode:
+            raise subprocess.CalledProcessError(child.returncode, args)
+        report("completed")
+    except subprocess.TimeoutExpired:
+        report("timed-out")
+        raise
     except (OSError, subprocess.CalledProcessError):
         report("failed")
         raise
@@ -251,16 +266,16 @@ def run_folio_build(args, *, cwd, env, log, seconds, heartbeat=30, poll_interval
         log.seek(0, os.SEEK_END)
 
 
-def run(parent, runtime, device_type):
+def run(parent, runtime, device_type, *, build_only=False):
     progress = Progress()
     try:
-        return run_native(parent, runtime, device_type, progress)
+        return run_native(parent, runtime, device_type, progress, build_only=build_only)
     except Exception as error:
         progress.fail(error, outer=True)
         return 1
 
 
-def run_native(parent, runtime, device_type, progress):
+def run_native(parent, runtime, device_type, progress, *, build_only=False):
     progress.start("configuration")
     env = os.environ.copy()
     require(platform.system() == "Darwin" and platform.machine() == "arm64", "Requires arm64 macOS")
@@ -268,6 +283,8 @@ def run_native(parent, runtime, device_type, progress):
         "EXACT_PROFILE", "EXACT_IDENTITY", "EXACT_DEVELOPER_ID", "EXACT_APPSTORE_ID",
         "EXACT_APPLE_CODESIGN", "APPLE_ID", "APP_STORE_CONNECT_API_KEY",
     )), "Unexpected signing inputs")
+    require(all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT", "killpg")),
+            "Requires POSIX waitid and process groups (Python 3.13 or later on macOS)")
     # Suppress inherited Exact build modes and pass no signing selectors to tools.
     env = {key: value for key, value in env.items() if key in (
         "PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "DEVELOPER_DIR", "RUSTUP_HOME", "CARGO_HOME",
@@ -379,79 +396,80 @@ def run_native(parent, runtime, device_type, progress):
             signature = command("/usr/bin/codesign", "-dv", "--verbose=4", app, merge=True)
             require("Signature=adhoc" in signature.splitlines(), "Expected ad-hoc signature")
 
-            progress.start("install")
-            command("xcrun", "simctl", "install", simulator, app)
-            installed = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "app"))
-            require(hashlib.sha256((installed / executable).read_bytes()).hexdigest() == binary_sha, "Installed binary mismatch")
-            container = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "data"))
-            store = container / "Library/Application Support/exact" / BUNDLE / "data"
-            require(not store.exists(), "Expected a fresh Folio app data store")
+            if not build_only:
+                progress.start("install")
+                command("xcrun", "simctl", "install", simulator, app)
+                installed = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "app"))
+                require(hashlib.sha256((installed / executable).read_bytes()).hexdigest() == binary_sha, "Installed binary mismatch")
+                container = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "data"))
+                store = container / "Library/Application Support/exact" / BUNDLE / "data"
+                require(not store.exists(), "Expected a fresh Folio app data store")
 
-            progress.start("xctest-runner")
-            developer = sdk_platform / "Developer"
-            runner = scratch / "FolioReopen-Runner.app"
-            shutil.copytree(developer / "Library/Xcode/Agents/XCTRunner.app", runner, symlinks=True)
-            info_path = runner / "Info.plist"
-            runner_info = plistlib.loads(info_path.read_bytes())
-            runner_info.update(CFBundleIdentifier=RUNNER, CFBundleName="FolioReopen-Runner",
-                               CFBundleExecutable="XCTRunner", CFBundleSupportedPlatforms=["iPhoneSimulator"])
-            plist(info_path, runner_info)
-            frameworks = runner / "Frameworks"
-            frameworks.mkdir(exist_ok=True)
-            for source, names in (
-                ("Library/Frameworks", r"(XCTest|XCUIAutomation|Testing|_Testing_Foundation)\.framework"),
-                ("Library/PrivateFrameworks", r"(XCT|XCUnit).*"),
-                ("usr/lib", r"(libXCTestSwiftSupport|lib_TestingInterop)\.dylib"),
-            ):
-                for product in (developer / source).iterdir():
-                    if re.fullmatch(names, product.name):
-                        destination = frameworks / product.name
-                        if product.is_dir():
-                            shutil.copytree(product, destination, symlinks=True, dirs_exist_ok=True)
-                        else:
-                            shutil.copy2(product, destination)
-            for name in ("XCTest.framework", "XCUIAutomation.framework"):
-                require((frameworks / name).is_dir(), "Missing XCTest framework")
-            bundle = runner / "PlugIns/FolioReopen.xctest"
-            bundle.mkdir(parents=True)
-            command("xcrun", "--sdk", "iphonesimulator", "swiftc", "-emit-library", "-module-name", "FolioReopen",
-                    "-target", "arm64-apple-ios27.0-simulator", "-F", developer / "Library/Frameworks",
-                    "-F", developer / "Library/PrivateFrameworks", "-I", developer / "usr/lib",
-                    "-L", developer / "usr/lib", "-framework", "XCTest", "-framework", "XCUIAutomation",
-                    "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
-                    "-module-cache-path", scratch / "swift-cache", "-o", bundle / "FolioReopen",
-                    HERE / "FolioEvidence.swift", HERE / "FolioReopenTests.swift", seconds=300)
-            plist(bundle / "Info.plist", {
-                "CFBundleIdentifier": "com.lukebrevoort.folio.reopentests",
-                "CFBundleExecutable": "FolioReopen", "CFBundlePackageType": "BNDL",
-                "CFBundleVersion": "1", "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
-            })
-            require(not list(runner.rglob("embedded.mobileprovision")), "Unexpected runner provisioning profile")
-            sign(bundle)
-            for framework in sorted(frameworks.iterdir()):
-                sign(framework)
-            sign(runner, "--entitlements", runner / "RunnerEntitlements.plist")
-            xctestrun = scratch / "FolioReopen.xctestrun"
-            plist(xctestrun, configuration(runner, bundle, app, store))
+                progress.start("xctest-runner")
+                developer = sdk_platform / "Developer"
+                runner = scratch / "FolioReopen-Runner.app"
+                shutil.copytree(developer / "Library/Xcode/Agents/XCTRunner.app", runner, symlinks=True)
+                info_path = runner / "Info.plist"
+                runner_info = plistlib.loads(info_path.read_bytes())
+                runner_info.update(CFBundleIdentifier=RUNNER, CFBundleName="FolioReopen-Runner",
+                                   CFBundleExecutable="XCTRunner", CFBundleSupportedPlatforms=["iPhoneSimulator"])
+                plist(info_path, runner_info)
+                frameworks = runner / "Frameworks"
+                frameworks.mkdir(exist_ok=True)
+                for source, names in (
+                    ("Library/Frameworks", r"(XCTest|XCUIAutomation|Testing|_Testing_Foundation)\.framework"),
+                    ("Library/PrivateFrameworks", r"(XCT|XCUnit).*"),
+                    ("usr/lib", r"(libXCTestSwiftSupport|lib_TestingInterop)\.dylib"),
+                ):
+                    for product in (developer / source).iterdir():
+                        if re.fullmatch(names, product.name):
+                            destination = frameworks / product.name
+                            if product.is_dir():
+                                shutil.copytree(product, destination, symlinks=True, dirs_exist_ok=True)
+                            else:
+                                shutil.copy2(product, destination)
+                for name in ("XCTest.framework", "XCUIAutomation.framework"):
+                    require((frameworks / name).is_dir(), "Missing XCTest framework")
+                bundle = runner / "PlugIns/FolioReopen.xctest"
+                bundle.mkdir(parents=True)
+                command("xcrun", "--sdk", "iphonesimulator", "swiftc", "-emit-library", "-module-name", "FolioReopen",
+                        "-target", "arm64-apple-ios27.0-simulator", "-F", developer / "Library/Frameworks",
+                        "-F", developer / "Library/PrivateFrameworks", "-I", developer / "usr/lib",
+                        "-L", developer / "usr/lib", "-framework", "XCTest", "-framework", "XCUIAutomation",
+                        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
+                        "-module-cache-path", scratch / "swift-cache", "-o", bundle / "FolioReopen",
+                        HERE / "FolioEvidence.swift", HERE / "FolioReopenTests.swift", seconds=300)
+                plist(bundle / "Info.plist", {
+                    "CFBundleIdentifier": "com.lukebrevoort.folio.reopentests",
+                    "CFBundleExecutable": "FolioReopen", "CFBundlePackageType": "BNDL",
+                    "CFBundleVersion": "1", "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+                })
+                require(not list(runner.rglob("embedded.mobileprovision")), "Unexpected runner provisioning profile")
+                sign(bundle)
+                for framework in sorted(frameworks.iterdir()):
+                    sign(framework)
+                sign(runner, "--entitlements", runner / "RunnerEntitlements.plist")
+                xctestrun = scratch / "FolioReopen.xctestrun"
+                plist(xctestrun, configuration(runner, bundle, app, store))
 
-            progress.start("xctest")
-            result = evidence / "FolioReopen.xcresult"
-            command("xcodebuild", "test-without-building", "-xctestrun", xctestrun,
-                    "-destination", f"id={simulator}", "-parallel-testing-enabled", "NO",
-                    "-test-timeouts-enabled", "YES", "-maximum-test-execution-time-allowance", "120",
-                    f"-only-testing:{TEST}", "-resultBundlePath", result, seconds=360)
-            progress.start("xctest-result")
-            require(Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "data")) == container,
-                    "Folio data container changed")
-            installed = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "app"))
-            require(hashlib.sha256((installed / executable).read_bytes()).hexdigest() == binary_sha,
-                    "Tested binary changed")
-            attachments = evidence / "attachments"
-            attachments.mkdir()
-            command("xcrun", "xcresulttool", "export", "attachments", "--path", result, "--output-path", attachments)
-            proof = proof_in(attachments)
-            validate_store(store, proof)
-            (evidence / "verified.txt").write_bytes(proof + b"\n")
+                progress.start("xctest")
+                result = evidence / "FolioReopen.xcresult"
+                command("xcodebuild", "test-without-building", "-xctestrun", xctestrun,
+                        "-destination", f"id={simulator}", "-parallel-testing-enabled", "NO",
+                        "-test-timeouts-enabled", "YES", "-maximum-test-execution-time-allowance", "120",
+                        f"-only-testing:{TEST}", "-resultBundlePath", result, seconds=360)
+                progress.start("xctest-result")
+                require(Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "data")) == container,
+                        "Folio data container changed")
+                installed = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "app"))
+                require(hashlib.sha256((installed / executable).read_bytes()).hexdigest() == binary_sha,
+                        "Tested binary changed")
+                attachments = evidence / "attachments"
+                attachments.mkdir()
+                command("xcrun", "xcresulttool", "export", "attachments", "--path", result, "--output-path", attachments)
+                proof = proof_in(attachments)
+                validate_store(store, proof)
+                (evidence / "verified.txt").write_bytes(proof + b"\n")
             (evidence / "build-inputs.json").write_text(json.dumps({
                 "folio": FOLIO, "exact": EXACT, "binarySHA256": binary_sha, "runtime": runtime,
             }) + "\n")
@@ -473,8 +491,13 @@ def run_native(parent, runtime, device_type, progress):
                     passed = False
             progress.start("workspace-cleanup")
     progress.complete()
-    print("PASS: one committed stroke, same page and archive, visible ink after relaunch."
-          if passed else "FAIL: Folio XCTest harness. See phase markers.", flush=True)
+    if passed:
+        verdict = ("PASS: pinned Folio Simulator build verified." if build_only else
+                   "PASS: one committed stroke, same page and archive, visible ink after relaunch.")
+    else:
+        verdict = "FAIL: Folio build-only diagnostic. See phase markers." if build_only else \
+            "FAIL: Folio XCTest harness. See phase markers."
+    print(verdict, flush=True)
     return 0 if passed else 1
 
 
@@ -495,5 +518,6 @@ if __name__ == "__main__":
     parser.add_argument("--evidence-parent", type=Path, required=True)
     parser.add_argument("--runtime", required=True)
     parser.add_argument("--device-type", required=True)
+    parser.add_argument("--build-only", action="store_true", help="Verify the pinned build and clean up without installing or running XCTest")
     args = parser.parse_args()
-    sys.exit(run(args.evidence_parent, args.runtime, args.device_type))
+    sys.exit(run(args.evidence_parent, args.runtime, args.device_type, build_only=args.build_only))
