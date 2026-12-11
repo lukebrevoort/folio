@@ -75,23 +75,8 @@ jobs:
           bun install --frozen-lockfile
           cargo +1.100.1 fetch --locked
           cargo +1.100.1 run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-ios-sim
-      - name: Mount Folio and verify synthetic Simulator writing
+      - name: Verify two Simulator launches against the same synthetic store
         timeout-minutes: 52
-        env:
-          FOLIO_CAPTURE_DIR: ${{ github.head_ref == 'writing/integrated-folio' && github.event.pull_request.head.repo.full_name == github.repository && format('{0}/folio-synthetic-evidence', runner.temp) || '' }}
-        run: bash scripts/run-ios.sh --demo
-      - name: Preserve synthetic Simulator evidence
-        if: ${{ always() && github.head_ref == 'writing/integrated-folio' && github.event.pull_request.head.repo.full_name == github.repository }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: folio-synthetic-simulator-${{ github.event.pull_request.head.sha }}
-          path: |
-            ${{ runner.temp }}/folio-synthetic-evidence/launch.png
-            ${{ runner.temp }}/folio-synthetic-evidence/mounted.png
-            ${{ runner.temp }}/folio-synthetic-evidence/portrait.png
-            ${{ runner.temp }}/folio-synthetic-evidence/landscape.png
-            ${{ runner.temp }}/folio-synthetic-evidence/saved-ink.png
-            ${{ runner.temp }}/folio-synthetic-evidence/folio-simulator.mp4
-          if-no-files-found: ignore
-          retention-days: 3
-          compression-level: 0
+        run: |
+          bash scripts/run-ios.sh --build-only
+          bash scripts/check-ipad-reopen.sh
