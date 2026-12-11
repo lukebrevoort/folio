@@ -87,8 +87,11 @@ struct InkPagesCheck {
             try notebook.select(first)
         }
 
-        let reopened = try InkNotebook(directory: directory)
+        let reopened = try InkNotebook(directory: directory) { _, _ in
+            throw InkCheckFailure.assertion("unchanged notebook must not rewrite the index")
+        }
         try await reopened.resume(blank: Data())
+        try reopened.select(first)
         let state = reopened.state(saving: false)
         try require(state["canvasMounted"] as? Bool == false, "storage state cannot claim a UIKit canvas")
         let listing = state["pages"] as? [[String: String]]
@@ -99,6 +102,8 @@ struct InkPagesCheck {
         try require(tool?["color"] as? String == "#882244" && tool?["width"] as? Double == 7, "reopen pen settings")
         try require(tool?["custom"] as? [String] == ["#882244"], "reopen custom favorites")
         try require(tool?["recents"] as? [String] == ["#882244"], "reopen recent colors")
+        guard let same = PenSettings(request: tool) else { throw InkCheckFailure.assertion("invalid reopened tool") }
+        try reopened.updateTool(same)
         print("PASS Exact state payload preserves ordered pages, selection, and pen settings")
     }
 

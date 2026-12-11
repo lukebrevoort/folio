@@ -74,7 +74,7 @@ final class InkNotebook {
             return
         }
         if next.active == nil { next.active = next.order.first }
-        if next != index { try save(next) }
+        try save(next)
     }
 
     func create(blank: Data) async throws {
@@ -104,13 +104,13 @@ final class InkNotebook {
         try ensureSaved()
         var next = index
         next.active = id
-        if next != index { try save(next) }
+        try save(next)
     }
 
     func updateTool(_ tool: PenSettings) throws {
         var next = index
         next.tool = tool
-        if next != index { try save(next) }
+        try save(next)
     }
 
     func state(saving: Bool, canvasMounted: Bool = false, visibleStrokeCount: Int = 0) -> [String: Any] {
@@ -126,6 +126,7 @@ final class InkNotebook {
     }
 
     private func save(_ next: Index) throws {
+        guard next != index else { return }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try writeIndex(encoder.encode(next), indexURL)
