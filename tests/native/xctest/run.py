@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -178,6 +179,78 @@ def run_command(args, *, cwd, env, log, seconds, merge=False):
     return output.stdout.decode().strip()
 
 
+EXACT_BUILD_STEPS = ("prepare", "cargo", "swift", "arms", "modules", "package")
+
+
+def run_folio_build(args, *, cwd, env, log, seconds, heartbeat=30, poll_interval=0.25):
+    """Relay only Exact's fixed step tags while keeping command bytes private."""
+    tags = {f"exact-step {step}".encode(): step for step in EXACT_BUILD_STEPS}
+    last = "awaiting-exact"
+    pending = b""
+    discard = False
+    started = time.monotonic()
+    deadline = started + seconds
+    next_heartbeat = started + heartbeat
+
+    def report(state):
+        elapsed = int(time.monotonic() - started)
+        print(f"BUILD state={state} exact-step={last} elapsed-seconds={elapsed} "
+              f"budget-seconds={seconds}", flush=True)
+
+    def observe(chunk):
+        nonlocal pending, discard, last
+        lines = chunk.split(b"\n")
+        for fragment in lines[:-1]:
+            if not discard:
+                step = tags.get(pending + fragment)
+                if step and step != last:
+                    last = step
+                    report("observed")
+            pending, discard = b"", False
+        if not discard:
+            pending += lines[-1]
+            if len(pending) > 64:
+                pending, discard = b"", True
+
+    log.flush()
+    report("started")
+    try:
+        with open(log.name, "rb", buffering=0) as source:
+            source.seek(log.tell())
+            with subprocess.Popen(
+                [str(arg) for arg in args], cwd=cwd, env=env | {"EXACT_BUILD_STEPS": "1"},
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            ) as child:
+                try:
+                    while True:
+                        status = child.poll()
+                        chunk = source.read(65536)
+                        if chunk:
+                            observe(chunk)
+                        now = time.monotonic()
+                        if status is not None and (not chunk or now >= deadline):
+                            if status:
+                                raise subprocess.CalledProcessError(status, args)
+                            report("completed")
+                            return
+                        if now >= deadline:
+                            report("timed-out")
+                            raise subprocess.TimeoutExpired(args, seconds)
+                        if now >= next_heartbeat:
+                            report("heartbeat")
+                            next_heartbeat = now + heartbeat
+                        if not chunk:
+                            time.sleep(min(poll_interval, deadline - now))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+    except (OSError, subprocess.CalledProcessError):
+        report("failed")
+        raise
+    finally:
+        log.seek(0, os.SEEK_END)
+
+
 def run(parent, runtime, device_type):
     progress = Progress()
     try:
@@ -285,7 +358,10 @@ def run_native(parent, runtime, device_type, progress):
                     "vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml", "--",
                     "--target", "aarch64-apple-ios-sim", cwd=exact, seconds=600)
             progress.start("folio-build")
-            command("bash", app_source / "scripts/run-ios.sh", "--build-only", cwd=app_source, seconds=2400)
+            run_folio_build(
+                ["bash", app_source / "scripts/run-ios.sh", "--build-only"],
+                cwd=app_source, env=env, log=log, seconds=2400,
+            )
             progress.start("verify-build")
             apps = []
             for candidate in output.rglob("*.app"):

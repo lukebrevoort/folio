@@ -35,3 +35,13 @@ swiftc tests/native/xctest/FolioEvidence.swift tests/native/xctest/EvidenceFixtu
 The Swift fixtures test positive and negative evidence cases, including zero or extra strokes, wrong page, changed revision or archive, and missing or misplaced rendered ink. The Python fixtures cover unavailable runtimes, create and boot failures that skip Hermes and the Folio build, forbidden signing inputs, missing or duplicate proof, changes to on-disk evidence, command timeout, outer filesystem and temporary cleanup failures, and Linux refusal. Linux parsing does not type-check the iOS XCTest SDK interfaces or run the app.
 
 [Xcode command-line testing](https://developer.apple.com/library/archive/technotes/tn2339/_index.html) · [XCUIApplication lifecycle](https://developer.apple.com/documentation/xcuiautomation/xcuiapplication) · [Xcode result bundles](https://help.apple.com/xcode/mac/current/en.lproj/devc38fc7392.html)
+
+## Diagnosing a slow Folio build
+
+The prior [hosted run](https://github.com/lukebrevoort/folio/actions/runs/48863356129/job/150259959704) completed iPad readiness and the locked Hermes installer, then hit the 2,400-second limit in `run-ios.sh --build-only`. Simulator cleanup completed. The separate workspace cleanup error does not identify the slow build step or its own filesystem cause.
+
+The launcher enables `EXACT_BUILD_STEPS=1` for this command. The [pinned Exact implementation](https://github.com/expo/exact/blob/26396c4acb2ac22328b0f72f84af28f460e73c75/host/apple/build.mjs#L108-L131) reports its wait boundaries for `prepare`, `cargo`, `swift`, `arms`, `modules`, and `package`. Some tasks start in parallel, so a boundary identifies where the build is waiting. It does not timestamp every underlying compiler task or prove that a single compiler caused a stall.
+
+Public `BUILD` lines carry only the fixed state and step labels, monotonic elapsed seconds and the original budget. A heartbeat appears about every 30 seconds during a quiet build. The launcher writes both subprocess streams directly to the private commands log and emits only exact, complete allowlisted markers. A future hosted filter must match the entire `BUILD state=<state> exact-step=<step> elapsed-seconds=<integer> budget-seconds=<integer>` line with the fixed labels from the launcher. Keep raw logs local.
+
+For the next separately authorized diagnostic on a non-Homebase development Mac, use the same pins and the 2,400-second build cap. Collect the last observed wait boundary and the private compiler log before deciding whether a cache or another targeted check would help. Keep build diagnosis separate from a live stroke verdict.

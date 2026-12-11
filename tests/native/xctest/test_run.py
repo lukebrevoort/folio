@@ -189,6 +189,72 @@ class HarnessFixtures(unittest.TestCase):
             run.run_command(timeout_fixture(self.root), cwd=self.root, env={}, log=log, seconds=1, merge=True)
         self.assertEqual(path.read_bytes(), TIMEOUT_STDOUT + TIMEOUT_STDERR)
 
+    def test_live_build_markers_are_exact_and_raw_output_stays_private(self):
+        path = self.root / "commands.log"
+        acknowledged = self.root / "marker-observed"
+        output = io.StringIO()
+        original_print = print
+
+        def observe(line, **kwargs):
+            original_print(line, **kwargs)
+            if "state=observed exact-step=cargo " in line:
+                acknowledged.touch()
+
+        child = r"""
+import os, sys, time
+from pathlib import Path
+
+assert os.environ["EXACT_BUILD_STEPS"] == "1"
+os.write(1, b"exact-step prepare\nexact-step cargo")
+time.sleep(0.04)
+os.write(1, b"\n")
+os.write(2, b"private-source-path /example/secret\xff\n")
+os.write(2, b"exact-step swift /private/token\n")
+os.write(2, b"exact-step unlisted\n")
+os.write(2, b"x" * 66000 + b"exact-step arms\n")
+ack = Path(sys.argv[1])
+until = time.monotonic() + 2
+while not ack.exists() and time.monotonic() < until:
+    time.sleep(0.02)
+assert ack.exists()
+os.write(1, b"exact-step swift\nexact-step package")
+"""
+        with path.open("w+b") as log, redirect_stdout(output), patch("builtins.print", side_effect=observe):
+            log.write(b"exact-step modules\n")
+            run.run_folio_build([sys.executable, "-c", child, str(acknowledged)],
+                                cwd=self.root, env={}, log=log, seconds=3, poll_interval=0.01)
+            log.write(b"after-build\n")
+        lines = output.getvalue().splitlines()
+        self.assertEqual([line.split()[2] for line in lines], [
+            "exact-step=awaiting-exact", "exact-step=prepare", "exact-step=cargo",
+            "exact-step=swift", "exact-step=swift",
+        ])
+        self.assertTrue(lines[-1].startswith("BUILD state=completed "))
+        self.assertTrue(all(line.endswith(" budget-seconds=3") for line in lines))
+        self.assertNotIn("secret", output.getvalue())
+        private = path.read_bytes()
+        self.assertIn(b"private-source-path /example/secret\xff", private)
+        self.assertIn(b"exact-step swift /private/token", private)
+        self.assertTrue(private.endswith(b"exact-step packageafter-build\n"))
+
+    def test_build_timeout_keeps_last_exact_marker_and_private_partial_output(self):
+        output = io.StringIO()
+        path = self.root / "commands.log"
+        script = self.root / "stalled-build.py"
+        script.write_text(
+            'import os, time; os.write(1, b"exact-step cargo\\n"); '
+            'os.write(2, b"private-build-tail\\xff"); time.sleep(30)'
+        )
+        with path.open("w+b") as log, redirect_stdout(output), self.assertRaises(
+            subprocess.TimeoutExpired
+        ):
+            run.run_folio_build([sys.executable, str(script)], cwd=self.root, env={}, log=log,
+                                seconds=1, heartbeat=0.1, poll_interval=0.02)
+        self.assertIn("BUILD state=heartbeat exact-step=cargo ", output.getvalue())
+        self.assertIn("BUILD state=timed-out exact-step=cargo elapsed-seconds=1 budget-seconds=1", output.getvalue())
+        self.assertNotIn("private-build-tail", output.getvalue())
+        self.assertEqual(path.read_bytes(), b"exact-step cargo\nprivate-build-tail\xff")
+
     def test_outer_evidence_filesystem_error_does_not_expose_paths(self):
         out, stderr = io.StringIO(), io.StringIO()
         with patch.object(run.platform, "system", return_value="Darwin"), patch.object(
