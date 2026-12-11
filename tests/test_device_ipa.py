@@ -31,11 +31,13 @@ class DeviceIPA(unittest.TestCase):
         self.module = "Frameworks/ExactModules.framework/ExactModules"
         self.files = {"Folio": header(2), self.module: header(6), "Assets.car": b"fixture"}
 
-    def run_check(self, *args):
+    def run_check(self, *args, extras=()):
         with zipfile.ZipFile(self.path, "w") as archive:
             self.files["Info.plist"] = plistlib.dumps(self.info, fmt=plistlib.FMT_BINARY)
             for name, data in self.files.items():
                 archive.writestr("Payload/Folio.app/" + name, data)
+            for entry in extras:
+                archive.writestr(entry, b"fixture")
         return subprocess.run([sys.executable, str(CHECK), str(self.path), "0.1.0", "7", *args],
                               capture_output=True, text=True)
 
@@ -86,6 +88,37 @@ class DeviceIPA(unittest.TestCase):
     def test_empty_catalog(self):
         self.files["Assets.car"] = b""
         self.assertIn("empty icon catalog", self.run_check().stderr)
+
+    def test_ambiguous_paths(self):
+        root = "Payload/Folio.app/"
+        for entries in [
+            ["../other"], ["/absolute"], ["C:/absolute"], [r"Payload\other"],
+            [root + "a/../other"], [root + "./Info.plist"], [root + "a//other"],
+            [root + "info.PLIST"], [root + "Frameworks/other", root + "frameworks/new"],
+            [root + "é", root + "e\u0301"], [root + "Folio/child"],
+            [root + "Embedded.MobileProvision"], [root + "embedded.mobileprovision/"],
+            [root + "embedded.mobileprovision "], [root + "embedded．mobileprovision"],
+        ]:
+            with self.subTest(entries=entries):
+                self.assertEqual(self.run_check(extras=entries).returncode, 1)
+
+    def test_symlink(self):
+        link = zipfile.ZipInfo("Payload/Folio.app/link")
+        link.external_attr = 0o120777 << 16
+        self.assertEqual(self.run_check(extras=[link]).returncode, 1)
+
+    def test_tool_table(self):
+        for count, length in [(1, 24), (0, 32), (2, 32), (1, 32)]:
+            with self.subTest(count=count, length=length):
+                data = bytearray(header(2))
+                struct.pack_into("<I", data, 20, length)
+                struct.pack_into("<I", data, 36, length)
+                struct.pack_into("<I", data, 52, count)
+                if length == 32:
+                    data.extend(struct.pack("<II", 3, 1))
+                self.files["Folio"] = data
+                result = self.run_check()
+                self.assertEqual(result.returncode, 0 if (count, length) == (1, 32) else 1)
 
     def test_missing_modules(self):
         del self.files[self.module]

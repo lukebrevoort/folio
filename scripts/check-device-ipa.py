@@ -4,7 +4,9 @@ import hashlib
 import json
 import plistlib
 import re
+import stat
 import struct
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -12,6 +14,29 @@ from pathlib import Path
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def check_paths(archive):
+    # Track implicit parent directories too, even if the ZIP omits directory records.
+    paths = {}
+    for entry in archive.infolist():
+        name = entry.filename
+        require(name == entry.orig_filename, "truncated archive name")
+        kind = stat.S_IFMT(entry.external_attr >> 16)
+        require(kind in (0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG),
+                "unexpected ZIP member type")
+        parts = name.removesuffix("/").split("/")
+        prefix = ()
+        for index, part in enumerate(parts):
+            key = unicodedata.normalize("NFKC", part).casefold()
+            require(key and not key.endswith((" ", ".")) and
+                    not any(c in key for c in "/\\:"), "invalid archive path")
+            require(key != "embedded.mobileprovision",
+                    "provisioned build requires separate Apple validation")
+            prefix += (key,)
+            directory = index < len(parts) - 1 or entry.is_dir()
+            previous = paths.setdefault(prefix, (part, directory))
+            require(previous == (part, directory), "ambiguous archive path")
 
 
 def check_binary(data, kind, label):
@@ -29,6 +54,8 @@ def check_binary(data, kind, label):
         if command == 0x32:  # LC_BUILD_VERSION, PLATFORM_IOS = 2, simulator = 7
             require(length >= 24, f"{label}: short LC_BUILD_VERSION")
             platform, minimum = struct.unpack_from("<II", data, offset + 8)
+            tools, = struct.unpack_from("<I", data, offset + 20)
+            require(length == 24 + 8 * tools, f"{label}: invalid build tool table")
             platforms.append(platform)
             require(0 < minimum <= 17 << 16, f"{label}: incompatible deployment target")
         offset += length
@@ -39,13 +66,12 @@ def inspect(ipa, version, build):
     require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version), "invalid version")
     require(re.fullmatch(r"[1-9][0-9]*", build), "expected positive integer build")
     with zipfile.ZipFile(ipa) as archive:
+        check_paths(archive)
         names = archive.namelist()
         require(len(names) == len(set(names)), "duplicate archive entries")
         roots = {name.split("/")[1] for name in names if re.match(r"Payload/[^/]+\.app/", name)}
         require(len(roots) == 1, "expected one Payload/*.app")
         root = "Payload/" + roots.pop() + "/"
-        require(root + "embedded.mobileprovision" not in names,
-                "provisioned build requires separate Apple validation")
         info = plistlib.loads(archive.read(root + "Info.plist"))
         expected = {
             "CFBundleIdentifier": "com.lukebrevoort.folio",
