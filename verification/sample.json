@@ -1,0 +1,38 @@
+{
+  "name": "Synthetic approval example",
+  "suites": {
+    "fixture": {
+      "command": ["python3", "-c", "print('Page A restored; page B unchanged')"]
+    },
+    "forced-failure": {
+      "command": ["python3", "-c", "import sys; print('Recovered revision 4; expected revision 5'); sys.exit(1)"]
+    }
+  },
+  "checks": [
+    {
+      "id": "page-isolation", "lane": "Portable", "required": "merge", "suite": "fixture",
+      "marker": "Page A restored; page B unchanged",
+      "expected": "Undo on A restores only A's prior ink.",
+      "observed": "The synthetic fixture printed that page A was restored and B was unchanged."
+    },
+    {
+      "id": "failed-save", "lane": "Portable", "required": "merge", "suite": "forced-failure",
+      "expected": "After retry and restart, recover revision 5.",
+      "failure_marker": "Recovered revision 4; expected revision 5",
+      "observed": "The synthetic fixture recovered revision 5."
+    },
+    {
+      "id": "simulator-ink", "lane": "iPad Simulator", "required": "merge",
+      "expected": "Mounted drawing retains editable ink across an offline reopen.",
+      "steps": ["Write a stroke, quit offline, and reopen the synthetic page."]
+    },
+    {
+      "id": "pencil", "lane": "Real Pencil/iPad", "required": "internal-release",
+      "expected": "Physical Pencil draws without palm input changing the page."
+    },
+    {
+      "id": "testflight-install", "lane": "TestFlight signing/install", "required": "internal-release",
+      "expected": "A matching internal build installs and opens."
+    }
+  ]
+}

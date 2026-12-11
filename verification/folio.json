@@ -1,0 +1,227 @@
+{
+  "name": "Folio writing pilot",
+  "suites": {
+    "exact": {
+      "command": [
+        "bash",
+        "scripts/check-exact.sh"
+      ],
+      "paths": [
+        "scripts/check-exact.sh",
+        "app.contract",
+        "tests/bridge.test.mjs"
+      ],
+      "tools": {
+        "Bun": {
+          "command": [
+            "bun",
+            "--version"
+          ],
+          "prefix": "1.4.2"
+        },
+        "Cargo": {
+          "command": [
+            "cargo",
+            "+1.100.1",
+            "--version"
+          ],
+          "prefix": "cargo 1.100.1"
+        }
+      },
+      "checkout": {
+        "variable": "EXACT_ROOT",
+        "sha": "26396c4acb2ac22328b0f72f84af28f460e73c75"
+      }
+    },
+    "ink": {
+      "command": [
+        "bash",
+        "{harness}/ink-check.sh"
+      ],
+      "paths": [
+        "Storage/Sources/FolioStorage/PageStore.swift",
+        "modules/apple/InkPages.swift",
+        "modules/apple/InkNotebook.swift",
+        "tests/ink/InkPagesCheck.swift"
+      ],
+      "tools": {
+        "Swift": {
+          "command": [
+            "swiftc",
+            "--version"
+          ]
+        }
+      }
+    },
+    "toolbar": {
+      "command": [
+        "bash",
+        "tests/pen-toolbar/run.sh"
+      ],
+      "paths": [
+        "tests/pen-toolbar/run.sh",
+        "toolbar.contract"
+      ],
+      "after": "exact",
+      "tools": {
+        "Chrome": {
+          "command": [
+            "{chrome}",
+            "--version"
+          ]
+        }
+      },
+      "checkout": {
+        "variable": "EXACT_ROOT",
+        "sha": "26396c4acb2ac22328b0f72f84af28f460e73c75"
+      }
+    }
+  },
+  "checks": [
+    {
+      "id": "contract-build",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "exact",
+      "expected": "The integrated Folio Contract produces zero diagnostics and a nonempty compiler plan.",
+      "marker": "Folio diagnostics: []",
+      "observed": "The integrated entry point printed empty diagnostics and the script verified a nonempty plan."
+    },
+    {
+      "id": "contract-reject",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "exact",
+      "expected": "The same compiler rejects the malformed synthetic Contract with exit 1 and syntax-expected-name.",
+      "marker": "Malformed Contract exit status: 1",
+      "observed": "The malformed input returned exit 1 and the script verified syntax-expected-name."
+    },
+    {
+      "id": "writing-bridge",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "exact",
+      "expected": "The Bun bridge fixture passes, including preserving unsaved state and surfacing a native refusal or transport failure.",
+      "marker": "0 fail",
+      "observed": "The Bun bridge suite reported zero failures."
+    },
+    {
+      "id": "page-isolation",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "ink",
+      "expected": "Undo on A restores A's prior ink and enables redo only on A. B retains its own ink.",
+      "marker": "PASS A/B isolation and page-local undo",
+      "observed": "The storage fixture verified A/B isolation and page-local undo and redo history."
+    },
+    {
+      "id": "offline-reopen",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "ink",
+      "expected": "A fresh local store reopens both page identities, revisions, and archives without a service.",
+      "marker": "PASS local reopen preserves both page identities, revisions, and archives",
+      "observed": "The local storage fixture reopened both pages with the asserted revisions and archives."
+    },
+    {
+      "id": "failed-save",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "ink",
+      "expected": "A forced atomic write failure keeps the newest edit pending and preserves the last disk commit. Stale work is rejected and retry commits the latest edit.",
+      "marker": "PASS failed latest write stays pending, rejects stale work, and recovers on retry",
+      "observed": "The storage fixture forced a write error and verified retention, stale-write refusal, and retry."
+    },
+    {
+      "id": "pen-attributes",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "toolbar",
+      "expected": "Colors and widths apply to future synthetic strokes. Earlier strokes retain their original style.",
+      "marker": "test \"portrait controls update future strokes and preview each width step\": ok",
+      "observed": "The portrait fixture verified three strokes with distinct recorded settings after changing color and width."
+    },
+    {
+      "id": "pen-invalid-color",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "toolbar",
+      "expected": "Invalid hex input leaves the active color and favorites intact. Valid colors can be saved and recalled after reload.",
+      "marker": "test \"landscape keeps older favorites and rejects invalid custom input\": ok",
+      "observed": "The landscape fixture rejected invalid hex and verified older favorites, recents, and reloaded preferences."
+    },
+    {
+      "id": "pen-width-preview",
+      "lane": "Portable",
+      "required": "merge",
+      "suite": "toolbar",
+      "expected": "The width preview updates during the drag. The committed tool width changes when the drag ends.",
+      "marker": "test \"drag previews width before committing the selection\": ok",
+      "observed": "The browser fixture observed the new preview during the drag and the updated width on release."
+    },
+    {
+      "id": "simulator-mount",
+      "lane": "iPad Simulator",
+      "required": "merge",
+      "expected": "A fresh iPad Simulator mounts Folio and its toolbar, creates Page 2, returns to Page 1, and retains toolbar access after rotation.",
+      "steps": [
+        "Record macOS, Xcode, Swift, iOS Simulator SDK, iPad model and runtime. Boot a fresh iPad Simulator with the pinned Exact dependencies ready.",
+        "From the candidate run EXACT_SIM=<UDID> EXACT_ROOT=<pinned checkout> FOLIO_CAPTURE_DIR=<private absolute path> bash scripts/run-ios.sh --smoke.",
+        "Keep the command log and available portrait and landscape screenshots or a short clip."
+      ]
+    },
+    {
+      "id": "simulator-ink",
+      "lane": "iPad Simulator",
+      "required": "merge",
+      "expected": "Mounted A/B pages retain independent editable ink and pen attributes. Undo affects only the active page. Quit and reopen offline to the newest saved ink.",
+      "steps": [
+        "On A draw two strokes with different colors and widths. Create B and draw a distinct mark. Return to A and undo, then inspect B and redo A.",
+        "Disable host network access for the offline check, quit Folio, reopen it, and edit the recovered drawing.",
+        "Record the tool and page state before and after, plus screenshots and a short clip when available."
+      ]
+    },
+    {
+      "id": "simulator-recovery",
+      "lane": "iPad Simulator",
+      "required": "merge",
+      "expected": "A failed latest write leaves the visible ink unsaved, refuses a page switch, and recovers the latest editable drawing after retry and relaunch.",
+      "steps": [
+        "Use a disposable Simulator app-data container. Save a baseline drawing, then use the directory obstruction from tests/ink/InkPagesCheck.swift on the page-store directory: move the directory aside and create a regular file in its place.",
+        "Draw a newer stroke, confirm the unsaved indication, and try switching to B. The separate portable failed-save check exercises stale deferred writes.",
+        "Remove the obstruction and restore the original directory. Retry; then quit and reopen to confirm the newest editable drawing. Capture the log and available visual evidence."
+      ]
+    },
+    {
+      "id": "pencil",
+      "lane": "Real Pencil/iPad",
+      "required": "internal-release",
+      "expected": "Physical Pencil draws editable ink with the selected tool. A resting palm adds no marks or accidental history actions in either orientation.",
+      "steps": [
+        "Install the candidate on a physical iPad and record device, iPadOS, Pencil model and build-to-SHA provenance.",
+        "Draw and edit on A and B, switching color and width between strokes. Repeat in both orientations with a resting palm. Record any false marks or accidental undo.",
+        "Capture before and after screenshots and a short clip when available."
+      ]
+    },
+    {
+      "id": "testflight-signing",
+      "lane": "TestFlight signing/install",
+      "required": "internal-release",
+      "expected": "An authorized internal build from this SHA verifies with the expected bundle identifier, signing identity, and distribution entitlements.",
+      "steps": [
+        "On the designated release Mac, use the authorized internal-release procedure. Record the source SHA and build number.",
+        "Inspect archive signature and entitlements; compare with the intended internal profile. Keep a sanitized private transcript."
+      ]
+    },
+    {
+      "id": "testflight-install",
+      "lane": "TestFlight signing/install",
+      "required": "internal-release",
+      "expected": "The matching internal TestFlight build installs and launches on the target iPad and opens a synthetic notebook offline after relaunch.",
+      "steps": [
+        "During a separately authorized internal-release run, confirm the build number and source-SHA provenance. Install from TestFlight on a test iPad.",
+        "Launch, write synthetic ink, quit, and reopen offline. Record the observed build number and available private captures."
+      ]
+    }
+  ]
+}
