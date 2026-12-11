@@ -23,4 +23,4 @@ The check builds the pinned Exact compiler with its lockfile, compiles Folio int
 
 ## iPad Simulator
 
-Use a development Mac with the [pinned native SDK prerequisites](docs/verification.md) and set `EXACT_ROOT` to the verified Exact checkout. Once the iOS module is present, run `bash scripts/run-ios.sh`. Use an iPad Simulator. Apple Pencil input and palm rejection require a physical iPad.
+Use a development Mac with the [pinned native SDK prerequisites](docs/verification.md) and set `EXACT_ROOT` to the verified Exact checkout. Once the iOS module is present, run `bash scripts/run-ios.sh`. Set `EXACT_SIM` to an iPad Simulator name or UUID for repeatable testing. Apple Pencil input and palm rejection require a physical iPad.

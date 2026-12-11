@@ -15,7 +15,7 @@ Color is `#RRGGBB`. Lists are newest first. The entry starts from persisted sett
 
 ## Native PencilKit and storage interface
 
-Exact passes the `folio-ink` view the string props `pageId`, `penColor` and `penWidth`. Keep one canvas per mounted view and switch its drawing by page ID. The module answers asynchronous `native.later` requests from `app.ts`:
+Exact passes the `folio-ink` view the string props `pageId`, `penColor` and `penWidth`. Keep one canvas per mounted view and switch its drawing by page ID. The entry keeps the view mounted through state reads and transient read failures. Initially, or while no state is available, the page ID may be empty. Refuse new strokes until the view and loaded page agree, and preserve an already displayed drawing when an empty or stale ID arrives. The module answers asynchronous `native.later` requests from `app.ts`:
 
 - `{ op: "state" }` returns the exact `WritingState` shape in `app.contract`. Publish `context.changed("writing")` on changes to save status, ink history, or notebook state.
 - `{ op, page }` handles `newPage`, `openPage`, `undo`, `redo`, and `retry`. `page` is the target ID for open and the currently shown ID for other actions. A stale page request cannot mutate another page.

@@ -31,7 +31,7 @@ component Folio
   resource host = exactPage() as shape HostPage
   resource writing = writingState(host.platform) as shape WritingState else empty()
   mutation operation as shape WriteReply refreshes writing
-  derive blocked = pending(operation) or not writing.ready
+  derive blocked = pending(operation) or pending(writing) or not writing.ready
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
 
@@ -93,13 +93,13 @@ component Folio
                 text "Retry save"
           else if writing.dirty
             text "Saving…" testId="saving"
-          folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%"
         else if pending(writing)
           text "Opening notebook…" testId="opening"
         else
           text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
           button press=refreshWriting min-height=44 testId="reopen"
             text "Try again"
+        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%"
         if failed(operation) or error != ""
           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
       else
