@@ -25,7 +25,7 @@ if [[ -n $capture && ( $mode == --smoke || $mode == --demo ) ]]; then
   : "${EXACT_SIM:?Select a disposable iPad Simulator UUID for capture.}"
   mkdir -p "$capture"
   capture=$(cd -- "$capture" && pwd -P)
-  for output in launch.png portrait.png landscape.png saved-ink.png folio-simulator.mp4; do
+  for output in launch.png mounted.png portrait.png landscape.png saved-ink.png folio-simulator.mp4; do
     if [[ -e "$capture/$output" || -L "$capture/$output" ]]; then
       printf 'Use a fresh capture directory; already exists: %s\n' "$capture/$output" >&2
       exit 1
@@ -53,7 +53,7 @@ if [[ $mode != --smoke && $mode != --demo ]]; then exit 0; fi
 
 # Retain screenshots and video even if an app check or the platform touch runner fails.
 mkdir -p "$stage/.exact/folio-capture"
-rm -f -- "$stage/.exact/folio-capture/"{portrait.png,landscape.png,saved-ink.png}
+rm -f -- "$stage/.exact/folio-capture/"{mounted.png,portrait.png,landscape.png,saved-ink.png}
 record_pid=
 finish_capture() {
   status=$?
@@ -64,7 +64,7 @@ finish_capture() {
   fi
   if [[ -n $capture ]]; then
     xcrun simctl status_bar "$EXACT_SIM" clear >/dev/null 2>&1 || true
-    for shot in portrait.png landscape.png saved-ink.png; do
+    for shot in mounted.png portrait.png landscape.png saved-ink.png; do
       if [[ -s "$stage/.exact/folio-capture/$shot" ]]; then
         cp "$stage/.exact/folio-capture/$shot" "$capture/"
       fi
@@ -94,15 +94,16 @@ fi
 
 # The pinned authored runner starts XCTest for any app with native views.
 # Use the Exact agent carrier for the read-only native-state probe and the
-# Contract controls. Ink still needs XCTest and real Simulator touch below.
+# Contract controls. Rotation can also start XCTest, so only the authored
+# native tests request it. Ink still needs real Simulator touch below.
 replies=$(bun "$exact/scripts/agent.mjs" ios --app "$stage" --json --touch agent \
   --storage folio-mount-check --reset-storage \
-  'rotate portrait' 'clock data' 'state writing' \
-  'screenshot ".exact/folio-capture/portrait.png"' \
-  'tap new-page' 'clock data' 'state writing' \
-  'tap pages' 'tap "Page 1"' 'clock data' 'state writing' \
-  'rotate landscapeLeft' 'clock data' 'state writing' \
-  'screenshot ".exact/folio-capture/landscape.png"') || {
+  'clock data' 'clock until state writing.canvasMounted == true within 5000' \
+  'state writing' 'screenshot ".exact/folio-capture/mounted.png"' \
+  'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000' \
+  'clock until state writing.canvasMounted == true within 5000' 'state writing' \
+  'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000' \
+  'clock until state writing.canvasMounted == true within 5000' 'state writing') || {
   status=$?
   printf '%s\n' "$replies" >&2
   exit "$status"
@@ -112,11 +113,11 @@ printf '%s\n' "$replies" | jq -es '
     canvasMounted, pen: .tool.color,
     page: (.active as $active | [.pages[] | select(.id == $active) | .title] | first)
   }] as $snapshots
-  | if ($snapshots | length) == 4
+  | if ($snapshots | length) == 3
       and ($snapshots | all(.canvasMounted == true and (.pen | type) == "string"))
-      and ($snapshots | map(.page)) == ["Page 1", "Page 2", "Page 1", "Page 1"]
+      and ($snapshots | map(.page)) == ["Page 1", "Page 2", "Page 1"]
     then {verified: "attached PencilKit canvas and Exact page controls", snapshots: $snapshots}
-    else error("Expected attached PencilKit canvas and Page 1 → 2 → 1 → 1, observed \($snapshots | tojson)")
+    else error("Expected attached PencilKit canvas and Page 1 → 2 → 1, observed \($snapshots | tojson)")
     end
 '
 if [[ $mode == --demo ]]; then

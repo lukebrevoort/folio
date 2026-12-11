@@ -87,6 +87,7 @@ jobs:
           name: folio-synthetic-simulator-${{ github.event.pull_request.head.sha }}
           path: |
             ${{ runner.temp }}/folio-synthetic-evidence/launch.png
+            ${{ runner.temp }}/folio-synthetic-evidence/mounted.png
             ${{ runner.temp }}/folio-synthetic-evidence/portrait.png
             ${{ runner.temp }}/folio-synthetic-evidence/landscape.png
             ${{ runner.temp }}/folio-synthetic-evidence/saved-ink.png
