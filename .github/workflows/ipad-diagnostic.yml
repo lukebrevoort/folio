@@ -22,8 +22,8 @@ jobs:
       github.event.pull_request.base.ref == 'writing/integrated-folio' &&
       github.event.pull_request.base.sha == '607228c1eeb1a4477de29f4e8454708d05c8a12d' &&
       github.event.changes.body &&
-      contains(github.event.pull_request.body, 'Request one hosted touch diagnostic for 607228c and 6cb52e9') &&
-      !contains(github.event.changes.body.from, 'Request one hosted touch diagnostic for 607228c and 6cb52e9')
+      contains(github.event.pull_request.body, 'Authorize one hosted touch diagnostic for 607228c and 6cb52e9') &&
+      !contains(github.event.changes.body.from, 'Authorize one hosted touch diagnostic for 607228c and 6cb52e9')
     runs-on: xcode-27
     timeout-minutes: 25
     defaults:
