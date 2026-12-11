@@ -1,0 +1,7 @@
+{
+  "name": "Folio Paper Fixture",
+  "id": "com.folio.paper.fixture",
+  "app": { "name": "Folio Paper Fixture", "id": "com.folio.paper.fixture" },
+  "modules": [{ "tag": "paper-sample", "hosts": ["ios"] }],
+  "host": { "ios": { "minimumOS": "17.0", "deviceFamily": ["ipad"] } }
+}
