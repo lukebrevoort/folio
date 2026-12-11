@@ -24,16 +24,30 @@ awk '
   !reloads { print }
   END { if (reloads != 1) exit 1 }
 ' "$root/tests/native/ink.test.contract" > "$scratch/seed.test.contract"
-if ! "${drive[@]}" --touch platform --storage "$store" --reset-storage \
-    --test "$scratch/seed.test.contract" > "$scratch/seed.log" 2>&1; then
+# The CLI cleans up authored test stores. Retain the seeded store through
+# Exact's test hook and pass the actual store name to the independent drive.
+if ! bun - "$stage" "$scratch" "$store" > "$scratch/seed.log" 2>&1 <<'JS'
+import { writeFileSync } from "node:fs";
+const [app, scratch, storage] = process.argv.slice(2);
+const { runTests } = await import(process.env.EXACT_ROOT + "/scripts/agent-test.mjs");
+const result = await runTests({
+  host: "ios",
+  app,
+  file: scratch + "/seed.test.contract",
+  storage,
+  touch: "platform",
+  atEnd: async (_session, test) => ({ keep: test.failures.length === 0 }),
+});
+const retained = result.results[0]?.store;
+if (result.passed !== 1 || result.failed !== 0 || retained !== storage + ".t0") process.exit(1);
+writeFileSync(scratch + "/retained-store", retained);
+JS
+then
   printf '%s\n' 'Reopen probe stopped during the platform-touch seed launch.' >&2
   exit 1
 fi
-printf '%s\n' 'Platform-touch seed launch passed.'
-
-# Pinned Exact gives the first iOS authored test the .t0 suffix. Use that
-# effective store name directly in the plain driver, which adds no test suffix.
-store="$store.t0"
+printf '%s\n' 'Platform-touch seed launch passed and retained its synthetic store.'
+store=$(cat "$scratch/retained-store")
 container=$(xcrun simctl get_app_container "$EXACT_SIM" "$bundle" data)
 data="$container/Library/Caches/exact/$bundle/agent/$store/data"
 snapshot() {
