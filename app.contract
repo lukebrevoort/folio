@@ -1,3 +1,5 @@
+use PaperToolbar from "./toolbar.contract"
+
 shape HostPage
   platform: string
 
@@ -65,7 +67,7 @@ component Folio
   action chooseWidth(width: number)
     if not blocked
       let old = writing.tool
-      send operation = write("saveTool", writing.active, old.color, max(0.5, min(12, width)), old.custom, old.recents)
+      send operation = write("saveTool", writing.active, old.color, max(1, min(10, width)), old.custom, old.recents)
 
   view
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
@@ -79,6 +81,8 @@ component Folio
             text "Undo"
           button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
             text "Redo"
+        if writing.ready
+          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
         if showingPages
           scroll max-height=180 testId="page-list"
             column

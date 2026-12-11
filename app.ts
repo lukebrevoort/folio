@@ -7,7 +7,7 @@ const offline = (error: string): Result<'writingState'> => ({
   error,
   pages: [],
   active: '',
-  tool: { color: '#23272c', width: 2.5, custom: [], recents: [] },
+  tool: { color: '#23272c', width: 3.35, custom: [], recents: [] },
   dirty: false,
   failed: false,
   canUndo: false,

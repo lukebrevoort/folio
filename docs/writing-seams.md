@@ -11,7 +11,7 @@ Expose `PaperToolbar` with these props:
 | `color: string`, `width: number` | `chooseColor: action` with a color, `chooseWidth: action` with a point width |
 | `custom: string[]`, `recents: string[]`, `disabled: bool` | `addFavorite: action` with a color |
 
-Color is `#RRGGBB`. Lists are newest first. The entry starts from persisted settings and owns the list updates. Toolbar-local transient state such as the open palette or a slider preview stays in the toolbar. Invoke width selection once per committed change. The native view applies the committed tool to future strokes. Touch shortcuts are a later device-tested feature. A visible two-finger tap for undo might conflict with PencilKit, iPadOS gestures or palm rejection, so it is not enabled by default.
+Color is `#RRGGBB`. Lists are newest first. Initial settings are graphite (`#23272c`) and Medium (3.35 pt); the width range is 1–10 pt. The entry starts from persisted settings and owns the list updates. Toolbar-local transient state such as the open palette or a slider preview stays in the toolbar. Invoke width selection once per committed change. The native view applies the committed tool to future strokes. Touch shortcuts are a later device-tested feature. A visible two-finger tap for undo might conflict with PencilKit, iPadOS gestures or palm rejection, so it is not enabled by default.
 
 ## Native PencilKit and storage interface
 
