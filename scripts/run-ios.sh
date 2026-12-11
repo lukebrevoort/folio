@@ -20,6 +20,29 @@ cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
 
+capture=${FOLIO_CAPTURE_DIR:-}
+if [[ -n $capture && ( $mode == --smoke || $mode == --demo ) ]]; then
+  : "${EXACT_SIM:?Select a disposable iPad Simulator UUID for capture.}"
+  mkdir -p "$capture"
+  capture=$(cd -- "$capture" && pwd -P)
+  for output in launch.png portrait.png landscape.png saved-ink.png folio-simulator.mp4; do
+    if [[ -e "$capture/$output" || -L "$capture/$output" ]]; then
+      printf 'Use a fresh capture directory; already exists: %s\n' "$capture/$output" >&2
+      exit 1
+    fi
+  done
+  # Capture the same app source under a separate identity to keep the ordinary
+  # Folio data container out of launch frames, before the test resets its store.
+  bun -e '
+    import {readFileSync, writeFileSync} from "node:fs";
+    const path = process.argv[1];
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    config.id += ".syntheticdemo";
+    config.app.id = config.id;
+    writeFileSync(path, JSON.stringify(config));
+  ' "$stage/app.json"
+fi
+
 cd -- "$stage"
 export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0
 if [[ $mode == --build-only ]]; then
@@ -32,7 +55,6 @@ if [[ $mode != --smoke && $mode != --demo ]]; then exit 0; fi
 mkdir -p "$stage/.exact/folio-capture"
 rm -f -- "$stage/.exact/folio-capture/"{portrait.png,landscape.png,saved-ink.png}
 record_pid=
-capture=${FOLIO_CAPTURE_DIR:-}
 finish_capture() {
   status=$?
   trap - EXIT
@@ -55,9 +77,6 @@ finish_capture() {
   exit "$status"
 }
 if [[ -n $capture ]]; then
-  : "${EXACT_SIM:?Select a disposable iPad Simulator UUID for capture.}"
-  mkdir -p "$capture"
-  capture=$(cd -- "$capture" && pwd -P)
   trap finish_capture EXIT
   # Use only synthetic notebook data on the disposable Simulator.
   xcrun simctl status_bar "$EXACT_SIM" override --time '9:41' --dataNetwork wifi \

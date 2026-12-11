@@ -47,6 +47,6 @@ xcrun --sdk iphonesimulator --show-sdk-version
 xcrun simctl list devices available
 ```
 
-Set `EXACT_SIM` to the UUID of a disposable iPad with an available compatible runtime, then run `bash scripts/run-ios.sh --demo`. For narrower checks, use `--smoke` for mounting and `bash scripts/check-ipad-ink.sh` for the ink flow. Each test resets only its own named synthetic store, separate from the ordinary Folio store. Set `FOLIO_CAPTURE_DIR` to a private directory for screenshots and a continuous Simulator recording.
+Set `EXACT_SIM` to the UUID of a disposable iPad with an available compatible runtime, then run `bash scripts/run-ios.sh --demo`. For narrower checks, use `--smoke` for mounting and `bash scripts/check-ipad-ink.sh` for the ink flow. Each test resets only its own named synthetic store, separate from the ordinary Folio store. Set `FOLIO_CAPTURE_DIR` to a fresh private directory for screenshots and a continuous Simulator recording. This capture mode builds the same app source with a separate synthetic bundle identifier so the recording starts in its own app container.
 
 A pinned-source or Hermes download failure is setup. An incompatible iPad is Simulator selection. Use `bash scripts/run-ios.sh --build-only` to check native compilation without installing, then inspect mount and touch assertions separately. Apple Pencil input and palm rejection require a physical iPad.
