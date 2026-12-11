@@ -1,0 +1,73 @@
+test "portrait opens the selected book directly and returns to the same folder" on linux, ios
+  size 768x1024
+  expect text "library-title" == "Library"
+  expect tree missing "library-open-9D1B2749-2778-49E7-B5ED-47025315F966"
+  expect text "library-detail-936592E4-4ECE-4B97-880F-2466DDC6D789" == "2 pages"
+  tap "library-open-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect text "opened" == "936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect tree missing "library"
+  tap "return"
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  expect text "library-title" == "Studio"
+  expect tree missing "library-open-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect text "library-detail-9D1B2749-2778-49E7-B5ED-47025315F966" == "New notebook"
+  tap "library-open-9D1B2749-2778-49E7-B5ED-47025315F966"
+  expect text "opened" == "9D1B2749-2778-49E7-B5ED-47025315F966"
+  tap "return"
+  expect text "library-title" == "Studio"
+
+test "landscape routes create to the visible parent" on linux, ios
+  size 1024x768
+  tap "library-new-book"
+  expect text "request" == "book:root"
+  tap "library-new-folder"
+  expect text "request" == "folder:root"
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  tap "library-new-book"
+  expect text "request" == "book:FE87C081-99CA-422F-A310-BD9974D56278"
+  tap "library-new-folder"
+  expect text "request" == "folder:FE87C081-99CA-422F-A310-BD9974D56278"
+
+test "split width exposes independent actions without opening a notebook" on linux, ios
+  size 320x768
+  expect text "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" == "Observations from the coastal field station"
+  tap "library-more-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  tap "library-rename-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect text "request" == "rename:936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect tree missing "library-rename-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  tap "library-more-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  tap "library-more-FE87C081-99CA-422F-A310-BD9974D56278"
+  expect tree missing "library-move-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  tap "library-move-FE87C081-99CA-422F-A310-BD9974D56278"
+  expect text "request" == "move:FE87C081-99CA-422F-A310-BD9974D56278"
+  expect tree missing "opened"
+  tap "library-more-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  tap "library-move-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect text "request" == "move:FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+
+test "empty folder goes up one level at a time and empty root offers creation" on linux, ios
+  size 375x812
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  tap "library-open-94E2EF01-4853-4296-AE58-374EB54675EB"
+  expect tree has "library-empty"
+  tap "library-new-book"
+  expect text "request" == "book:94E2EF01-4853-4296-AE58-374EB54675EB"
+  tap "library-back"
+  expect text "library-title" == "Studio"
+  tap "library-back"
+  expect tree missing "library-back"
+  tap "clear"
+  expect tree has "library-empty"
+  expect tree missing "library-items"
+  tap "library-new-folder"
+  expect text "request" == "folder:root"
+
+test "removed folder cannot accept new items" on linux, ios
+  size 768x1024
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  tap "clear"
+  expect tree has "library-unavailable"
+  expect tree missing "library-new-book"
+  expect tree missing "library-new-folder"
+  tap "library-back"
+  expect tree has "library-empty"

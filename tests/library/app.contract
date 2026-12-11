@@ -1,0 +1,44 @@
+use LibraryItem, NotebookLibrary from "./library.contract"
+
+component App
+  state location: option<string> = none
+  state opened: option<string> = none
+  state request = ""
+  state empty = false
+  derive sample = [LibraryItem(id="936592E4-4ECE-4B97-880F-2466DDC6D789", parentID=none, title="Field notes", kind="notebook", pageIDs=["B7897238-692A-4996-A7CE-F717CDBA2238", "ED236735-B06F-47CA-89A9-370805EAAB4D"]), LibraryItem(id="FE87C081-99CA-422F-A310-BD9974D56278", parentID=none, title="Studio", kind="folder", pageIDs=[]), LibraryItem(id="9D1B2749-2778-49E7-B5ED-47025315F966", parentID=some("FE87C081-99CA-422F-A310-BD9974D56278"), title="Field notes", kind="notebook", pageIDs=[]), LibraryItem(id="94E2EF01-4853-4296-AE58-374EB54675EB", parentID=some("FE87C081-99CA-422F-A310-BD9974D56278"), title="Ideas", kind="folder", pageIDs=[]), LibraryItem(id="FD9C867F-FAE3-4AEB-977F-05541DDAE457", parentID=none, title="Observations from the coastal field station", kind="notebook", pageIDs=[])]
+  derive snapshot = sample.filter(item => not empty)
+
+  action browse(id: option<string>)
+    location = id
+    request = ""
+
+  action enter(id: string)
+    opened = some(id)
+
+  action close
+    opened = none
+
+  action newBook(parent: option<string>)
+    request = match parent { case some(id) => `book:${id}`, case none => "book:root" }
+
+  action newFolder(parent: option<string>)
+    request = match parent { case some(id) => `folder:${id}`, case none => "folder:root" }
+
+  action rename(id: string)
+    request = `rename:${id}`
+
+  action move(id: string)
+    request = `move:${id}`
+
+  action clearSample
+    empty = true
+
+  view
+    main width="100%" height="100%" display="flex" flex-direction="column"
+      if opened != none
+        button "Return to library" press=close testId="return" min-height=48
+        text (match opened { case some(id) => id, case none => "" }) testId="opened"
+      else
+        NotebookLibrary(items=snapshot, folderID=location, browse=browse, openNotebook=enter, createNotebook=newBook, createFolder=newFolder, renameItem=rename, moveItem=move)
+        text request testId="request"
+        button "Clear fixture" press=clearSample testId="clear" min-height=48

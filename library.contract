@@ -1,0 +1,84 @@
+shape LibraryItem
+  id: string
+  parentID: option<string>
+  title: string
+  kind: string
+  pageIDs: string[]
+
+component NotebookLibrary
+  props
+    items: LibraryItem[]
+    folderID: option<string>
+    browse: action
+    openNotebook: action
+    createNotebook: action
+    createFolder: action
+    renameItem: action
+    moveItem: action
+
+  state menu: option<string> = none
+  derive current = first(items.filter(item => item.kind == "folder" and some(item.id) == folderID))
+  derive parent = match current { case some(folder) => folder.parentID, case none => none }
+  derive heading = match current { case some(folder) => folder.title, case none => "Library" }
+  derive childrenHere = items.filter(item => item.parentID == folderID)
+
+  action navigate(destination: option<string>)
+    menu = none
+    browse(destination)
+
+  action enter(item: LibraryItem)
+    menu = none
+    if item.kind == "folder"
+      browse(some(item.id))
+    else
+      openNotebook(item.id)
+
+  action toggleMenu(id: string)
+    menu = menu == some(id) ? none : some(id)
+
+  action rename(id: string)
+    menu = none
+    renameItem(id)
+
+  action move(id: string)
+    menu = none
+    moveItem(id)
+
+  view
+    scroll testId="library" flex=1 min-height=0 width="100%" background-color="light-dark(#f7f6f1, #202623)"
+      column padding=20 gap=16 width="100%" max-width=980 margin="0 auto" box-sizing="border-box"
+        if folderID != none
+          button "‹ Back" press=navigate(parent) testId="library-back" aria-label="Back to parent folder" min-height=48 min-width=72 align-self="flex-start"
+        text heading testId="library-title" font-size=30 font-weight=700 color="light-dark(#23372f, #eff5ee)" overflow-wrap="anywhere"
+        if current == none and folderID != none
+          text "This folder is no longer available." role="status" testId="library-unavailable"
+        else
+          row gap=8 flex-wrap="wrap"
+            button "+ Notebook" press=createNotebook(folderID) aria-label="Create notebook" testId="library-new-book" min-height=48 min-width=124 appearance="none" background-color="#285c50" color="#ffffff" border-radius=12
+            button "+ Folder" press=createFolder(folderID) aria-label="Create folder" testId="library-new-folder" min-height=48 min-width=100 appearance="none" background-color="light-dark(#e1eae3, #33483e)" color="light-dark(#285348, #e8f4e9)" border-radius=12
+          if childrenHere.length == 0
+            column testId="library-empty" padding=20 gap=8 align-items="center"
+              text (folderID == none ? "Your library is empty" : "This folder is empty") font-size=20 font-weight=600 text-align="center"
+              text "Create a notebook to start writing." text-align="center"
+          else
+            row gap=12 flex-wrap="wrap" align-items="flex-start" testId="library-items"
+              for item in childrenHere key=item.id
+                column flex-basis=270 flex-grow=1 min-width=0 border-radius=16 background-color="light-dark(#ffffff, #2c3531)" padding=8 box-sizing="border-box"
+                  row align-items="center"
+                    button press=enter(item) aria-label=(item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 min-width=0 min-height=76 display="flex" flex-direction="row" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
+                      if item.kind == "folder"
+                        column width=38 flex-shrink=0
+                          view width=18 height=5 border-radius=2 background-color="#b88844"
+                          view width=38 height=27 border-radius=4 background-color="#dfb16b"
+                      else
+                        row width=36 height=48 flex-shrink=0 border-radius=5 background-color="#447568" gap=5
+                          view width=6 height=48 background-color="#264f45" border-radius=3
+                          view width=19 height=9 margin-top=10 background-color="#f6f1df" border-radius=2
+                      column flex=1 min-width=0 gap=4
+                        text item.title testId=`library-name-${item.id}` font-size=17 font-weight=600 overflow-wrap="anywhere" color="light-dark(#22332b, #f3f6ef)"
+                        text (item.kind == "folder" ? "Folder" : item.pageIDs.length == 0 ? "New notebook" : item.pageIDs.length == 1 ? "1 page" : `${item.pageIDs.length} pages`) testId=`library-detail-${item.id}` font-size=14 color="light-dark(#58685f, #becbc2)"
+                    button "•••" press=toggleMenu(item.id) testId=`library-more-${item.id}` aria-label=`Actions for ${item.title}` aria-expanded=(menu == some(item.id)) width=48 height=48 appearance="none" background-color="transparent" color="light-dark(#285348, #e8f4e9)"
+                  if menu == some(item.id)
+                    row gap=8 flex-wrap="wrap" justify-content="flex-end"
+                      button "Rename" press=rename(item.id) aria-label=`Rename ${item.title}` testId=`library-rename-${item.id}` min-height=48 min-width=88
+                      button "Move" press=move(item.id) aria-label=`Move ${item.title}` testId=`library-move-${item.id}` min-height=48 min-width=76
