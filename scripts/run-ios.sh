@@ -27,19 +27,18 @@ fi
 bun "$exact/host/apple/build.mjs" --ios --run "$stage"
 if [[ ${1:-} != --smoke ]]; then exit 0; fi
 
-portrait=()
-landscape=()
+# On a fresh simulator, the first launch creates exactly one blank page.
+set -- 'clock data' 'expect tree has "folio-ink"' 'expect tree has "pen-toolbar"' \
+  'expect text "pages" == "Page 1"' 'rotate portrait'
 if [[ -n ${FOLIO_CAPTURE_DIR:-} ]]; then
   mkdir -p "$FOLIO_CAPTURE_DIR"
   capture=$(cd -- "$FOLIO_CAPTURE_DIR" && pwd -P)
-  portrait=("screenshot '$capture/portrait.png' window")
-  landscape=("screenshot '$capture/landscape.png' window")
+  set -- "$@" "screenshot '$capture/portrait.png' window"
 fi
-
-# On a fresh simulator, the first launch creates exactly one blank page.
-bun "$exact/scripts/agent.mjs" ios --app "$stage" \
-  'clock data' 'expect tree has "folio-ink"' 'expect tree has "pen-toolbar"' \
-  'expect text "pages" == "Page 1"' 'rotate portrait' "${portrait[@]}" \
-  'tap "new-page"' 'clock data' 'expect text "pages" == "Page 2"' \
+set -- "$@" 'tap "new-page"' 'clock data' 'expect text "pages" == "Page 2"' \
   'tap "pages"' 'tap "Page 1"' 'clock data' 'expect text "pages" == "Page 1"' \
-  'rotate landscapeLeft' 'expect tree has "pen-toolbar"' "${landscape[@]}"
+  'rotate landscapeLeft' 'expect tree has "pen-toolbar"'
+if [[ -n ${FOLIO_CAPTURE_DIR:-} ]]; then
+  set -- "$@" "screenshot '$capture/landscape.png' window"
+fi
+bun "$exact/scripts/agent.mjs" ios --app "$stage" "$@"
