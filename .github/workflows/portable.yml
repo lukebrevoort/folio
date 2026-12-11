@@ -1,54 +1,112 @@
-name: Folio portable candidate
+name: Folio CI
 
-on: pull_request
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: folio-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  scope:
+    name: Folio CI scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify candidate changes
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          scope=full
+          if [[ "$EVENT" == pull_request ]]; then
+            scope=$(git diff --no-renames --name-only -z "$BASE...$HEAD" | python3 scripts/ci/scope.py)
+          fi
+          printf 'scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
+          printf 'Candidate head: `%s`\n\nTest checkout: `%s`\n\nScope: %s\n' \
+            "$HEAD" "$(git rev-parse HEAD)" "$scope" >> "$GITHUB_STEP_SUMMARY"
+      - name: Test approval runner and CI classification
+        run: python3 -B -m unittest discover -s verification -p 'test_*.py' -v
+
   contract-compiler:
-    runs-on: ubuntu-latest
+    name: contract-compiler
+    needs: scope
+    if: needs.scope.outputs.scope == 'full'
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
       - run: npm install --global bun@1.4.2
       - run: bash scripts/check-exact.sh
 
-  storage-on-xcode-27:
-    runs-on: xcode-27
-    timeout-minutes: 15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+  portable-storage:
+    name: Folio portable storage
+    needs: scope
+    if: needs.scope.outputs.scope == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: swift:6.2.3-noble@sha256:6dd90eb2359663a2cde8f03e9951f488b23134b3b8fce20e9dcb6cada75dd803
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Verify the native toolchain
-        run: |
-          test "$(uname -m)" = arm64
-          xcodebuild -version
-          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
-          xcrun swift --version
-      - name: Test editable ink storage
-        run: |
-          swift test --package-path Storage
-          check=$(mktemp -d)
-          swiftc -swift-version 5 -warnings-as-errors \
-            Storage/Sources/FolioStorage/PageStore.swift modules/apple/InkPages.swift \
-            modules/apple/InkNotebook.swift tests/ink/InkPagesCheck.swift -o "$check/ink-check"
-          "$check/ink-check"
+        with:
+          persist-credentials: false
+      - run: swiftc --version
+      - run: bash verification/ink-check.sh
 
   folio-ipad-smoke:
+    name: folio-ipad-smoke
+    needs: [scope, contract-compiler, portable-storage]
+    if: >-
+      needs.scope.outputs.scope == 'full' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' &&
+         !github.event.pull_request.draft &&
+         github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: xcode-27
-    timeout-minutes: 70
+    timeout-minutes: 85
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       EXACT_FEEDBACK: "0"
+      FOLIO_CI_LOGS: "1"
       # The Exact pin predates expo/exact#4187, which moved the download base to ibex2.
       HERMES_LEAN_SYS_MIRROR: https://github.com/expo/ibex2/releases/download
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - run: npm install --global bun@1.4.2
+        with:
+          persist-credentials: false
+      - name: Verify the native toolchain
+        id: toolchain
+        run: |
+          test "$(uname -sm)" = 'Darwin arm64'
+          sw_vers
+          printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          xcodebuild -version
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
+          xcrun swift --version | grep -E 'Swift version 6\.([4-9]|[1-9][0-9])([. ]|$)'
+          command -v jq
+          command -v python3
       - name: Select a provisioned iPad Simulator
+        id: device
         run: |
           # The image's 27.1 runtime has a Duo. Select a provisioned iPad from an SDK-compatible runtime.
           device=$(xcrun simctl list devices available --json | jq -er '
@@ -65,23 +123,103 @@ jobs:
           jq -r '"Using \(.name) on \(.runtime)"' <<< "$device"
           sim=$(jq -r .udid <<< "$device")
           printf 'EXACT_SIM=%s\n' "$sim" >> "$GITHUB_ENV"
+      - name: Native storage and PencilKit archive
+        id: storage
+        timeout-minutes: 10
+        run: |
+          swift test --package-path Storage
+          bash verification/ink-check.sh
       - name: Fetch and verify pinned Exact source
+        id: exact
         run: |
           exact="$RUNNER_TEMP/exact"
           bash scripts/fetch-exact.sh "$exact"
           printf 'EXACT_ROOT=%s\n' "$exact" >> "$GITHUB_ENV"
       - name: Prepare pinned Exact iOS dependencies
+        id: dependencies
+        timeout-minutes: 12
         run: |
+          npm install --global bun@1.4.2
           cd "$EXACT_ROOT"
           rustup toolchain install 1.100.1 --profile minimal --component llvm-tools --target aarch64-apple-ios-sim --no-self-update
           bun install --frozen-lockfile
           cargo +1.100.1 fetch --locked
-          cargo +1.100.1 run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-ios-sim
+          bash "$GITHUB_WORKSPACE/scripts/ci/install-hermes.sh"
+      - name: Build Folio for the iPad Simulator
+        id: build
+        timeout-minutes: 42
+        run: bash scripts/run-ios.sh --build-only
       - name: Verify two Simulator launches against the same synthetic store
-        timeout-minutes: 52
+        id: fixture
+        timeout-minutes: 10
+        run: bash scripts/check-ipad-reopen.sh
+      - name: Check the provisioned touch runner
+        id: touch
+        timeout-minutes: 3
         run: |
-          bash scripts/run-ios.sh --build-only
-          bash scripts/check-ipad-reopen.sh
+          status=0
+          log="$RUNNER_TEMP/folio-touch-preflight.log"
+          bash scripts/check-ipad-touch-startup.sh 2>&1 | tee "$log" || status=$?
+          if [[ "$status" == 3 ]] && grep -Fxq \
+              'No reusable runner cache. Cold runner signing was refused.' "$log"; then
+            printf '::notice::Live ink skipped because the pinned touch runner cache is absent.\n'
+            printf 'available=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$status" != 0 ]]; then exit "$status"; fi
+          printf 'available=true\n' >> "$GITHUB_OUTPUT"
       - name: Reopen ink drawn through the Simulator app
+        id: live
+        if: steps.touch.outputs.available == 'true'
         timeout-minutes: 10
         run: bash scripts/check-ipad-reopen.sh --live
+      - name: Record native outcomes
+        if: always()
+        env:
+          TOOLCHAIN: ${{ steps.toolchain.outcome }}
+          DEVICE: ${{ steps.device.outcome }}
+          EXACT: ${{ steps.exact.outcome }}
+          DEPS: ${{ steps.dependencies.outcome }}
+          STORAGE: ${{ steps.storage.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          FIXTURE: ${{ steps.fixture.outcome }}
+          TOUCH: ${{ steps.touch.outcome }}
+          TOUCH_AVAILABLE: ${{ steps.touch.outputs.available }}
+          LIVE: ${{ steps.live.outcome }}
+        run: |
+          {
+            printf '### iPad Simulator\n\n'
+            printf '| Stage | Outcome |\n| --- | --- |\n'
+            printf '| Toolchain | %s |\n| iPad runtime | %s |\n| Exact checkout | %s |\n| Dependencies | %s |\n' \
+              "$TOOLCHAIN" "$DEVICE" "$EXACT" "$DEPS"
+            printf '| Native storage | %s |\n| App build | %s |\n| Fixture reopen | %s |\n| Touch preflight | %s |\n| Live ink reopen | %s |\n' \
+              "$STORAGE" "$BUILD" "$FIXTURE" "$TOUCH" "$LIVE"
+            if [[ "$TOUCH_AVAILABLE" == false ]]; then
+              printf '\nLive ink skipped because the pinned touch runner cache is absent.\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  result:
+    name: Folio CI result
+    needs: [scope, contract-compiler, portable-storage, folio-ipad-smoke]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CLASSIFICATION: ${{ needs.scope.outputs.scope }}
+      SCOPE: ${{ needs.scope.result }}
+      COMPILER: ${{ needs.contract-compiler.result }}
+      STORAGE: ${{ needs.portable-storage.result }}
+      NATIVE: ${{ needs.folio-ipad-smoke.result }}
+    steps:
+      - name: Report lane results
+        run: |
+          printf '| Scope | Exact and bridge | Portable storage | iPad Simulator |\n| --- | --- | --- | --- |\n| %s (%s) | %s | %s | %s |\n' \
+            "$CLASSIFICATION" "$SCOPE" "$COMPILER" "$STORAGE" "$NATIVE" >> "$GITHUB_STEP_SUMMARY"
+          test "$SCOPE" = success || exit 1
+          case "$CLASSIFICATION" in
+            docs) test "$COMPILER" = skipped && test "$STORAGE" = skipped ;;
+            full) test "$COMPILER" = success && test "$STORAGE" = success ;;
+            *) exit 1 ;;
+          esac || exit 1
+          [[ "$NATIVE" == success || "$NATIVE" == skipped ]]
