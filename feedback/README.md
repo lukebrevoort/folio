@@ -1,0 +1,19 @@
+# Selection feedback for Folio
+
+This isolated Exact adapter is inactive until the integration owner connects it. The current `write` reply only has `ok` and `error`. A successful request can leave the visual pen unchanged. Keep feedback off with that protocol.
+
+## Integration boundary
+
+1. Import `use SelectionReceipt from "./feedback/selection.contract"` and include `members "./feedback/selection.contract"` inside `component Folio`. Keep the existing `host.platform` resource.
+2. On an admitted explicit color selection (including a new favorite) or final width change, call `beginSelectionFeedback(session, writing.active, "color")` or use `"width"` immediately before sending `saveTool`. Forward the fresh per-mount session, new `selectionCommand` and page with that request. Keep the counter monotonic within the mount. Never arm from startup, resource updates, picker opening, width preview, retry or a replay. If feedback is disabled or unknown, cancel any pending feedback and send the normal save without arming.
+3. Native must echo the request identity and report `ok=true`, `outcome="applied"` only after successful persistence. Compute `changedField` by comparing the actual previous and committed tool in the native queue. Use `"color"` for a changed RGB value or `"width"` for a changed effective width. Return an empty string for ambiguous changes, equivalent hex spellings, unchanged values and favorites or recents alone. A retry never earns feedback. Deduplicate commands by session and counter.
+4. Set `supported` only for confirmed available feedback on the current input path. Set `systemSilent` only when the same action has no system feedback. Both default to false when unknown. Treat any disabled or unknown user preference as ineligible. The platform string alone establishes neither capability nor settings.
+5. Carry the receipt through the bridge as `selection: SelectionReceipt` in `WriteReply`. In the mutation's `then` action call `finishSelectionFeedback(reply.selection, currentSession, writing.active, reply.ok and feedbackEnabled)` with current settings. Keep unrelated replies inert. A matching terminal result consumes the pending selection even on failure. A newer send replaces it. Call `cancelSelectionFeedback()` before page or session changes (including A → B → A), on dismiss, supersession by other work, disablement, or transport failure without a receipt. Keep all visual, error and next-stroke behavior independent of this adapter.
+
+The [pinned Exact Apple host](https://github.com/expo/exact/blob/26396c4acb2ac22328b0f72f84af28f460e73c75/host/apple/Sources/ExactKit/Affordances.swift#L271-L294) maps `haptic("selection")` to UIKit's selection generator. It exposes no delivery receipt here. This adapter makes no Pencil Pro routing claim and adds no generator, press effect or gesture.
+
+## Verification
+
+With the [pinned toolchain](../docs/verification.md) and a clean Exact checkout, run `EXACT_ROOT=/path/to/exact bash scripts/check-exact.sh` followed by `EXACT_ROOT=/path/to/exact bash tests/selection-feedback/run.sh`. The latter compiles an in-memory Folio entry with the proposed completion hook. Separate tests drive the production members in Exact's Rust runner with synthetic receipts and observe host commands.
+
+Before enabling this on iPad, verify a real save and a failed save through the mounted entry. In both orientations, compare observed commands with felt ticks for a swatch, a saved custom color, a width preset and slider release. Expect one subtle tick per eligible changed selection, none during scrubbing or on repeats, refusal, cancellation, unsupported hardware, disabled settings or system-handled feedback. Check the selected tool remains visible and only affects future strokes. Record the hardware, input path and settings separately from the command count.
