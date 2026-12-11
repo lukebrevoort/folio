@@ -27,8 +27,9 @@ let exactModule: ExactModule.Type = PaperSampleModule.self
         ink.isOpaque = false
         ink.backgroundColor = .clear
         ink.isUserInteractionEnabled = false
-        let points = (0...12).map { i in
-            PKStrokePoint(location: CGPoint(x: 72 + 24 * i, y: 96 + 24 * i),
+        let points = (0...12).map { (i: Int) -> PKStrokePoint in
+            let delta = CGFloat(i) * 24
+            return PKStrokePoint(location: CGPoint(x: 72 + delta, y: 96 + delta),
                           timeOffset: Double(i) / 60, size: CGSize(width: 5, height: 5),
                           opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
         }

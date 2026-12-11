@@ -6,6 +6,10 @@ both pages. Switching paper invalidates a noninteractive UIKit underlay.
 The transparent PencilKit sibling owns the ink. Neither the palette nor the
 pattern defines the page size or modifies the ink transform.
 
+At fractional page bounds a final dot or hairline can extend past the edge.
+UIKit clips these marks to the sheet with `context.clip(to: bounds)` before
+drawing. The guide positions stay fixed even when only part of a mark fits.
+
 For integration, let the notebook owner supply an optional template ID keyed
 by page UUID. Resolve missing or unrecognized IDs to blank for display without
 rewriting the original value. Pass the resolved choice to the underlay in
