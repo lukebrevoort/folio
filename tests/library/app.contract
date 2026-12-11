@@ -1,0 +1,97 @@
+use LibraryItem, NotebookLibrary, NotebookPages, ReadingPosition, canResume, savedPage from "./library.contract"
+
+component App
+  state location: option<string> = none
+  state opened: option<string> = none
+  state request = ""
+  state scenario = "normal"
+  state dispatches = 0
+  state page: option<string> = none
+  state blocked: option<string> = none
+  state overview = false
+  state positions: ReadingPosition[] = []
+  state recent: option<string> = none
+  derive sample = [LibraryItem(id="936592E4-4ECE-4B97-880F-2466DDC6D789", parentID=none, title="Field notes", kind="notebook", pageIDs=["B7897238-692A-4996-A7CE-F717CDBA2238", "ED236735-B06F-47CA-89A9-370805EAAB4D"]), LibraryItem(id="FE87C081-99CA-422F-A310-BD9974D56278", parentID=none, title="Studio", kind="folder", pageIDs=[]), LibraryItem(id="9D1B2749-2778-49E7-B5ED-47025315F966", parentID=some("FE87C081-99CA-422F-A310-BD9974D56278"), title="Field notes", kind="notebook", pageIDs=[]), LibraryItem(id="94E2EF01-4853-4296-AE58-374EB54675EB", parentID=some("FE87C081-99CA-422F-A310-BD9974D56278"), title="Ideas", kind="folder", pageIDs=[]), LibraryItem(id="FD9C867F-FAE3-4AEB-977F-05541DDAE457", parentID=none, title="Observations from the coastal field station", kind="notebook", pageIDs=["AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"])]
+  derive many = range(25).map(i => LibraryItem(id=`10000000-0000-4000-8000-0000000001${i + 10}`, parentID=none, title=`Project ${i + 1}`, kind="notebook", pageIDs=[]))
+  derive snapshot = scenario == "many" ? many : scenario == "one" ? sample.slice(0, 1) : sample.filter(item => scenario != "empty")
+  derive active = snapshot.filter(item => some(item.id) == opened)
+
+  action setup(mode: string)
+    scenario = mode
+    positions = [ReadingPosition(notebookID="936592E4-4ECE-4B97-880F-2466DDC6D789", pageID=(mode == "removed" ? "99999999-9999-4999-8999-999999999999" : "ED236735-B06F-47CA-89A9-370805EAAB4D"), reachable=mode != "offline")]
+    recent = some("936592E4-4ECE-4B97-880F-2466DDC6D789")
+    if mode == "many"
+      positions = []
+      recent = none
+
+  action selectPage(id: string)
+    if some(id) != blocked
+      page = some(id)
+      overview = false
+      remember(match opened { case some(value) => value, case none => "" }, id)
+
+  action remember(target: string, id: string)
+    positions = positions.filter(p => p.notebookID != target).concat([ReadingPosition(notebookID=target, pageID=id, reachable=true)])
+    recent = some(target)
+
+  action togglePages
+    overview = not overview
+
+  action browse(id: option<string>)
+    location = id
+    request = ""
+
+  action enter(id: string, requested: option<string>)
+    dispatches = dispatches + 1
+    opened = some(id)
+    let valid = snapshot.filter(item => item.id == id and savedPage(positions, item) == requested and canResume(positions, item)).length == 1
+    let firstPage = match first(snapshot.filter(item => item.id == id)) { case some(book) => first(book.pageIDs), case none => none }
+    blocked = valid ? none : requested
+    let chosen = valid ? requested : requested == none ? firstPage : none
+    page = chosen
+    overview = chosen == none
+    if chosen != none
+      remember(id, match chosen { case some(value) => value, case none => "" })
+
+  action close
+    opened = none
+
+  action newBook(parent: option<string>)
+    request = match parent { case some(id) => `book:${id}`, case none => "book:root" }
+
+  action newFolder(parent: option<string>)
+    request = match parent { case some(id) => `folder:${id}`, case none => "folder:root" }
+
+  action rename(id: string)
+    request = `rename:${id}`
+
+  action move(id: string)
+    request = `move:${id}`
+
+  action clearSample
+    scenario = "empty"
+
+  view
+    main width="100%" height="100%" display="flex" flex-direction="column"
+      if opened != none
+        row gap=8
+          button "‹ Library" press=close testId="return" min-height=48 min-width=90
+          if page != none
+            button "Pages" press=togglePages testId="pages" min-height=48 min-width=72
+        for book in active key=book.id
+          text book.title testId="book-heading"
+          if overview
+            NotebookPages(book=book, selected=page, unavailable=blocked, choose=selectPage)
+        if page != none
+          text (match page { case some(id) => id, case none => "" }) testId="selected"
+        text `${dispatches}` testId="dispatch-count"
+        text (match opened { case some(id) => id, case none => "" }) testId="opened"
+      else
+        NotebookLibrary(items=snapshot, positions=positions, recentID=recent, folderID=location, browse=browse, openNotebook=enter, createNotebook=newBook, createFolder=newFolder, renameItem=rename, moveItem=move)
+        text request testId="request"
+        row flex-wrap="wrap" gap=4
+          button "Clear" press=clearSample testId="clear" min-height=48 min-width=52
+          button "1" press=setup("one") testId="one" min-height=48 min-width=48
+          button "25" press=setup("many") testId="many" min-height=48 min-width=48
+          button "Removed" press=setup("removed") testId="removed" min-height=48 min-width=80
+          button "Offline" press=setup("offline") testId="offline" min-height=48 min-width=72
