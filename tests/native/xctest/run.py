@@ -154,6 +154,30 @@ class Progress:
                 pass
 
 
+def run_command(args, *, cwd, env, log, seconds, merge=False):
+    log.flush()
+    try:
+        output = subprocess.run(
+            [str(arg) for arg in args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else log, timeout=seconds,
+        )
+    except subprocess.TimeoutExpired as error:
+        # stdout is the pipe's byte stream, including stderr only in merge mode.
+        # In split mode stderr has already been written directly to the log.
+        if error.stdout:
+            try:
+                log.write(error.stdout)
+                log.flush()
+            except OSError:
+                # A failed diagnostic write must not replace the timeout.
+                pass
+        raise
+    log.write(output.stdout)
+    log.flush()
+    output.check_returncode()
+    return output.stdout.decode().strip()
+
+
 def run(parent, runtime, device_type):
     progress = Progress()
     try:
@@ -192,15 +216,7 @@ def run_native(parent, runtime, device_type, progress):
         scratch = Path(directory).resolve()
 
         def command(*args, cwd=scratch, seconds=60, merge=False):
-            log.flush()
-            output = subprocess.run(
-                [str(arg) for arg in args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else log, timeout=seconds,
-            )
-            log.write(output.stdout)
-            log.flush()
-            output.check_returncode()
-            return output.stdout.decode().strip()
+            return run_command(args, cwd=cwd, env=env, log=log, seconds=seconds, merge=merge)
 
         def plist(path, values):
             path.write_bytes(plistlib.dumps(values))

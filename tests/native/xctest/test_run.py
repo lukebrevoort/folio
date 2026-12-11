@@ -18,6 +18,16 @@ HASH = hashlib.sha256(INK).hexdigest()
 MARKER = f"FOLIO-XCTEST-PROOF page={PAGE} revision=2 sha256={HASH} strokes=1 marked=100 restored=95".encode()
 
 
+TIMEOUT_STDOUT = b"private-command-output-stdout\xff"
+TIMEOUT_STDERR = b"private-command-output-stderr\xfe"
+def timeout_fixture(directory):
+    script = directory / "timeout-child.py"
+    script.write_text(
+        f"import os, time; os.write(1, {TIMEOUT_STDOUT!r}); os.write(2, {TIMEOUT_STDERR!r}); time.sleep(30)\n"
+    )
+    return [sys.executable, str(script)]
+
+
 class HarnessFixtures(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
@@ -78,6 +88,7 @@ class HarnessFixtures(unittest.TestCase):
         public, stderr = io.StringIO(), io.StringIO()
         private = str(self.root / "private-fixture-secret")
         real_workspace = tempfile.TemporaryDirectory
+        real_run = subprocess.run
 
         @contextmanager
         def workspace(**kwargs):
@@ -110,7 +121,9 @@ class HarnessFixtures(unittest.TestCase):
             if failure == "hermes-timeout":
                 if args[:3] == ("cargo", "+1.100.1", "run"):
                     self.assertTrue(public.getvalue().endswith("PHASE hermes started\n"))
-                    raise subprocess.TimeoutExpired([private], 600, output=b"private-command-output")
+                    return real_run(
+                        [*timeout_fixture(self.root), private], **(kwargs | {"cwd": self.root, "timeout": 1})
+                    )
                 if args == ("git", "rev-parse", "HEAD"):
                     pin = run.FOLIO if kwargs["cwd"].name == "folio" else run.EXACT
                     return subprocess.CompletedProcess(args, 0, pin.encode())
@@ -162,9 +175,19 @@ class HarnessFixtures(unittest.TestCase):
         self.assertIn("FAILURE phase=hermes reason=command-timeout "
                       "last-attempted=hermes last-completed=dependencies", output)
         self.assertIn("private-fixture-secret", private)
+        commands = next(self.root.glob("folio-xctest-*/commands.log")).read_bytes()
+        self.assertEqual(commands.count(TIMEOUT_STDOUT), 1)
+        self.assertEqual(commands.count(TIMEOUT_STDERR), 1)
+        self.assertNotIn("private-command-output", private)
         self.assertIn("PHASE workspace-cleanup completed", output)
         self.assertNotIn("PHASE hermes completed", output)
         self.assertNotIn("PHASE folio-build started", output)
+
+    def test_merged_timeout_retains_both_streams_once(self):
+        path = self.root / "commands.log"
+        with path.open("w+b") as log, self.assertRaises(subprocess.TimeoutExpired):
+            run.run_command(timeout_fixture(self.root), cwd=self.root, env={}, log=log, seconds=1, merge=True)
+        self.assertEqual(path.read_bytes(), TIMEOUT_STDOUT + TIMEOUT_STDERR)
 
     def test_outer_evidence_filesystem_error_does_not_expose_paths(self):
         out, stderr = io.StringIO(), io.StringIO()
