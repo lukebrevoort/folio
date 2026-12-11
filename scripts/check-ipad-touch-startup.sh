@@ -38,7 +38,7 @@ SIGN
 status=0
 if prepare > "$evidence/driver.log" 2>&1; then
   { TMPDIR="$scratch" PATH="$scratch:$PATH" \
-    bun "$root/touch-watchdog.mjs" "$evidence" || status=$?; } 2>> "$evidence/driver.log"
+    python3 "$root/touch-owner.py" bun "$root/touch-watchdog.mjs" "$evidence" || status=$?; } 2>> "$evidence/driver.log"
 else
   status=$?
   printf 'setup failed\n' > "$evidence/phases.log"

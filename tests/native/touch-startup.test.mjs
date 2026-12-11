@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,7 +51,7 @@ esac`,
     }
     writeFileSync(join(exact, 'host/apple/touches.mjs'), `
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -79,16 +79,33 @@ export async function openTouches(options) {
     writeSync(3, process.env.MOCK_SECRET + '\\n');
     await new Promise(() => setInterval(() => {}, 100));
   }
-  if (scenario === 'outer-kill') {
-    const progress = join(dirname(process.argv[2]), 'watchdog.log');
-    for (let attempts = 0; attempts < 30; attempts++) {
-      if (readFileSync(progress, 'utf8').includes('Touch watchdog open started.')) {
-        process.kill(process.ppid, 'SIGKILL');
-        process.exit(1);
-      }
-      await new Promise(resolve => setTimeout(resolve, 10));
+  if (scenario === 'outer-kill' || scenario === 'detached-hang') {
+    const trace = process.env.FOLIO_TOUCH_TRACE;
+    appendFileSync(trace, 'worker ' + process.pid + '\\n');
+    const detached = spawn('python3', ['-c', [
+      'import os, signal, sys',
+      'with open(sys.argv[1], "a") as trace: print("detached", os.getpid(), os.getsid(0), file=trace)',
+      'signal.pause()',
+    ].join('\\n'), trace], { detached: true, stdio: 'ignore' });
+    detached.unref();
+    if (scenario === 'outer-kill') {
+      const supervisor = process.ppid;
+      appendFileSync(trace, 'supervisor ' + supervisor + '\\n');
+      const killer = spawn('python3', ['-c', [
+        'import os, signal, sys, time',
+        'from pathlib import Path',
+        'worker, supervisor, trace = sys.argv[1:]',
+        'until = time.monotonic() + 0.4',
+        'while time.monotonic() < until:',
+        '    if "futex" in Path("/proc/" + worker + "/wchan").read_text() and "detached " in Path(trace).read_text():',
+        '        with open(trace, "a") as output: print("confirmed-stuck", file=output)',
+        '        os.kill(int(supervisor), signal.SIGKILL)',
+        '        break',
+        '    time.sleep(0.01)',
+      ].join('\\n'), String(process.pid), String(supervisor), trace], { stdio: 'ignore' });
+      appendFileSync(trace, 'killer ' + killer.pid + '\\n');
     }
-    throw Error('Missing durable open phase');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   }
   if (scenario === 'setup-error') throw new Error(process.env.MOCK_SECRET);
   if (scenario === 'phase-write-error') {
@@ -221,10 +238,44 @@ test('unexpected progress bytes never escape the private worker', () => {
   assert.ok(!result.progress.includes(secret));
 });
 
-test('the last phase survives an uncatchable loss of the supervisor', () => {
+function assertReaped(trace, expected) {
+  for (const kind of expected) {
+    const match = trace.match(new RegExp('^' + kind + ' (\\d+)(?: (\\d+))?$', 'm'));
+    assert.ok(match, kind + ' PID is required');
+    if (kind === 'detached') assert.equal(match[1], match[2], 'child must lead its own session');
+    assert.throws(() => process.kill(Number(match[1]), 0), { code: 'ESRCH' });
+  }
+}
+
+test('owner reaps a stuck worker when a fixture SIGKILLs the supervisor', () => {
   const result = checkPreflight('outer-kill');
   assert.equal(result.status, 137);
+  assert.match(result.trace, /^confirmed-stuck$/m);
   assert.ok(result.output.includes('Touch watchdog open started.'));
   assert.ok(result.progress.endsWith('Touch watchdog open started.\n'));
   assert.ok(!result.output.includes('handshake and teardown passed'));
+  assertReaped(result.trace, ['worker', 'supervisor', 'killer', 'detached']);
+});
+
+test('owner reaps a separately detached child after timeout and leaves a sibling alone', () => {
+  const sibling = spawn('sleep', ['10'], { stdio: 'ignore' });
+  try {
+    const result = checkPreflight('detached-hang');
+    assert.equal(result.status, 124);
+    assert.ok(result.output.includes('Touch watchdog open timed out.'));
+    assertReaped(result.trace, ['worker', 'detached']);
+    assert.doesNotThrow(() => process.kill(sibling.pid, 0));
+  } finally {
+    sibling.kill();
+  }
+});
+
+test('cleanup owner refuses to start a command on an unsupported platform', () => {
+  const owner = fileURLToPath(new URL('../../scripts/touch-owner.py', import.meta.url));
+  const result = spawnSync('python3', ['-c',
+    'import runpy, sys; path = sys.argv.pop(1); sys.platform = "darwin"; runpy.run_path(path, run_name="__main__")',
+    owner, 'echo', 'unexpected-run'], { encoding: 'utf8', timeout: 2000 });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, 'Touch cleanup ownership unavailable. Driver launch refused.\n');
+  assert.equal(result.stderr, '');
 });

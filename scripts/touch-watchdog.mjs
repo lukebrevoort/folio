@@ -29,7 +29,6 @@ let index = 0;
 let timer;
 let finished = false;
 const child = spawn(process.execPath, [worker, join(evidence, 'phases.log')], {
-  detached: true,
   stdio: ['ignore', driver, driver, 'pipe'],
 });
 closeSync(driver);
@@ -41,13 +40,7 @@ function finish(outcome, code, kill = false) {
   try {
     if (outcome) report(phase, outcome);
   } finally {
-    if (kill && child.pid) {
-      try { process.kill(-child.pid, 'SIGKILL'); } catch (error) {
-        if (error.code !== 'ESRCH') {
-          try { child.kill('SIGKILL'); } catch {}
-        }
-      }
-    }
+    if (kill) child.kill('SIGKILL');
     child.stdio[3].destroy();
     closeSync(progress);
     process.exitCode = code;
