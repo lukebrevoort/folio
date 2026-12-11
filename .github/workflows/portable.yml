@@ -53,13 +53,27 @@ jobs:
           git -C "$exact" fetch --depth=1 https://github.com/expo/exact.git 26396c4acb2ac22328b0f72f84af28f460e73c75
           git -C "$exact" switch --detach FETCH_HEAD
           cd "$exact"
-          bun scripts/exact.mjs setup
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools --target aarch64-apple-ios-sim --no-self-update
+          bun install --frozen-lockfile
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-ios-sim
           printf 'EXACT_ROOT=%s\n' "$exact" >> "$GITHUB_ENV"
       - name: Select a fresh iPad Simulator
         run: |
-          xcrun simctl list runtimes --json | jq -e '.runtimes[] | select(.identifier == "com.apple.CoreSimulator.SimRuntime.iOS-27-1" and .isAvailable)' >/dev/null
-          type=$(xcrun simctl list devicetypes --json | jq -er '[.devicetypes[] | select(.name == "iPad Pro 11-inch (M5)") | .identifier] | first')
-          sim=$(xcrun simctl create "Folio fresh iPad" "$type" com.apple.CoreSimulator.SimRuntime.iOS-27-1)
+          # The image's 27.1 runtime has a Duo. Select a provisioned iPad from an SDK-compatible runtime.
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries[]
+              | select(.key == "com.apple.CoreSimulator.SimRuntime.iOS-27-1" or .key == "com.apple.CoreSimulator.SimRuntime.iOS-27-0")
+              | .key as $runtime
+              | .value[]
+              | select(.isAvailable and (.name | startswith("iPad")))
+              | {name, udid, runtime: $runtime}]
+            | sort_by([.runtime != "com.apple.CoreSimulator.SimRuntime.iOS-27-1", .name != "iPad Pro 11-inch (M5)"])
+            | first
+            | select(.udid != null)
+          ')
+          jq -r '"Using \(.name) on \(.runtime)"' <<< "$device"
+          sim=$(jq -r .udid <<< "$device")
           printf 'EXACT_SIM=%s\n' "$sim" >> "$GITHUB_ENV"
       - name: Mount Folio and exercise its Exact page controls
         run: bash scripts/run-ios.sh --smoke
