@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "checks": {
+    "simulator-ink": {
+      "status": "blocked",
+      "reason": "The sample has no iPad Simulator or mounted Folio."
+    },
+    "testflight-install": {
+      "status": "not run",
+      "reason": "The sample has no signed internal build."
+    }
+  }
+}
