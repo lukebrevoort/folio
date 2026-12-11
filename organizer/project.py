@@ -91,7 +91,9 @@ def generate(folder, exact, output, version, build):
     flags = ["$(inherited)", *data["nativeLibs"]]
     flags.extend("Embed/" + f if f.startswith("Frameworks/") else f
                  for f in intents.get("launchLink", []))
-    settings = dict(PRODUCT_BUNDLE_IDENTIFIER=app["id"], TARGETED_DEVICE_FAMILY="2",
+    # Keep both names explicit for the Release install and linker tasks.
+    settings = dict(PRODUCT_NAME="Folio", EXECUTABLE_NAME="Folio",
+                    PRODUCT_BUNDLE_IDENTIFIER=app["id"], TARGETED_DEVICE_FAMILY="2",
                     MARKETING_VERSION=version, CURRENT_PROJECT_VERSION=build,
                     INFOPLIST_FILE="Info.plist", GENERATE_INFOPLIST_FILE="NO",
                     CODE_SIGN_ENTITLEMENTS="Folio.entitlements", SKIP_INSTALL="NO",

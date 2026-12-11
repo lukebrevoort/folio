@@ -94,3 +94,28 @@ class Inputs(unittest.TestCase):
     def test_unknown_package_shape(self):
         from project import bind_library
         self.assertRaises(ValueError, bind_library, "unexpected package", "libfolio.a")
+
+    def test_release_archive_names(self):
+        import plistlib
+        from project import generate
+
+        self.embed.update(infoPlist={}, entitlements={"app": {}})
+        self.check()
+        package = self.root / "host/apple"
+        package.mkdir(parents=True)
+        (package / "Package.swift").write_text('let libDir = ""\nlet libName = ""\n')
+        out = self.root / "archive-project"
+        generate(self.root, self.root, out, "1.0", "9")
+        spec = json.loads((out / "project.json").read_text())
+        config = spec["schemes"]["Folio"]["archive"]["config"]
+        target = spec["targets"]["Folio"]["settings"]
+        settings = {**target["base"], **target.get("configs", {}).get(config, {})}
+        self.assertEqual(config, "Release")
+        self.assertEqual(settings.get("PRODUCT_NAME"), "Folio")
+        self.assertEqual(settings.get("EXECUTABLE_NAME"), "Folio")
+        info = plistlib.loads((out / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleName"], "Folio")
+        self.assertEqual(info["CFBundleExecutable"], "$(EXECUTABLE_NAME)")
+        binary = info["CFBundleExecutable"].replace("$(EXECUTABLE_NAME)", settings["EXECUTABLE_NAME"])
+        wrapper = settings["PRODUCT_NAME"] + ".app"
+        self.assertEqual(f"{wrapper}/{binary}", "Folio.app/Folio")

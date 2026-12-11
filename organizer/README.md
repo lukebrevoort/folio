@@ -53,6 +53,9 @@ archive path. They disable signing and contain no upload action.
 cd "$WORK/project"
 xcodebuild -list -project Folio.xcodeproj
 xcodebuild -project Folio.xcodeproj -scheme Folio -configuration Release \
+  -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO -showBuildSettings \
+  | grep -E ' (PRODUCT_NAME|EXECUTABLE_NAME|FULL_PRODUCT_NAME|WRAPPER_NAME|EXECUTABLE_PATH|TARGET_BUILD_DIR|INSTALL_PATH) = '
+xcodebuild -project Folio.xcodeproj -scheme Folio -configuration Release \
   -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project Folio.xcodeproj -scheme Folio -configuration Release \
   -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO \
@@ -64,6 +67,11 @@ module="$app/Frameworks/ExactModules.framework/ExactModules"
 xcrun vtool -show-build "$module"
 xcrun nm -gU "$module" | grep _exact_native_abi
 ```
+
+Before archiving, verify the Folio target resolves PRODUCT_NAME and
+EXECUTABLE_NAME to Folio, FULL_PRODUCT_NAME and WRAPPER_NAME to Folio.app,
+and EXECUTABLE_PATH to Folio.app/Folio. If the paths disagree, inspect
+TARGET_BUILD_DIR and INSTALL_PATH before retrying.
 
 Require a single iPad app with com.lukebrevoort.folio, matching build metadata,
 device arm64 slices, the production folio-ink roster, privacy resources, and
