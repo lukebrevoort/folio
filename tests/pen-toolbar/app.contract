@@ -3,6 +3,7 @@ use PaperToolbar from "./toolbar.contract"
 shape ToolbarSample
   color: string
   width: number
+  page: number
 
 component App
   state color = "#23272c" persist
@@ -10,6 +11,10 @@ component App
   state recents = ["#23272c"] persist
   state custom: string[] = [] persist
   state strokes: ToolbarSample[] = []
+  state page = 1
+
+  derive pageStrokes = strokes.filter(stroke => stroke.page == page)
+  derive otherStrokes = strokes.filter(stroke => stroke.page != page)
 
   action chooseColor(next: string)
     color = next
@@ -23,11 +28,21 @@ component App
     width = next
 
   action writeStroke
-    strokes = strokes.concat([ToolbarSample(color=color, width=width)])
+    strokes = strokes.concat([ToolbarSample(color=color, width=width, page=page)])
+
+  action undoSample
+    if pageStrokes.length > 0
+      strokes = otherStrokes.concat(pageStrokes.slice(0, pageStrokes.length - 1))
+
+  action switchPage
+    page = page == 1 ? 2 : 1
 
   view
     main width="100%" height="100%" box-sizing="border-box" display="flex" flex-direction="column" padding=12 gap=12 background-color="light-dark(#fffcf2, #262b27)"
       PaperToolbar(color=color, width=width, recents=recents, custom=custom, disabled=false, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
       button "Write sample stroke" press=writeStroke testId="write-stroke"
-      for stroke, index in strokes key=index
+      row gap=4 flex-wrap="wrap"
+        button "Undo sample" press=undoSample disabled=(pageStrokes.length == 0) testId="undo-sample" min-height=44
+        button `Page ${page}` press=switchPage testId="sample-page" min-height=44
+      for stroke, index in pageStrokes key=index
         text `${stroke.color} / ${stroke.width.toFixed(2)}` testId=`stroke-${index}`
