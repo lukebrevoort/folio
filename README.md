@@ -1,16 +1,16 @@
 # Folio
 
-Folio is an offline iPad notebook for writing with Apple Pencil. The first milestone is a reliable writing surface with editable ink that survives relaunch and interrupted saves.
+Folio is an offline iPad notebook for writing with Apple Pencil. The first milestone is a writing surface with editable ink that survives reopening and interrupted saves.
 
-GitHub is the source of record for implementation, review decisions, and verification. Start with [AGENTS.md](AGENTS.md), the [architecture map](docs/architecture.md), and the [verification guide](docs/verification.md).
+GitHub is the source of record. Start with [AGENTS.md](AGENTS.md), the [architecture map](docs/architecture.md), and the [verification guide](docs/verification.md).
 
-## Current status
+## Writing candidate
 
-The pinned Exact compiler has been built and tested on Linux. It compiles Exact's upstream Hello sample and rejects malformed Contract input. Folio still needs an integrated app build, an iPad Simulator mount, and physical Apple Pencil verification.
+Exact owns the notebook shell, selection, tool actions and save feedback. The writing surface requires the iOS PencilKit and storage adapter. See the [integration interfaces](docs/writing-seams.md) for the toolbar and adapter boundaries. Compiler and bridge tests run on Linux. The iPad mount and physical input need separate evidence.
 
-## Portable quickstart
+## Portable check
 
-On Linux with Git, rustup, and a C compiler/linker:
+On Linux with Git, rustup, Bun 1.4.2 and a C compiler/linker:
 
 ```bash
 git clone https://github.com/lukebrevoort/folio.git
@@ -19,4 +19,8 @@ rustup toolchain install 1.100.1 --profile minimal --no-self-update
 bash scripts/check-exact.sh
 ```
 
-The check builds the pinned compiler with the upstream Cargo lockfile, compiles Hello into a nonempty plan, and requires a specific diagnostic from malformed input. See the [verification guide](docs/verification.md) for native prerequisites and evidence requirements.
+The check builds the pinned Exact compiler with its lockfile, compiles Folio into a plan, checks rejection of malformed Contract input, and runs the synthetic bridge tests.
+
+## iPad Simulator
+
+Use a development Mac with the [pinned native SDK prerequisites](docs/verification.md) and set `EXACT_ROOT` to the verified Exact checkout. Once the iOS module is present, run `bash scripts/run-ios.sh`. Use an iPad Simulator. Apple Pencil input and palm rejection require a physical iPad.

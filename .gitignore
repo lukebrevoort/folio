@@ -1,0 +1,5 @@
+.exact/
+app.contract.d.ts
+target/
+Storage/.build/
+node_modules/
