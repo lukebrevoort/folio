@@ -5,10 +5,22 @@ shape LibraryItem
   kind: string
   pageIDs: string[]
 
+// Supplied separately from the catalog. Missing history is an empty list.
+shape ReadingPosition
+  notebookID: string
+  pageID: string
+  reachable: bool
+
+fn savedPage(positions: ReadingPosition[], book: LibraryItem): option<string> = match first(positions.filter(p => p.notebookID == book.id)) { case some(p) => some(p.pageID), case none => none }
+fn canResume(positions: ReadingPosition[], book: LibraryItem): bool = match first(positions.filter(p => p.notebookID == book.id)) { case some(p) => p.reachable and book.pageIDs.includes(p.pageID), case none => false }
+fn resumeNumber(positions: ReadingPosition[], book: LibraryItem): number = match savedPage(positions, book) { case some(page) => book.pageIDs.indexOf(page) + 1, case none => 0 }
+
 component NotebookLibrary
   props
     items: LibraryItem[]
     folderID: option<string>
+    positions: ReadingPosition[]
+    recentID: option<string>
     browse: action
     openNotebook: action
     createNotebook: action
@@ -16,24 +28,44 @@ component NotebookLibrary
     renameItem: action
     moveItem: action
 
+  state creating = false
   state menu: option<string> = none
   derive current = first(items.filter(item => item.kind == "folder" and some(item.id) == folderID))
   derive parent = match current { case some(folder) => folder.parentID, case none => none }
   derive heading = match current { case some(folder) => folder.title, case none => "Library" }
   derive childrenHere = items.filter(item => item.parentID == folderID)
 
+  derive backTitle = match first(items.filter(item => some(item.id) == parent and item.kind == "folder")) { case some(folder) => folder.title, case none => "Library" }
+  derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == recentID and canResume(positions, item))
+
+  action toggleCreate
+    menu = none
+    creating = not creating
+
+  action create(isFolder: bool)
+    creating = false
+    if isFolder
+      createFolder(folderID)
+    else
+      createNotebook(folderID)
+
   action navigate(destination: option<string>)
+    creating = false
     menu = none
     browse(destination)
 
   action enter(item: LibraryItem)
+    creating = false
     menu = none
     if item.kind == "folder"
       browse(some(item.id))
     else
-      openNotebook(item.id)
+      // Always preserve the requested page. The notebook host must check it
+      // before mounting ink and offer the page overview if it cannot open.
+      openNotebook(item.id, savedPage(positions, item))
 
   action toggleMenu(id: string)
+    creating = false
     menu = menu == some(id) ? none : some(id)
 
   action rename(id: string)
@@ -46,24 +78,34 @@ component NotebookLibrary
 
   view
     scroll testId="library" flex=1 min-height=0 width="100%" background-color="light-dark(#f7f6f1, #202623)"
-      column padding=20 gap=16 width="100%" max-width=980 margin="0 auto" box-sizing="border-box"
+      column testId="library-content" padding=20 gap=16 width="100%" max-width=980 margin="0 auto" box-sizing="border-box"
         if folderID != none
-          button "‹ Back" press=navigate(parent) testId="library-back" aria-label="Back to parent folder" min-height=48 min-width=72 align-self="flex-start"
-        text heading testId="library-title" font-size=30 font-weight=700 color="light-dark(#23372f, #eff5ee)" overflow-wrap="anywhere"
+          button press=navigate(parent) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" appearance="none" background-color="transparent"
+            text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color="light-dark(#285348, #c1e5d4)" font-size=17
+        row gap=12 align-items="center"
+          text heading testId="library-title" flex=1 min-width=0 font-size=30 font-weight=700 color="light-dark(#23372f, #eff5ee)" overflow-wrap="anywhere"
+          if current != none or folderID == none
+            button "+" press=toggleCreate testId="library-add" aria-label="Create notebook or folder" aria-expanded=creating width=48 height=48 font-size=26 appearance="none" border-radius=24 background-color="#285c50" color="#ffffff"
         if current == none and folderID != none
           text "This folder is no longer available." role="status" testId="library-unavailable"
         else
-          row gap=8 flex-wrap="wrap"
-            button "+ Notebook" press=createNotebook(folderID) aria-label="Create notebook" testId="library-new-book" min-height=48 min-width=124 appearance="none" background-color="#285c50" color="#ffffff" border-radius=12
-            button "+ Folder" press=createFolder(folderID) aria-label="Create folder" testId="library-new-folder" min-height=48 min-width=100 appearance="none" background-color="light-dark(#e1eae3, #33483e)" color="light-dark(#285348, #e8f4e9)" border-radius=12
+          if creating
+            row gap=8 flex-wrap="wrap" justify-content="flex-end"
+              button "Notebook" press=create(false) aria-label="Create notebook" testId="library-new-book" min-height=48 min-width=112
+              button "Folder" press=create(true) aria-label="Create folder" testId="library-new-folder" min-height=48 min-width=88
+          if folderID == none
+            for book in recent key=book.id
+              button press=enter(book) testId="library-continue" aria-label=`Continue writing in ${book.title}, page ${resumeNumber(positions, book)}` appearance="none" min-height=56 padding=10 box-sizing="border-box" border-radius=14 background-color="light-dark(#e1ede6, #30463c)" display="flex" flex-direction="row" align-items="center" flex-wrap="wrap" gap=10 text-align="start"
+                text "Continue Writing" testId="continue-label" font-size=15 font-weight=600 color="light-dark(#285348, #c1e5d4)"
+                text `${book.title} · Page ${resumeNumber(positions, book)}` testId="continue-target" flex-grow=1 min-width=0 overflow-wrap="anywhere" font-size=16 color="light-dark(#23372f, #eff5ee)"
           if childrenHere.length == 0
             column testId="library-empty" padding=20 gap=8 align-items="center"
               text (folderID == none ? "Your library is empty" : "This folder is empty") font-size=20 font-weight=600 text-align="center"
               text "Create a notebook to start writing." text-align="center"
           else
-            row gap=12 flex-wrap="wrap" align-items="flex-start" testId="library-items"
+            view display="grid" grid-template-columns="repeat(auto-fill, minmax(260px, 1fr))" gap=12 align-items="start" testId="library-items"
               for item in childrenHere key=item.id
-                column flex-basis=270 flex-grow=1 min-width=0 border-radius=16 background-color="light-dark(#ffffff, #2c3531)" padding=8 box-sizing="border-box"
+                column min-width=0 border-radius=16 background-color="light-dark(#ffffff, #2c3531)" padding=8 box-sizing="border-box"
                   row align-items="center"
                     button press=enter(item) aria-label=(item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 min-width=0 min-height=76 display="flex" flex-direction="row" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
                       if item.kind == "folder"
@@ -82,3 +124,24 @@ component NotebookLibrary
                     row gap=8 flex-wrap="wrap" justify-content="flex-end"
                       button "Rename" press=rename(item.id) aria-label=`Rename ${item.title}` testId=`library-rename-${item.id}` min-height=48 min-width=88
                       button "Move" press=move(item.id) aria-label=`Move ${item.title}` testId=`library-move-${item.id}` min-height=48 min-width=76
+
+// Mount inside the open notebook only. Recovery never selects a replacement.
+component NotebookPages
+  props
+    book: LibraryItem
+    selected: option<string>
+    unavailable: option<string>
+    choose: action
+
+  view
+    column gap=8 testId="notebook-overview" min-height=0
+      if unavailable != none and selected == none
+        text "Your last page is unavailable. Choose another page or return to the library." role="status" testId="page-unavailable"
+      if book.pageIDs.length == 0
+        text "No pages yet" testId="no-pages"
+      else
+        scroll max-height=176 testId="page-rail"
+          row flex-wrap="wrap" gap=8 role="group" aria-label=`Pages in ${book.title}`
+            for page, index in book.pageIDs key=page
+              button press=choose(page) disabled=(some(page) == unavailable) aria-pressed=(some(page) == selected) aria-label=`Page ${index + 1} of ${book.pageIDs.length}` testId=`page-${page}` min-height=48 min-width=64 border-radius=10 appearance="none" background-color=(some(page) == selected ? "#285c50" : "light-dark(#e1ede6, #30463c)")
+                text `Page ${index + 1}` testId=`page-label-${page}` color=(some(page) == selected ? "#ffffff" : "light-dark(#23372f, #eff5ee)")
