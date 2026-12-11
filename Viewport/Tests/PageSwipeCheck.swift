@@ -1,11 +1,20 @@
 import Foundation
 
+private struct TestEdit: PageSwipeEdit {
+    let pageID: UUID
+    let session: UUID
+    let id: UUID
+
+    // Deliberately compare only the local ID to expose any reliance on equality for scope.
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+}
+
 @main
 enum PageSwipeCheck {
     @MainActor
     static func main() {
-        typealias Swipe = PageSwipe<UUID>
-        let a = UUID(), b = UUID(), c = UUID(), edit = UUID()
+        typealias Swipe = PageSwipe<TestEdit>
+        let a = UUID(), b = UUID(), c = UUID()
         let size = CGSize(width: 800, height: 1000)
         let base = Swipe.Context(session: UUID(), pages: [a, b, c],
                                  viewport: PaperViewport(pageID: b, paper: size, size: size)!,
@@ -74,6 +83,8 @@ enum PageSwipeCheck {
         swipe.cancel(cancelled)
         expect(release(cancelled, base, left), .refuse)
 
+        let edit = TestEdit(pageID: b, session: base.session, id: UUID())
+        let other = TestEdit(pageID: b, session: base.session, id: UUID())
         var dirty = base, saved = base
         dirty.ink = .needsCommit(edit)
         saved.ink = .saved(edit)
@@ -83,6 +94,30 @@ enum PageSwipeCheck {
             expect(release(token, dirty, left), .refuse)
             return token
         }
+        let direct = begin(saved)
+        expect(release(direct, saved, left), .open(c))
+        expect(release(direct, saved, left), .refuse)
+
+        var rejectedStarts = 0
+        for foreign in [TestEdit(pageID: a, session: base.session, id: edit.id),
+                        TestEdit(pageID: b, session: UUID(), id: edit.id)] {
+            var wrong = base
+            for ink in [Swipe.Ink.saved(foreign), .needsCommit(foreign)] {
+                wrong.ink = ink
+                precondition(swipe.begin(at: start, singleDirectFinger: true, in: wrong) == nil)
+                rejectedStarts += 1
+            }
+            expect(release(begin(dirty), wrong, left), .refuse)
+            wrong.ink = .saved(foreign)
+            expect(release(begin(saved), wrong, left), .refuse)
+            // Test the receipt and the current saved state independently and together.
+            for (ack, current) in [(foreign, saved), (edit, wrong), (foreign, wrong)] {
+                let token = request()
+                expect(swipe.complete(token, committed: ack, in: current), .refuse)
+                expect(swipe.complete(token, committed: edit, in: saved), .refuse)
+            }
+        }
+        precondition(rejectedStarts == 4)
         let abandoned = request()
         swipe.cancel(abandoned)
         expect(swipe.complete(abandoned, committed: edit, in: saved), .refuse)
@@ -91,7 +126,7 @@ enum PageSwipeCheck {
         expect(swipe.complete(abandoned, committed: edit, in: saved), .refuse)
         expect(swipe.complete(active, committed: edit, in: saved), .open(c))
         expect(swipe.complete(active, committed: edit, in: saved), .refuse)
-        for result: UUID? in [nil, UUID()] {
+        for result: TestEdit? in [nil, other] {
             let token = request()
             expect(swipe.complete(token, committed: result, in: saved), .refuse)
             expect(swipe.complete(token, committed: edit, in: saved), .refuse)
@@ -100,7 +135,7 @@ enum PageSwipeCheck {
         session.session = UUID()
         page.viewport = PaperViewport(pageID: a, paper: size, size: size)!
         reordered.pages = [c, b, a]
-        newer.ink = .saved(UUID())
+        newer.ink = .saved(other)
         for var changed in [session, page, reordered, wide] {
             changed.ink = .saved(nil)
             expect(release(begin(base), changed, left), .refuse)
@@ -112,7 +147,7 @@ enum PageSwipeCheck {
             expect(swipe.complete(token, committed: edit, in: saved), .refuse)
         }
         var newerDraft = dirty
-        newerDraft.ink = .needsCommit(UUID())
+        newerDraft.ink = .needsCommit(other)
         expect(release(begin(dirty), newerDraft, left), .refuse)
         expect(release(begin(dirty), saved, left), .refuse)
         for context in [session, page, reordered, newer, dirty, newerDraft, blocked] {
@@ -120,6 +155,6 @@ enum PageSwipeCheck {
             expect(swipe.complete(token, committed: edit, in: context), .refuse)
             expect(swipe.complete(token, committed: edit, in: saved), .refuse)
         }
-        print("PASS \(checks) page swipe decisions")
+        print("PASS \(checks) page swipe decisions and 4 foreign edit starts refused")
     }
 }

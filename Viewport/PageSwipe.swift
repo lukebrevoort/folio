@@ -1,8 +1,14 @@
 import Foundation
 
-/// One owner per mounted writing surface. Edit can be the save owner's InkPages.Edit.
+/// Capture the session when creating the edit. Derive pageID from the original save edit.
+protocol PageSwipeEdit: Equatable {
+    var pageID: UUID { get }
+    var session: UUID { get }
+}
+
+/// One owner per mounted writing surface.
 @MainActor
-final class PageSwipe<Edit: Equatable> {
+final class PageSwipe<Edit: PageSwipeEdit> {
     enum Ink: Equatable {
         case saved(Edit?) // latest acknowledged edit, nil for a freshly opened page
         case needsCommit(Edit)
@@ -19,8 +25,17 @@ final class PageSwipe<Edit: Equatable> {
         var horizontalPanRoom: CGFloat
 
         fileprivate var eligible: Bool {
-            pencilIdle && navigationIdle && horizontalPanRoom == 0 &&
-            viewport.frame.scale == viewport.fitScale && ink != .blocked
+            guard pencilIdle, navigationIdle, horizontalPanRoom == 0,
+                  viewport.frame.scale == viewport.fitScale else { return false }
+            switch ink {
+            case .saved(nil): return true
+            case .saved(let edit?), .needsCommit(let edit): return owns(edit)
+            case .blocked: return false
+            }
+        }
+
+        fileprivate func owns(_ edit: Edit) -> Bool {
+            edit.pageID == viewport.pageID && edit.session == session
         }
 
         fileprivate func matches(_ old: Context) -> Bool {
@@ -96,7 +111,8 @@ final class PageSwipe<Edit: Equatable> {
         guard let current = pending, token == current.token,
               case let .awaitingCommit(destination) = current.phase else { return .refuse }
         pending = nil
-        guard case let .needsCommit(edit) = current.origin.ink, committed == edit,
+        guard case let .needsCommit(edit) = current.origin.ink,
+              let committed, context.owns(committed), committed == edit,
               context.ink == .saved(edit), context.matches(current.origin) else { return .refuse }
         return .open(destination)
     }
