@@ -1,0 +1,101 @@
+name: Disposable iPad readiness only
+on:
+  push:
+    branches: [codex/folio-boot-probe]
+permissions: {}
+jobs:
+  readiness:
+    if: github.repository == 'lukebrevoort/folio' && github.event.created
+    runs-on: xcode-27
+    timeout-minutes: 8
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - name: Probe Simulator commands from ad2ee5927505131a514bb08b4e4fbc13caad57e0
+        shell: bash
+        run: |
+          python3 -B - 2>/dev/null <<'PROBE'
+          import json, platform, re, subprocess, sys, time
+          from types import SimpleNamespace
+
+          runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
+          UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+          build_only = False  # Probe the screenshot prerequisite too. Stop before pinned-sources.
+          simulator = None
+          started = time.monotonic()
+          failed = False
+
+          def start(label):
+              global phase, since
+              phase = label
+              since = time.monotonic()
+              print(f"PHASE {phase} started", flush=True)
+
+          progress = SimpleNamespace(start=start)
+
+          def finish(result):
+              print(f"PHASE {phase} {result} elapsed={time.monotonic()-since:.2f}s", flush=True)
+
+          def command(*args, seconds=60):
+              return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=seconds, check=True).stdout.decode().strip()
+
+          def require(condition, message):
+              if not condition:
+                  raise ValueError(message)
+
+          def record(error):
+              global failed
+              failed = True
+              finish("timeout" if isinstance(error, subprocess.TimeoutExpired) else "failed")
+
+          try:
+              start("toolchain")
+              require(platform.machine() == "arm64" and platform.system() == "Darwin", "platform")
+              require(command("xcodebuild", "-version", seconds=15).splitlines()[0] == "Xcode 27.1", "Xcode")
+              require(command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version", seconds=15) == "27.1", "SDK")
+              finish("completed")
+              progress.start("simulator-inventory")
+              runtimes = json.loads(command("xcrun", "simctl", "list", "runtimes", "--json"))
+              devices = json.loads(command("xcrun", "simctl", "list", "devicetypes", "--json"))
+              device_type, = [d["identifier"] for d in devices["devicetypes"] if d["name"] == "iPad Pro 11-inch (M5)"]
+              supported = [
+                  candidate for candidate in runtimes["runtimes"]
+                  if candidate["identifier"] == runtime and candidate["isAvailable"]
+                  and any(device["identifier"] == device_type for device in candidate["supportedDeviceTypes"])
+              ]
+              require(len(supported) == 1 and any(
+                  device["identifier"] == device_type for device in devices["devicetypes"]
+              ), "Required Simulator runtime and iPad combination unavailable")
+              require(time.monotonic()-started < 55, "cleanup reserve")
+              finish("completed")
+              progress.start("simulator-create")
+              simulator = command("xcrun", "simctl", "create", "Folio XCTest Disposable", device_type, runtime)
+              require(UUID.fullmatch(simulator), "Missing newly created device UUID")
+              require(time.monotonic()-started < 75, "cleanup reserve")
+              finish("completed")
+              progress.start("simulator-boot")
+              command("xcrun", "simctl", "boot", simulator)
+              finish("completed")
+              progress.start("simulator-boot-status")
+              command("xcrun", "simctl", "bootstatus", simulator, "-b", seconds=180)
+              finish("completed")
+              if not build_only:
+                  progress.start("simulator-appearance")
+                  command("xcrun", "simctl", "ui", simulator, "appearance", "light", seconds=60)
+
+              finish("completed")
+          except Exception as error:
+              record(error)
+          finally:
+              if simulator and UUID.fullmatch(simulator):
+                  for action, limit in (("shutdown", 30), ("delete", 60)):
+                      start("simulator-" + action)
+                      try:
+                          command("xcrun", "simctl", action, simulator, seconds=limit)
+                          finish("completed")
+                      except Exception as error:
+                          record(error)
+          print("BOOT PROBE FAILED" if failed else "BOOT PROBE PASSED", flush=True)
+          sys.exit(int(failed))
+          PROBE
