@@ -1,0 +1,160 @@
+name: Folio iPad touch diagnostics
+
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: folio-ipad-diagnostic-607228c-6cb52e9
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: iPad Simulator touch preflight
+    if: >-
+      github.event.pull_request.number == 13 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'codex/folio-touch-diagnostics' &&
+      github.event.pull_request.base.ref == 'writing/integrated-folio' &&
+      github.event.pull_request.base.sha == '607228c1eeb1a4477de29f4e8454708d05c8a12d' &&
+      github.event.changes.body &&
+      contains(github.event.pull_request.body, 'Request one hosted touch diagnostic for 607228c and 6cb52e9') &&
+      !contains(github.event.changes.body.from, 'Request one hosted touch diagnostic for 607228c and 6cb52e9')
+    runs-on: xcode-27
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      EXACT_FEEDBACK: '0'
+      APP_SHA: 607228c1eeb1a4477de29f4e8454708d05c8a12d
+      HARNESS_SHA: 6cb52e9805897e6d6a5c5469a5cc2ab0a8c68f59
+    steps:
+      - name: Prepare the pinned Simulator and harness
+        timeout-minutes: 7
+        run: |
+          umask 077
+          phase=setup
+          trap 'status=$?; if [[ $status == 0 ]]; then printf "Preparation completed.\n"; else printf "Preparation failed.\n"; fi' EXIT
+          mkdir -p "$RUNNER_TEMP/folio-diagnostic" 2>/dev/null
+          exec 3>&1 >"$RUNNER_TEMP/folio-diagnostic/setup.log" 2>&1
+          trap 'status=$?; if [[ $status == 0 ]]; then printf "Preparation completed.\n" >&3; else printf "Preparation failed.\n" >&3; fi' EXIT
+          cd "$RUNNER_TEMP/folio-diagnostic"
+          git init -q folio
+          git -C folio fetch --depth=1 https://github.com/lukebrevoort/folio.git "$APP_SHA"
+          git -C folio switch --detach FETCH_HEAD
+          test "$(git -C folio rev-parse HEAD)" = "$APP_SHA"
+          git -C folio fetch --depth=1 https://github.com/lukebrevoort/folio.git "$HARNESS_SHA"
+          test "$(git -C folio rev-parse FETCH_HEAD)" = "$HARNESS_SHA"
+          mkdir harness
+          for file in check-ipad-touch-startup.sh touch-startup.mjs; do
+            git -C folio show "$HARNESS_SHA:scripts/$file" > "harness/$file"
+          done
+          bash folio/scripts/fetch-exact.sh "$PWD/exact"
+          npm install --global bun@1.4.2
+          test "$(uname -sm)" = 'Darwin arm64'
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
+          test "$(bun --version)" = 1.4.2
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries[]
+             | select(.key == "com.apple.CoreSimulator.SimRuntime.iOS-27-1" or .key == "com.apple.CoreSimulator.SimRuntime.iOS-27-0")
+             | .key as $runtime | .value[]
+             | select(.isAvailable and (.name | startswith("iPad")))
+             | {name, udid, runtime: $runtime}]
+             | sort_by([.runtime != "com.apple.CoreSimulator.SimRuntime.iOS-27-1", .name != "iPad Pro 11-inch (M5)"])
+             | first | .udid
+          ')
+          [[ "$device" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]
+          if [[ $(xcrun simctl list devices booted --json | jq --arg id "$device" '[.devices[][] | select(.udid == $id)] | length') == 0 ]]; then
+            xcrun simctl boot "$device"
+          fi
+          xcrun simctl bootstatus "$device" -b
+          printf 'EXACT_SIM=%s\nEXACT_ROOT=%s\n' "$device" "$PWD/exact" >> "$GITHUB_ENV"
+      - name: Prepare only the ad-hoc Simulator runner
+        timeout-minutes: 8
+        run: |
+          umask 077
+          trap 'status=$?; if [[ $status == 0 ]]; then printf "Runner compilation completed.\n"; else printf "Runner compilation failed.\n"; fi' EXIT
+          exec 3>&1 >"$RUNNER_TEMP/folio-diagnostic/compile.log" 2>&1
+          trap 'status=$?; if [[ $status == 0 ]]; then printf "Runner compilation completed.\n" >&3; else printf "Runner compilation failed.\n" >&3; fi' EXIT
+          for name in EXACT_IDENTITY EXACT_PROFILE EXACT_DEVELOPER_ID EXACT_APPSTORE_ID \
+                      EXACT_APPLE_CODESIGN APP_STORE_CONNECT_API_KEY APPLE_ID; do
+            [[ -z ${!name:-} ]]
+          done
+          guard="$RUNNER_TEMP/folio-adhoc-only"
+          mkdir -p "$guard"
+          cat > "$guard/codesign" <<'PY'
+          #!/usr/bin/env python3
+          import os
+          from pathlib import Path
+          import sys
+
+          args = sys.argv[1:]
+          allowed = {"--force", "--timestamp=none", "--sign", "--entitlements"}
+          values = {}
+          index = 0
+          while index < len(args) - 1 and args[index] in allowed:
+              option = args[index]
+              if option in values:
+                  sys.exit("Refused a duplicate codesign option")
+              index += 1
+              if option in {"--sign", "--entitlements"}:
+                  if index >= len(args) - 1:
+                      sys.exit("Refused an incomplete codesign command")
+                  values[option] = args[index]
+                  index += 1
+              else:
+                  values[option] = True
+          if index != len(args) - 1 or values.get("--sign") != "-":
+              sys.exit("Refused a codesign invocation outside the Simulator ad-hoc allowlist")
+          def in_workspace(value):
+              path = Path(value).resolve(strict=True)
+              return any(path.is_relative_to(Path(os.environ[key]).resolve()) for key in
+                         ("EXACT_ROOT",))
+          if not in_workspace(args[-1]) or (
+              "--entitlements" in values and not in_workspace(values["--entitlements"])
+          ):
+              sys.exit("Refused a signing input outside the ephemeral Folio or Exact checkout")
+          os.execv("/usr/bin/codesign", ["codesign", *args])
+          PY
+          chmod +x "$guard/codesign"
+          export PATH="$guard:$PATH"
+          bun - <<'JS'
+          const { compiledTouchRunner, runnerKey } = await import(
+            process.env.EXACT_ROOT + '/host/apple/touches.mjs'
+          );
+          const key = runnerKey(false);
+          if (key.device || key.sdk !== 'iphonesimulator') throw Error('Expected Simulator runner');
+          const { app } = compiledTouchRunner(key);
+          const signature = Bun.spawnSync(['/usr/bin/codesign', '-dv', '--verbose=4', app]);
+          if (signature.exitCode || !signature.stderr.toString().includes('Signature=adhoc')) {
+            throw Error('Expected an ad-hoc Simulator signature');
+          }
+          JS
+          profiles=$(find "$EXACT_ROOT/target/touch-runner" -name embedded.mobileprovision -print)
+          [[ -z "$profiles" ]]
+      - name: Run the reviewed harness and emit allowlisted phases
+        timeout-minutes: 8
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP/folio-diagnostic" 2>/dev/null || exit 1
+          export FOLIO_TOUCH_EVIDENCE_PARENT="$PWD"
+          status=0
+          bash harness/check-ipad-touch-startup.sh >preflight.log 2>&1 || status=$?
+          while IFS= read -r line; do
+            case "$line" in
+              'Touch runner compile cached.'|'Touch runner compile unavailable.'|'Touch runner compile failed.'|              'Touch runner setup started.'|'Touch runner setup completed.'|'Touch runner setup failed.'|              'Touch runner handshake completed.'|'Touch runner handshake failed.'|              'Touch runner teardown started.'|'Touch runner teardown completed.'|'Touch runner teardown failed.')
+                printf '%s\n' "$line" ;;
+            esac
+          done < preflight.log
+          printf 'Preflight exit: %d\n' "$status"
+          exit "$status"
+      - name: Remove private temporary evidence
+        if: always()
+        timeout-minutes: 1
+        run: rm -rf -- "$RUNNER_TEMP/folio-diagnostic" "$RUNNER_TEMP/folio-adhoc-only" 2>/dev/null
