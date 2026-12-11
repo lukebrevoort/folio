@@ -27,7 +27,7 @@ component PaperToolbar
   state draft = ""
   state previewWidth = 3.35
 
-  derive hues = [PenSwatch(name="Graphite", hex="#23272c"), PenSwatch(name="Blue", hex="#1e52ad"), PenSwatch(name="Red", hex="#ad3946"), PenSwatch(name="Green", hex="#317158"), PenSwatch(name="Ochre", hex="#a46225"), PenSwatch(name="Purple", hex="#6341a4"), PenSwatch(name="Slate", hex="#697683"), PenSwatch(name="Coral", hex="#cd675f"), PenSwatch(name="Gold", hex="#c3892e"), PenSwatch(name="Teal", hex="#338e83"), PenSwatch(name="Sky", hex="#4d81c3"), PenSwatch(name="Plum", hex="#964264")]
+  derive hues = [PenSwatch(name="Graphite", hex="#23272c"), PenSwatch(name="Dark paper ochre", hex="#ae8e3b"), PenSwatch(name="Blue", hex="#1e52ad"), PenSwatch(name="Red", hex="#ad3946"), PenSwatch(name="Green", hex="#317158"), PenSwatch(name="Ochre", hex="#a46225"), PenSwatch(name="Purple", hex="#6341a4"), PenSwatch(name="Slate", hex="#697683"), PenSwatch(name="Coral", hex="#cd675f"), PenSwatch(name="Gold", hex="#c3892e"), PenSwatch(name="Teal", hex="#338e83"), PenSwatch(name="Sky", hex="#4d81c3"), PenSwatch(name="Plum", hex="#964264")]
   derive defaults = ["#23272c", "#1e52ad", "#ad3946", "#317158"]
   derive favorites = custom.filter(hex => not defaults.includes(hex))
   derive directFavorites = defaults.concat(favorites.slice(0, 1))

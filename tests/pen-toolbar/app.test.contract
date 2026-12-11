@@ -80,3 +80,19 @@ test "compact toolbar keeps direct tools and add color available" on web
   expect state color == "#aa33cc"
   tap "pen-preset-fine"
   expect state width == 2.1
+
+test "dark paper preset changes only future strokes" on web
+  size 375x768
+  tap "write-stroke"
+  tap "pen-palette-toggle"
+  tap "pen-hue-ae8e3b"
+  expect state color == "#ae8e3b"
+  expect state custom == []
+  tap "write-stroke"
+  expect text "stroke-0" == "#23272c / 3.35"
+  expect text "stroke-1" == "#ae8e3b / 3.35"
+  tap "undo-sample"
+  expect tree missing "stroke-1"
+  expect text "stroke-0" == "#23272c / 3.35"
+  tap "pen-favorite-23272c"
+  expect state color == "#23272c"
