@@ -1,0 +1,37 @@
+# Standalone Folio iPad XCTest
+
+This draft tests the unmodified Folio commit `607228c1eeb1a4477de29f4e8454708d05c8a12d` with Exact `26396c4acb2ac22328b0f72f84af28f460e73c75`. A separately compiled XCTest runner uses the Simulator's native XCUIAutomation APIs. The test never starts Exact's touch transport, switches Folio into agent mode, or inserts a fixture stroke into its store.
+
+## Native review plan
+
+Use a separately authorized disposable arm64 macOS runner with Xcode 27.1, iPhone Simulator SDK 27.1, Swift 6.4, a provisioned iOS 27.0 or 27.1 runtime and an iPad Pro device type. Use Bun 1.4.2, Rustup with Cargo 1.100.1, Git and Python 3.10+. Set `DEVELOPER_DIR` for the selected Xcode in the command environment. The harness fetches the pinned Exact checkout, prepares frozen Bun and locked Cargo inputs, and runs the pinned Hermes installer against the Expo mirror for host and Simulator bundles. Allow only ephemeral ad-hoc Simulator signing in the build directory.
+
+From the repository root, use the installed identifiers reported by `xcrun simctl list runtimes` and `xcrun simctl list devicetypes`.
+
+```sh
+private=$(mktemp -d)
+DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer \
+  python3 -B tests/native/xctest/run.py --evidence-parent "$private" \
+  --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-0 \
+  --device-type com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5
+```
+
+1. Confirm the private build log records both source pins, locked dependency preparation and one `run-ios.sh --build-only`. The harness owns the fresh Simulator it creates and deletes only that UUID. It checks the Folio executable hash before and after XCTest and verifies the data container is the same.
+2. Verify the test launches `com.lukebrevoort.folio`, locates the Writing paper element, draws one synthetic drag on the fresh blank page, and waits for a higher committed revision on the same page with exactly one decoded PencilKit stroke. XCTest terminates Folio, waits for `.notRunning`, relaunches it and checks the matching revision, exact archive bytes and one decoded stroke.
+3. Check `FolioReopen.xcresult` for the blank, drawn and reopened canvas images. The test compares dark pixels in the stroke region against the blank baseline and requires the reopened image to retain the drawn mark. The private `folio-disk-verified` attachment can establish the disk checks separately if rendering fails. The harness requires combined rendering and archive proof and corroborates the final marker against the app container from the host.
+4. For the first native run, verify Xcode accepts the separately assembled runner, the accessibility query resolves the canvas, and the test runner can read the pinned app's normal data root. These are unverified Simulator dependencies. A missing control, inaccessible store, missing proof attachment, unstable canvas crop or cleanup failure fails the run. The result establishes synthetic touch only.
+
+Keep the run directory, raw logs, paths, screen captures, and result bundle private. Only the fixed phase failure or combined pass line belongs in a public report. Nothing uploads or dispatches.
+
+## Portable review
+
+```sh
+python3 -B -m unittest discover -s tests/native/xctest -p 'test_*.py' -v
+swiftc -frontend -parse tests/native/xctest/FolioReopenTests.swift
+swiftc tests/native/xctest/FolioEvidence.swift tests/native/xctest/EvidenceFixtures.swift -o /tmp/folio-evidence
+/tmp/folio-evidence
+```
+
+The Swift fixtures test positive and negative evidence cases, including zero or extra strokes, wrong page, changed revision or archive, and missing or misplaced rendered ink. The Python fixtures cover forbidden signing inputs, missing or duplicate proof, changes to on-disk evidence, and Linux refusal. Linux parsing does not type-check the iOS XCTest SDK interfaces or run the app.
+
+[Xcode command-line testing](https://developer.apple.com/library/archive/technotes/tn2339/_index.html) · [XCUIApplication lifecycle](https://developer.apple.com/documentation/xcuiautomation/xcuiapplication) · [Xcode result bundles](https://help.apple.com/xcode/mac/current/en.lproj/devc38fc7392.html)
