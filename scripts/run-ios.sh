@@ -6,9 +6,10 @@ exact=$(cd -- "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout.}" && p
 test "$(git -C "$exact" rev-parse HEAD)" = 26396c4acb2ac22328b0f72f84af28f460e73c75
 test "$(uname -s)" = Darwin || { printf '%s\n' 'The Folio simulator requires macOS.' >&2; exit 1; }
 test "$(bun --version)" = 1.4.2 || { printf '%s\n' 'Folio requires Bun 1.4.2.' >&2; exit 1; }
-case "${1:-}" in
-  ''|--smoke|--build-only) ;;
-  *) printf '%s\n' 'Usage: bash scripts/run-ios.sh [--smoke|--build-only]' >&2; exit 2 ;;
+mode=${1:-}
+case "$mode" in
+  ''|--smoke|--demo|--build-only) ;;
+  *) printf '%s\n' 'Usage: bash scripts/run-ios.sh [--smoke|--demo|--build-only]' >&2; exit 2 ;;
 esac
 
 # Exact snapshots Swift sources in modules/apple. Stage only authored inputs,
@@ -21,19 +22,56 @@ cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
 
 cd -- "$stage"
 export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0
-if [[ ${1:-} == --build-only ]]; then
+if [[ $mode == --build-only ]]; then
   exec bun "$exact/host/apple/build.mjs" --ios --no-install --json "$stage"
 fi
 bun "$exact/host/apple/build.mjs" --ios --run "$stage"
-if [[ ${1:-} != --smoke ]]; then exit 0; fi
+if [[ $mode != --smoke && $mode != --demo ]]; then exit 0; fi
 
 # Exact only accepts assertions in its .test.contract runner.
 mkdir -p "$stage/.exact/folio-capture"
+rm -f -- "$stage/.exact/folio-capture/"{portrait.png,landscape.png,saved-ink.png}
+record_pid=
+capture=${FOLIO_CAPTURE_DIR:-}
+finish_capture() {
+  status=$?
+  trap - EXIT
+  if [[ -n $record_pid ]]; then
+    kill -INT "$record_pid" 2>/dev/null || true
+    wait "$record_pid" 2>/dev/null || true
+  fi
+  if [[ -n $capture ]]; then
+    xcrun simctl status_bar "$EXACT_SIM" clear >/dev/null 2>&1 || true
+    for shot in portrait.png landscape.png saved-ink.png; do
+      if [[ -s "$stage/.exact/folio-capture/$shot" ]]; then
+        cp "$stage/.exact/folio-capture/$shot" "$capture/"
+      fi
+    done
+    if [[ $status == 0 && $mode == --demo && ! -s "$capture/folio-simulator.mp4" ]]; then
+      printf '%s\n' 'Simulator assertions passed, but the recording is missing.' >&2
+      exit 1
+    fi
+  fi
+  exit "$status"
+}
+if [[ -n $capture ]]; then
+  : "${EXACT_SIM:?Select a disposable iPad Simulator UUID for capture.}"
+  mkdir -p "$capture"
+  capture=$(cd -- "$capture" && pwd -P)
+  trap finish_capture EXIT
+  # Use only synthetic notebook data on the disposable Simulator.
+  xcrun simctl status_bar "$EXACT_SIM" override --time '9:41' --dataNetwork wifi \
+    --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+  xcrun simctl io "$EXACT_SIM" screenshot "$capture/launch.png"
+  if [[ $mode == --demo ]]; then
+    xcrun simctl io "$EXACT_SIM" recordVideo --codec=h264 "$capture/folio-simulator.mp4" &
+    record_pid=$!
+  fi
+fi
+
 cp "$root/tests/native/mount.test.contract" "$stage/"
 bun "$exact/scripts/agent.mjs" ios --app "$stage" \
   --storage folio-mount-check --reset-storage --test "$stage/mount.test.contract"
-
-if [[ -n ${FOLIO_CAPTURE_DIR:-} ]]; then
-  mkdir -p "$FOLIO_CAPTURE_DIR"
-  cp "$stage/.exact/folio-capture/"{portrait.png,landscape.png} "$FOLIO_CAPTURE_DIR/"
+if [[ $mode == --demo ]]; then
+  bash "$root/scripts/check-ipad-ink.sh"
 fi

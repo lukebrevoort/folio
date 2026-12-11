@@ -73,6 +73,8 @@ struct InkPagesCheck {
         try require(state["active"] as? String == first.uuidString, "reopen the selected page")
         let tool = state["tool"] as? [String: Any]
         try require(tool?["color"] as? String == "#882244" && tool?["width"] as? Double == 7, "reopen pen settings")
+        try require(tool?["custom"] as? [String] == ["#882244"], "reopen custom favorites")
+        try require(tool?["recents"] as? [String] == ["#882244"], "reopen recent colors")
         print("PASS Exact state payload preserves ordered pages, selection, and pen settings")
     }
 

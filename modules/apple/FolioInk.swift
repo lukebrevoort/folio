@@ -65,7 +65,8 @@ final class FolioInkModule: ExactModule {
         MainActor.assumeIsolated {
             let op = request["op"] as? String
             if op == "state", let notebook {
-                reply.send(notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true))
+                reply.send(notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true,
+                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
                 return
             }
             let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
@@ -90,7 +91,8 @@ final class FolioInkModule: ExactModule {
                 do {
                     let notebook = try session.get()
                     if op == "state" {
-                        reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true))
+                        reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
+                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
                     } else if let op, let id {
                         try await perform(op, pageID: id, tool: tool, notebook: notebook)
                         reply.send(["ok": true, "error": ""])
@@ -243,6 +245,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         return canvas.window != nil && !isHidden && !canvas.isHidden
             && canvas.bounds.width > 0 && canvas.bounds.height > 0
     }
+    var visibleStrokeCount: Int { canvasMounted ? canvas?.drawing.strokes.count ?? 0 : 0 }
     private var reportedMount = false
     private var pageID: UUID?
     private var requestedID: UUID?

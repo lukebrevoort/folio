@@ -16,6 +16,7 @@ shape PenSettings
 shape WritingState
   ready: bool
   canvasMounted: bool
+  visibleStrokeCount: number
   error: string
   pages: Page[]
   active: string

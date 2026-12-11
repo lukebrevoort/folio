@@ -4,7 +4,7 @@ import { answer } from '../app.ts';
 
 const tool = { color: '#8730c1', width: 5.5, custom: ['#8730c1'], recents: ['#8730c1'] };
 const state = {
-  ready: true, canvasMounted: true, error: '', pages: [{ id: 'a', title: 'Page 1' }, { id: 'b', title: 'Page 2' }],
+  ready: true, canvasMounted: true, visibleStrokeCount: 2, error: '', pages: [{ id: 'a', title: 'Page 1' }, { id: 'b', title: 'Page 2' }],
   active: 'b', tool, dirty: true, failed: true, canUndo: true, canRedo: false,
 };
 const call = (source, args, native = null) => answer(source, args, null, null, native);
