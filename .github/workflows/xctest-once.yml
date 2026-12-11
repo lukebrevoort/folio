@@ -41,10 +41,9 @@ jobs:
           trap 'status=$?; if [[ $status == 0 ]]; then printf "Runner and checkout verified.\n" >&3; else printf "Runner or checkout setup failed.\n" >&3; fi' EXIT
           cd "$RUNNER_TEMP/folio-once"
           git init -q checkout
-          git -C checkout fetch --depth=1 https://github.com/lukebrevoort/folio.git "$HARNESS"
+          git -C checkout fetch https://github.com/lukebrevoort/folio.git "$HARNESS"
           git -C checkout checkout --detach FETCH_HEAD
           test "$(git -C checkout rev-parse HEAD)" = "$HARNESS"
-          git -C checkout fetch --depth=1 https://github.com/lukebrevoort/folio.git 607228c1eeb1a4477de29f4e8454708d05c8a12d
           git -C checkout cat-file -e '607228c1eeb1a4477de29f4e8454708d05c8a12d^{commit}'
           test "$(uname -sm)" = 'Darwin arm64'
           test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
