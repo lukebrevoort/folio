@@ -6,6 +6,7 @@ import json
 import re
 import statistics
 import sys
+from math import isfinite
 from pathlib import Path
 
 LATENCIES = {
@@ -46,6 +47,16 @@ def unique_object(pairs):
         require(key not in result, f"Duplicate JSON field {key!r}.")
         result[key] = value
     return result
+
+
+def reject_constant(token):
+    raise ValueError(f"Nonfinite JSON number {token!r}.")
+
+
+def finite_float(token):
+    value = float(token)
+    require(isfinite(value), f"JSON number {token!r} is outside the finite floating-point range.")
+    return value
 
 
 def validate_identity(event):
@@ -269,12 +280,13 @@ def main():
     parser.add_argument("trace", type=Path, help="JSON trace from one capture cohort.")
     args = parser.parse_args()
     try:
-        raw = json.loads(args.trace.read_bytes(), object_pairs_hook=unique_object)
-        report = build_report(raw)
+        raw = json.loads(args.trace.read_bytes(), object_pairs_hook=unique_object,
+                         parse_constant=reject_constant, parse_float=finite_float)
+        report_json = json.dumps(build_report(raw), sort_keys=True, indent=2, allow_nan=False)
     except (KeyError, OSError, TypeError, ValueError) as error:
         print(f"Invalid performance trace: {error}", file=sys.stderr)
         return 2
-    print(json.dumps(report, sort_keys=True, indent=2))
+    print(report_json)
     return 0
 
 

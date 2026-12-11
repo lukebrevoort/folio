@@ -16,9 +16,12 @@ class SyntheticPerformanceReporter(unittest.TestCase):
         return json.loads(FIXTURE.read_text())
 
     def run_trace(self, trace):
+        return self.run_raw_trace(json.dumps(trace))
+
+    def run_raw_trace(self, raw):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "synthetic.json"
-            path.write_text(json.dumps(trace))
+            path.write_text(raw)
             return subprocess.run([sys.executable, str(HERE / "report.py"), str(path)],
                                   capture_output=True, text=True)
 
@@ -58,6 +61,30 @@ class SyntheticPerformanceReporter(unittest.TestCase):
                 self.assertEqual(row["n"], 2)
                 self.assertEqual(row["counts"]["failed"], 2)
                 self.assertEqual(row["median"], 50)
+
+    def test_nonfinite_json_has_no_report(self):
+        placeholder = "NONFINITE_NUMBER"
+        for token in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999"):
+            for signal in (placeholder, {"observations": [0.5, {"value": placeholder}]}):
+                with self.subTest(token=token, nested=isinstance(signal, dict)):
+                    fixture = self.fixture()
+                    fixture["sessions"][0]["events"][2]["signal"] = signal
+                    raw = json.dumps(fixture).replace(json.dumps(placeholder), token)
+                    result = self.run_raw_trace(raw)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("Invalid performance trace", result.stderr)
+
+    def test_finite_json_doubles_remain_in_raw_events(self):
+        for signal in (1.25, {"observations": [0.5, {"value": -0.125}]}):
+            with self.subTest(signal=signal):
+                fixture = self.fixture()
+                fixture["sessions"][0]["events"][2]["signal"] = signal
+                report = self.reported(fixture)
+                self.assertEqual(report["raw"], fixture)
+                launch = report["summary"]["cold_launch"]
+                self.assertEqual(launch["counts"]["failed"], 1)
+                self.assertEqual(launch["median"], 200.0)
 
     def test_reopen_requires_the_revision_recorded_before_relaunch(self):
         fixture = self.fixture()
