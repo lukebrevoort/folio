@@ -147,6 +147,23 @@ def run(parent, runtime, device_type):
             sdk_platform = Path(command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-platform-path"))
             require(sdk_platform.name == "iPhoneSimulator.platform", "Wrong platform")
 
+            phase = "disposable-simulator"
+            runtimes = json.loads(command("xcrun", "simctl", "list", "runtimes", "--json"))
+            devices = json.loads(command("xcrun", "simctl", "list", "devicetypes", "--json"))
+            supported = [
+                candidate for candidate in runtimes["runtimes"]
+                if candidate["identifier"] == runtime and candidate["isAvailable"]
+                and any(device["identifier"] == device_type for device in candidate["supportedDeviceTypes"])
+            ]
+            require(len(supported) == 1 and any(
+                device["identifier"] == device_type for device in devices["devicetypes"]
+            ), "Required Simulator runtime and iPad combination unavailable")
+            simulator = command("xcrun", "simctl", "create", "Folio XCTest Disposable", device_type, runtime)
+            require(UUID.fullmatch(simulator), "Missing newly created device UUID")
+            command("xcrun", "simctl", "boot", simulator)
+            command("xcrun", "simctl", "bootstatus", simulator, "-b", seconds=180)
+            command("xcrun", "simctl", "ui", simulator, "appearance", "light")
+
             phase = "pinned-build"
             app_source, exact, output = scratch / "folio", scratch / "exact", scratch / "output"
             command("git", "clone", "--shared", "--no-checkout", REPO, app_source)
@@ -192,12 +209,7 @@ def run(parent, runtime, device_type):
             signature = command("/usr/bin/codesign", "-dv", "--verbose=4", app, merge=True)
             require("Signature=adhoc" in signature.splitlines(), "Expected ad-hoc signature")
 
-            phase = "disposable-simulator"
-            simulator = command("xcrun", "simctl", "create", "Folio XCTest Disposable", device_type, runtime)
-            require(UUID.fullmatch(simulator), "Missing newly created device UUID")
-            command("xcrun", "simctl", "boot", simulator)
-            command("xcrun", "simctl", "bootstatus", simulator, "-b", seconds=180)
-            command("xcrun", "simctl", "ui", simulator, "appearance", "light")
+            phase = "install"
             command("xcrun", "simctl", "install", simulator, app)
             installed = Path(command("xcrun", "simctl", "get_app_container", simulator, BUNDLE, "app"))
             require(hashlib.sha256((installed / executable).read_bytes()).hexdigest() == binary_sha, "Installed binary mismatch")

@@ -42,14 +42,33 @@ struct EvidenceFixtures {
         try write(["format": 2, "id": id.uuidString, "revision": 2, "ink": saved.ink], to: page)
         rejects { _ = try FolioEvidence.read(store) }
 
-        let paper = [UInt8](repeating: 250, count: 128)
-        let drawn = Array(repeating: UInt8(40), count: 12) + paper.dropFirst(12)
-        let other = paper.dropLast(12) + Array(repeating: UInt8(40), count: 12)
-        let (marked, restored) = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: drawn)
-        precondition(marked == 12 && restored == 12)
-        rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: paper, reopened: paper) }
-        rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: paper) }
-        rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: Array(other)) }
-        print("PASS: archive and rendering evidence fixtures")
+        let width = FolioEvidence.Stroke.width
+        let height = FolioEvidence.Stroke.height
+        let paper = [UInt8](repeating: 250, count: width * height)
+        func withMark(columns: [Int], rows: [Int]) -> [UInt8] {
+            var image = paper
+            for row in rows {
+                for column in columns { image[row * width + column] = 40 }
+            }
+            return image
+        }
+        let columns = Array(28...227)
+        let drawn = withMark(columns: columns, rows: [31, 32, 33])
+        let restored = withMark(columns: columns, rows: [31, 32, 33, 34])
+        // Some antialiasing is acceptable; the stroke's dark core is still present.
+        var antialiased = restored
+        for column in columns { antialiased[34 * width + column] = 231 }
+        let (marked, matching) = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: drawn)
+        precondition(marked == 600 && matching == 600)
+        _ = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: antialiased)
+
+        let scattered = withMark(columns: Array(stride(from: 45, to: 215, by: 22)), rows: [32])
+        let blot = withMark(columns: Array(115...136), rows: Array(23...42))
+        let offPath = withMark(columns: columns, rows: [5, 6, 7])
+        for unrelated in [paper, scattered, blot, offPath] {
+            rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: unrelated, reopened: unrelated) }
+            rejects { _ = try FolioEvidence.rendering(blank: paper, drawn: drawn, reopened: unrelated) }
+        }
+        print("PASS: archive and geometry-specific rendering evidence fixtures")
     }
 }
