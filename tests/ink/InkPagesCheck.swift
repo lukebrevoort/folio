@@ -17,6 +17,12 @@ func require(_ condition: Bool, _ message: String) throws {
 struct InkPagesCheck {
     @MainActor
     static func main() async throws {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if !arguments.isEmpty {
+            try require(arguments.count == 2 && arguments[0] == "--seed-reopen", "invalid fixture arguments")
+            try await seedReopen(at: URL(fileURLWithPath: arguments[1], isDirectory: true))
+            return
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let directory = root.appendingPathComponent("folio-pages")
@@ -42,6 +48,24 @@ struct InkPagesCheck {
         try await checkCreationFailure(at: root.appendingPathComponent("create-reopen"), reopenBeforeRetry: true)
         print("PASS failed page publication has no ghost page on retry or reopen")
         try await checkNavigationWhileInkIsPending(at: root.appendingPathComponent("navigation"))
+    }
+
+    @MainActor
+    static func seedReopen(at directory: URL) async throws {
+        try require(FileManager.default.fileExists(atPath: directory.appendingPathComponent("folio-notebook.plist").path),
+                    "reopen fixture requires the existing synthetic notebook")
+        let notebook = try InkNotebook(directory: directory)
+        guard let active = notebook.active else { throw InkCheckFailure.assertion("missing active page") }
+        let snapshot = try await notebook.pages.open(active)
+        #if canImport(PencilKit)
+        let blank = try PKDrawing(data: snapshot.archive)
+        try require(blank.strokes.isEmpty, "seed only the blank page created by the probe")
+        #endif
+        let edit = try needed(notebook.pages.replace(latestArchive(), on: active))
+        try require(try await notebook.pages.persist(edit), "persist the two-stroke fixture")
+        guard let tool = PenSettings(request: ["color": "#1e52ad", "width": 6.2, "custom": [], "recents": ["#1e52ad"]])
+        else { throw InkCheckFailure.assertion("invalid fixture tool") }
+        try notebook.updateTool(tool)
     }
 
     @MainActor

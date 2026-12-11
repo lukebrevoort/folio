@@ -17,39 +17,41 @@ cd -- "$stage"
 export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0
 unset EXACT_AGENT_STORAGE_FRESH SIMCTL_CHILD_EXACT_AGENT_STORAGE_FRESH
 
-# Keep the existing platform-touch assertions. The standalone agent drive below
-# supplies the second launch, so stop the authored fixture before its reload.
-awk '
-  $0 == "  reload" { reloads++; next }
-  !reloads { print }
-  END { if (reloads != 1) exit 1 }
-' "$root/tests/native/ink.test.contract" > "$scratch/seed.test.contract"
-# The CLI cleans up authored test stores. Retain the seeded store through
-# Exact's test hook and pass the actual store name to the independent drive.
-if ! bun - "$stage" "$scratch" "$store" > "$scratch/seed.log" 2>&1 <<'JS'
-import { writeFileSync } from "node:fs";
-const [app, scratch, storage] = process.argv.slice(2);
-const { runTests } = await import(process.env.EXACT_ROOT + "/scripts/agent-test.mjs");
-const result = await runTests({
-  host: "ios",
-  app,
-  file: scratch + "/seed.test.contract",
-  storage,
-  touch: "platform",
-  atEnd: async (_session, test) => ({ keep: test.failures.length === 0 }),
-});
-const retained = result.results[0]?.store;
-if (result.passed !== 1 || result.failed !== 0 || retained !== storage + ".t0") process.exit(1);
-writeFileSync(scratch + "/retained-store", retained);
-JS
-then
-  printf '%s\n' 'Reopen probe stopped during the platform-touch seed launch.' >&2
+# Use the agent carrier for page controls so this probe does not depend on
+# the XCTest touch runner. The authored handwriting test remains separate.
+if ! "${drive[@]}" --json --touch agent --storage "$store" --reset-storage \
+    'clock data' 'clock until state writing.canvasMounted == true within 5000' \
+    'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000' \
+    'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000' \
+    'clock until state writing.canvasMounted == true within 5000' 'state writing' \
+    > "$scratch/first.jsonl" 2> "$scratch/first.log"; then
+  printf '%s\n' 'Reopen probe stopped during the first launch or page controls.' >&2
   exit 1
 fi
-printf '%s\n' 'Platform-touch seed launch passed and retained its synthetic store.'
-store=$(cat "$scratch/retained-store")
+jq -es '
+  [.[] | objects | select(has("canvasMounted"))] | last
+  | .ready == true and .canvasMounted == true and .visibleStrokeCount == 0
+    and (.pages | length) == 2 and .active == .pages[0].id
+' "$scratch/first.jsonl" >/dev/null
+printf '%s\n' 'First launch mounted a blank canvas and selected Page 1 of two.'
+
 container=$(xcrun simctl get_app_container "$EXACT_SIM" "$bundle" data)
 data="$container/Library/Caches/exact/$bundle/agent/$store/data"
+# Seed editable PencilKit ink through the existing storage fixture, after the
+# first process has exited. This isolates restore from live Pencil input.
+if ! xcrun swiftc -swift-version 5 -warnings-as-errors \
+    "$root/Storage/Sources/FolioStorage/PageStore.swift" "$root/modules/apple/InkPages.swift" \
+    "$root/modules/apple/InkNotebook.swift" "$root/tests/ink/InkPagesCheck.swift" \
+    -o "$scratch/ink-check" > "$scratch/fixture.log" 2>&1; then
+  printf '%s\n' 'Could not build the PencilKit archive fixture.' >&2
+  exit 1
+fi
+if ! "$scratch/ink-check" --seed-reopen "$data" >> "$scratch/fixture.log" 2>&1; then
+  printf '%s\n' 'Could not seed the retained notebook through PageStore.' >&2
+  exit 1
+fi
+printf '%s\n' 'Seeded the retained notebook with an editable two-stroke PencilKit fixture.'
+
 snapshot() {
   python3 - "$data" <<'PY'
 from hashlib import sha256
