@@ -77,3 +77,5 @@ jobs:
           printf 'EXACT_SIM=%s\n' "$sim" >> "$GITHUB_ENV"
       - name: Mount Folio and exercise its Exact page controls
         run: bash scripts/run-ios.sh --smoke
+      - name: Exercise platform ink callbacks and page-local history
+        run: bash scripts/check-ipad-ink.sh
