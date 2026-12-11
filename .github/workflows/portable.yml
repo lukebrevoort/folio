@@ -83,6 +83,9 @@ jobs:
          !github.event.pull_request.draft &&
          github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: xcode-27
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 85
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer

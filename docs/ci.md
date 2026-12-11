@@ -42,6 +42,6 @@ The existing mirror, installer and locked SHA checks are inherited from #3. The 
 
 Follow-up work includes a hosted native trial, an authenticated runner image revision for caching, measured cold and warm timings, an approved #11 reporter integration, and updating the approval manifest if a verified hosted smoke eventually supplies its specific required assertions.
 
-## Bound setup probe for #3
+## Hosted setup evidence for #3
 
-The setup probe is an explicit maintainer opt-in on this draft. It runs the `xcode-27` prerequisites and frozen Exact dependency setup from #3 at `607228c1eeb1a4477de29f4e8454708d05c8a12d`. It records the hosted image, SDK, compatible iPads, Exact pin, and the candidate's existing locked Hermes installer result. Its summary marks the app build and Simulator assertions skipped. The Exact iOS bundler invokes ad-hoc `codesign` for the Simulator bundle even with `--no-install`, so app execution requires a separately authorized native run. Remove the temporary probe workflow after the bound result is recorded and reviewed.
+A one-time [setup probe](https://github.com/lukebrevoort/folio/blob/8238b946cfc78eea481a9107a4f5693ec442cc82/.github/workflows/ipad-setup.yml) explicitly checked out `607228c1eeb1a4477de29f4e8454708d05c8a12d` from #3. The arm64 runner verified Xcode 27.1, Swift 6.4 and compatible provisioned iPads, then fetched pinned Exact and installed the locked Hermes host and Simulator bundles. The job marked app build and Simulator assertions skipped. Exact's Simulator bundler invokes ad-hoc `codesign` even with `--no-install`. [Hosted setup log](https://github.com/lukebrevoort/folio/actions/runs/48816102782/job/150092113329)
