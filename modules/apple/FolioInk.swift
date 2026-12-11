@@ -22,7 +22,10 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func detach(_ surface: InkSurface) {
-        if self.surface === surface { self.surface = nil }
+        if self.surface === surface {
+            self.surface = nil
+            canvasChanged()
+        }
     }
 
     @MainActor
@@ -235,7 +238,12 @@ private final class InkCanvas: PKCanvasView {
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
     private var canvas: PKCanvasView?
-    var canvasMounted: Bool { pageID != nil && canvas?.window != nil }
+    var canvasMounted: Bool {
+        guard let canvas, let pageID, pageID == requestedID, module.selected(pageID) != nil else { return false }
+        return canvas.window != nil && !isHidden && !canvas.isHidden
+            && canvas.bounds.width > 0 && canvas.bounds.height > 0
+    }
+    private var reportedMount = false
     private var pageID: UUID?
     private var requestedID: UUID?
     private var lastArchive: Data?
@@ -256,10 +264,23 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        reportMountIfChanged()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        reportMountIfChanged()
+    }
+
+    private func reportMountIfChanged() {
+        let mounted = canvasMounted
+        guard mounted != reportedMount else { return }
+        reportedMount = mounted
         module.canvasChanged()
     }
 
     func setProps(_ props: [String: String]) throws {
+        defer { reportMountIfChanged() }
         requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
         guard let requestedID, let snapshot = module.selected(requestedID) else {
             updateInput()
@@ -325,7 +346,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         self.pageID = pageID
         next.delegate = self
         addSubview(next)
-        module.canvasChanged()
+        reportMountIfChanged()
         toolNeedsUpdate = false
     }
 
