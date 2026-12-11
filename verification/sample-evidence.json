@@ -1,23 +1,13 @@
 {
-  "schema": 1,
+  "schema": 2,
   "checks": {
     "simulator-ink": {
-      "sha": null,
       "status": "blocked",
-      "environment": "Synthetic fixture",
-      "observed": "",
-      "reason": "The sample has no iPad Simulator or mounted Folio.",
-      "steps": [],
-      "artifacts": []
+      "reason": "The sample has no iPad Simulator or mounted Folio."
     },
     "testflight-install": {
-      "sha": null,
       "status": "not run",
-      "environment": "Synthetic fixture",
-      "observed": "",
-      "reason": "The sample has no signed internal build.",
-      "steps": [],
-      "artifacts": []
+      "reason": "The sample has no signed internal build."
     }
   }
 }

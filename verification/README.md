@@ -2,6 +2,8 @@
 
 Start in a clean checkout of the verification tool. Use a separate, disposable checkout of the candidate. The candidate can be on a different branch from this tool. Use approved local workspaces for the candidate and artifacts.
 
+The builder demonstrates a passing baseline and a failing control. The independent reviewer runs the same entry point against the exact immutable head with synthetic data. Put the expected behavior, observed result, command, SHA, environment, and artifact references in the PR. Use screenshots and clips to inspect behavior alongside executable assertions. This workflow draws on [OpenAI’s repository-based harness practices](https://openai.com/index/harness-engineering/), [Anthropic’s independent evaluator criteria](https://www.anthropic.com/research/harness-design-long-running-apps), and [Simon Willison’s reproducible demonstrations](https://simonwillison.net/2026/Feb/10/showboat-and-rodney/).
+
 ## Run Folio’s writing pilot
 
 The runner needs Python 3.10+, Bash, and Git. For the portable lane, use a clean checkout of the [pinned Exact revision](../docs/verification.md), the pinned Cargo and Bun versions, Swift with Foundation, and Chromium. Prepare Exact’s browser build dependencies in the Exact checkout, including the Rust WASM target and the locked Cargo dependencies. These commands assume the toolchain is on PATH.
@@ -27,26 +29,67 @@ The runner writes a new owner-accessible directory outside the checkouts. Keep t
 
 For a development Mac or physical iPad, follow the steps under each check in the generated brief. Start each run from the same full source SHA. Record the actual toolchain, device or simulator model and runtime, actions, outcomes, and proof that the tested build came from that SHA. Keep logs and attach screenshots and a short clip when they substantiate the behavior. The portable A/B, reopen, and fault checks cover a local storage fixture. The toolbar checks exercise synthetic strokes in an Exact-hosted browser. The mounted simulator, Pencil, and distribution checks each have their own evidence.
 
-Create a private JSON file with `schema` set to `1` and a `checks` object keyed by the check IDs in [folio.json](folio.json). Omitted native rows are `not run`. This example declares a missing prerequisite using the same format as the synthetic sample.
+Create a private JSON file with `schema` set to `2` and a `checks` object keyed by the check IDs in [folio.json](folio.json). Duplicate keys anywhere in the JSON are an input error. Omitted native rows are `not run`. For a canceled, blocked, skipped, or not-run check, submit its status and reason.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "checks": {
     "simulator-mount": {
-      "sha": null,
       "status": "blocked",
-      "environment": "Debian 13, x86_64",
-      "observed": "",
-      "reason": "This host has no Xcode or iPad Simulator.",
-      "steps": [],
-      "artifacts": []
+      "reason": "This host has no Xcode or iPad Simulator."
     }
   }
 }
 ```
 
-For a `passed` or `failed` check, fill `sha` with the full tested SHA. Record a concrete `environment`, `observed` result, actual `steps`, and at least one artifact. Each artifact has a `label` and either a local file path in `location` (relative to the input JSON or absolute) or a private HTTPS link. For `failed`, `blocked`, or `not run`, give the reason. The runner validates this record and flags stale SHAs. The reviewer verifies that links, screenshots, clips, and logs support the outcome they submit.
+For a check that ran, supply the full tested `sha`, `status`, `reason`, actual `steps`, structured `environment`, `assertions`, and `artifacts`. Give each planned assertion one of the supported outcomes. A pass requires all assertions to pass and an empty reason. A failure requires a failed assertion and a reason. The brief renders the assertion results as the observation. Keep measurement details and original transcripts in the linked evidence.
+
+This is the shape of an executed Simulator record. Replace the example SHA, steps, and capture path with the actual evidence.
+
+```json
+{
+  "schema": 2,
+  "checks": {
+    "simulator-mount": {
+      "sha": "0000000000000000000000000000000000000000",
+      "status": "passed",
+      "reason": "",
+      "environment": {
+        "kind": "ipad-simulator",
+        "platform": "macos",
+        "macos_version": "26.6",
+        "xcode_version": "27.1",
+        "ipados_version": "27.1",
+        "device_model": "iPad Pro"
+      },
+      "assertions": {
+        "app launched": "passed",
+        "toolbar mounted": "passed",
+        "page navigation worked": "passed",
+        "rotation retained toolbar": "passed"
+      },
+      "steps": ["Run the pinned iPad Simulator smoke on a fresh iPad Simulator."],
+      "artifacts": [{
+        "label": "Simulator smoke log",
+        "location": "simulator-smoke.log",
+        "covers": ["app launched", "toolbar mounted", "page navigation worked", "rotation retained toolbar"]
+      }]
+    }
+  }
+}
+```
+
+| Environment kind | Platform | Additional fields |
+| --- | --- | --- |
+| `ipad-simulator` | `macos` | `macos_version`, `xcode_version`, `ipados_version`, `device_model` |
+| `pencil-ipad` | `ipados` | `ipados_version`, `device_model`, `pencil_model` |
+| `macos-archive` | `macos` | `macos_version`, `xcode_version` |
+| `testflight-ipad` | `ipados` | `ipados_version`, `device_model` |
+
+Record versions as numeric strings such as `"27.1"`. For TestFlight signing and install, add a `build` with `bundle_id` and `build_number` strings. Passing records require the configured Folio bundle ID and exactly matching build number. For a failed operation that produced no identity, set `build` to `null` and explain what happened.
+
+Use a nonempty local file or a private HTTPS link for each artifact. Each `covers` list identifies the executed assertions visible in that artifact. Different host profiles and lanes require separate captures. Use direct links with distinct paths for different artifacts. The runner validates the structure, coverage, candidate SHA, and build identity. The reviewer opens the references and attests that the contents support each claim.
 
 Bring the native evidence back to the portable runner. An independent reviewer checks the actual draft head again, re-runs the checks from their own clean checkout, verifies the supporting native evidence, and regenerates the brief.
 
@@ -57,7 +100,7 @@ python3 verification/verify.py run --checkout /path/to/reviewer-checkout \
   --output "$private/review"
 ```
 
-The reviewer flags record who performed the independent pass. The runner checks distinct names and a distinct candidate checkout. Independence and manual observations are attested by the reviewer. A builder run leaves the independent review gate open. A CI job can support the specific behavior its logs show on the exact SHA. A green job summary or a run from an earlier SHA is insufficient evidence for other rows.
+The reviewer flags record who performed the independent pass. The runner checks distinct names and a distinct candidate checkout. Independence and manual observations are attested by the reviewer. A builder run leaves the independent review gate open. Record CI infrastructure and job state separately from compiler results, mounted app behavior, physical input, and distribution. A CI job can support the specific assertion its logs show on the exact SHA.
 
 ## Rollout states and exit codes
 
@@ -74,14 +117,14 @@ The pilot requires portable and mounted Simulator checks for the default `merge`
 | --- | --- |
 | 0 | Awaiting Approval for this SHA and target. |
 | 1 | At least one mandatory check failed. |
-| 2 | Evidence or review is incomplete. This includes blocked, skipped, missing, or stale mandatory evidence. |
+| 2 | Evidence or review is incomplete. This includes canceled, blocked, skipped, missing, or stale mandatory evidence. |
 | 3 | The runner could not produce a report due to a setup, input, or output error. |
 
-Use the report’s `ready_for_owner_decision` and `owner_decision` fields for their separate meanings. For each row, `passed` means the check satisfied the expectation, `failed` means a check failed or did not produce its required output, `blocked` means a prerequisite or provenance check prevented a valid result, and `not run` means execution or evidence was omitted. `--skip-portable` produces an incomplete brief. A candidate checkout that changes during the run invalidates the gate.
+Use the report’s `ready_for_owner_decision` and `owner_decision` fields for their separate meanings. A `passed` check satisfied its expectation. A `failed` check violated an assertion or omitted required output. A `canceled` check was interrupted. A `blocked` check lacked a prerequisite or valid provenance. A `skipped` check was explicitly omitted. `not run` records a check with no execution or supplied evidence. `--skip-portable` produces an incomplete brief. A candidate checkout that changes during the run invalidates the gate.
 
 ## Reuse in another repository
 
-Copy `verify.py` and replace `folio.json` with the repository’s trusted verification plan. Declare existing commands, prerequisites, expected observations, and optional output markers in the suites and checks. Put checks in the order their suites should run. Use `required` values of `merge`, `internal-release`, or `optional`. Add a `lanes` array to use project-specific section names. Use manual rows where the project needs observations a command cannot provide. Keep automated steps scoped to a trusted candidate and to disposable local data.
+Copy `verify.py`, `manual_evidence.py`, and `suite_results.py`. Replace `folio.json` with the repository’s trusted verification plan. Declare existing commands, prerequisites, expected observations, and optional full-line output markers in the suites and checks. The Folio Bun and Exact browser suites declare a minimum executed pass count and require consistent per-test results and summary counts. Put checks in the order their suites should run. Use `required` values of `merge`, `internal-release`, or `optional`. Add a `lanes` array to use project-specific section names. Use manual rows where the project needs observations a command cannot provide. Keep automated steps scoped to a trusted candidate and to disposable local data.
 
 Run the synthetic example and exercise the runner’s gates through the command line. The synthetic fixture deliberately recovers an older revision so its expected exit is 1. It cannot qualify a candidate.
 

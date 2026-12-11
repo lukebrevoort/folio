@@ -9,15 +9,19 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
+
+# Keep the tool checkout clean when the CLI imports its local modules.
+sys.dont_write_bytecode = True
+from manual_evidence import ENVIRONMENTS, OUTCOMES, SHA, is_text, load_json, read_evidence
+from suite_results import test_count
 
 HERE = Path(__file__).resolve().parent
-SHA = re.compile(r"[0-9a-f]{40}")
 LANES = ("Portable", "iPad Simulator", "Real Pencil/iPad", "TestFlight signing/install")
-OUTCOMES = ("passed", "failed", "blocked", "not run")
 
 
 def execute(command, cwd, timeout=30, env=None):
@@ -44,16 +48,18 @@ def checkout_problem(path, expected, *, allow_ignored=False):
     return None
 
 
-def is_text(value):
-    return isinstance(value, str) and bool(value.strip())
-
-
 def validate_plan(plan):
     if not isinstance(plan, dict):
         raise ValueError("Plan must be a JSON object.")
     lanes = plan.get("lanes", LANES)
     if not isinstance(lanes, (list, tuple)) or not lanes or not all(map(is_text, lanes)) or len(lanes) != len(set(lanes)):
         raise ValueError("Plan lanes must be distinct names.")
+    for suite in plan["suites"].values():
+        if "test_summary" in suite:
+            summary = suite["test_summary"]
+            if (summary["format"] not in ("bun", "exact-web") or type(summary["minimum"]) is not int
+                    or summary["minimum"] < 1):
+                raise ValueError("Use a recognized suite summary and positive minimum pass count.")
     ids = set()
     for check in plan["checks"]:
         check_id = check["id"]
@@ -62,67 +68,22 @@ def validate_plan(plan):
         ids.add(check_id)
         if check["lane"] not in lanes or check["required"] not in ("merge", "internal-release", "optional"):
             raise ValueError(f"{check_id}: invalid plan lane or decision requirement.")
-        if "suite" in check and check["suite"] not in plan["suites"]:
-            raise ValueError(f"{check_id}: unknown suite.")
-
-
-def read_evidence(path, checks, target):
-    if not path:
-        return {}
-    path = path.resolve(strict=True)
-    data = json.loads(path.read_text())
-    if not isinstance(data, dict) or set(data) != {"schema", "checks"} or data["schema"] != 1:
-        raise ValueError("Evidence must contain schema 1 and a checks object.")
-    entries = data["checks"]
-    allowed = {check["id"] for check in checks if "suite" not in check}
-    if not isinstance(entries, dict) or entries.keys() - allowed:
-        raise ValueError("Evidence includes an unknown or automated check ID.")
-    for check_id, entry in entries.items():
-        required = {"sha", "status", "environment", "observed", "reason", "steps", "artifacts"}
-        if not isinstance(entry, dict) or set(entry) != required:
-            raise ValueError(f"{check_id}: evidence fields must be {', '.join(sorted(required))}.")
-        if entry["status"] not in OUTCOMES or not isinstance(entry["reason"], str):
-            raise ValueError(f"{check_id}: invalid status or reason.")
-        if entry["status"] != "passed" and not is_text(entry["reason"]):
-            raise ValueError(f"{check_id}: provide a reason for {entry['status']}.")
-        if not isinstance(entry["steps"], list) or not all(map(is_text, entry["steps"])):
-            raise ValueError(f"{check_id}: steps must be a list of text entries.")
-        for field in ("environment", "observed"):
-            if not isinstance(entry[field], str):
-                raise ValueError(f"{check_id}: {field} must be text.")
-        if not isinstance(entry["artifacts"], list):
-            raise ValueError(f"{check_id}: artifacts must be a list.")
-        for artifact in entry["artifacts"]:
-            if (not isinstance(artifact, dict) or set(artifact) != {"label", "location"}
-                    or not all(map(is_text, artifact.values()))):
-                raise ValueError(f"{check_id}: each artifact needs a label and location.")
-            location = artifact["location"]
-            parsed = urlsplit(location)
-            if parsed.scheme == "https" and parsed.netloc:
-                continue
-            if parsed.scheme or parsed.netloc:
-                raise ValueError(f"{check_id}: artifacts must be local files or HTTPS links.")
-            artifact["location"] = str((path.parent / location).resolve(strict=True))
-            if not Path(artifact["location"]).is_file():
-                raise ValueError(f"{check_id}: local artifacts must be files.")
-        ran = entry["status"] in ("passed", "failed")
-        sha = entry["sha"]
-        if (sha is not None and (not isinstance(sha, str) or not SHA.fullmatch(sha))) or (ran and not sha):
-            raise ValueError(f"{check_id}: observed evidence requires a full source SHA.")
-        if ran and not (
-            entry["steps"] and entry["artifacts"] and is_text(entry["environment"])
-            and is_text(entry["observed"])
-        ):
-            raise ValueError(f"{check_id}: provide actual steps, environment, observation and an artifact.")
-        if sha and sha != target:
-            entry["reason"] = f"Evidence is for {sha}; the candidate is {target}."
-            entry["status"] = "blocked"
-    return entries
+        if "suite" in check:
+            if check["suite"] not in plan["suites"]:
+                raise ValueError(f"{check_id}: unknown suite.")
+            continue
+        evidence = check["evidence"]
+        assertions = evidence["assertions"]
+        if (evidence["environment"] not in ENVIRONMENTS or not isinstance(assertions, list)
+                or not assertions or not all(map(is_text, assertions)) or len(assertions) != len(set(assertions))):
+            raise ValueError(f"{check_id}: supply a recognized evidence profile and distinct assertions.")
+        if "build_group" in evidence and evidence["build_group"] not in plan["build_groups"]:
+            raise ValueError(f"{check_id}: unknown build group.")
 
 
 def run_suite(name, suite, candidate, output, results):
     env = os.environ.copy()
-    env["EXACT_FEEDBACK"] = "0"
+    env.update(EXACT_FEEDBACK="0", NO_COLOR="1")
     chrome = env.get("CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
     if chrome:
         env["CHROME"] = chrome
@@ -170,13 +131,24 @@ def run_suite(name, suite, candidate, output, results):
         completed = execute(command, candidate, timeout=1800, env=env)
         log = completed.stdout
         result["exit_code"] = completed.returncode
+        interruptions = {-signal.SIGINT, -signal.SIGTERM, 128 + signal.SIGINT, 128 + signal.SIGTERM}
         status = "passed" if completed.returncode == 0 else "failed"
-        reason = "" if status == "passed" else f"Command returned {completed.returncode}; see the log."
+        if completed.returncode in interruptions:
+            status = "canceled"
+        reason = "" if status == "passed" else f"Command returned {completed.returncode}. See the log."
+        if status == "passed" and "test_summary" in suite:
+            summary = suite["test_summary"]
+            passes = test_count(log, summary["format"])
+            if passes is None or passes < summary["minimum"]:
+                status = "failed"
+                reason = f"Expected consistent results for at least {summary['minimum']} executed passes and zero failures or skips."
+            else:
+                result["tests_passed"] = passes
     except OSError as error:
         return incomplete("blocked", f"Cannot start the check: {error}")
     except subprocess.TimeoutExpired as error:
         log = (error.stdout or b"").decode(errors="replace")
-        status, reason = "blocked", "Command exceeded the 30-minute limit."
+        status, reason = "canceled", "Command exceeded the 30-minute limit and was stopped."
     (output / filename).write_text(log)
     result["artifacts"] = [{"label": "Command log", "location": filename}]
     return dict(result, status=status, reason=reason), log
@@ -194,7 +166,7 @@ def observations(plan, candidate, sha, output, evidence, problem, skip_portable)
         if problem:
             row.update(status="blocked", reason=problem)
         elif "suite" in check and check["lane"] == "Portable" and skip_portable:
-            row["reason"] = "Portable checks were explicitly skipped."
+            row.update(status="skipped", reason="Portable checks were explicitly skipped.")
         elif "suite" in check:
             name = check["suite"]
             if name not in suite_results:
@@ -205,7 +177,7 @@ def observations(plan, candidate, sha, output, evidence, problem, skip_portable)
                 row["sha"] = sha
                 row["observed"] = f"Suite exited {result['exit_code']}."
             if result["status"] == "passed":
-                if "marker" not in check or check["marker"] in log:
+                if "marker" not in check or check["marker"] in {line.strip() for line in log.splitlines()}:
                     row["observed"] = check["observed"]
                 else:
                     row.update(status="failed", reason="The suite exited 0 but its expected evidence was absent.")
@@ -213,7 +185,7 @@ def observations(plan, candidate, sha, output, evidence, problem, skip_portable)
                 row["observed"] = check["failure_marker"]
         elif check["id"] in evidence:
             submitted = evidence[check["id"]]
-            if submitted["steps"]:
+            if submitted.get("steps"):
                 row["steps"] = submitted["steps"]
             row.update({key: value for key, value in submitted.items() if key != "steps"})
         rows.append(row)
@@ -294,6 +266,11 @@ def render(report):
                 if isinstance(environment, dict):
                     text = ", ".join(f"{key} {value}" for key, value in environment.items())
                 lines.append(f"- Check environment {md(text)}")
+            if "tests_passed" in row:
+                lines.append(f"- Executed tests **{row['tests_passed']} passed**")
+            if row.get("build"):
+                build = row["build"]
+                lines.append(f"- Build {md(build['bundle_id'])} · {md(build['build_number'])}")
             if "command" in row:
                 command = shlex.join(row["command"])
                 lines.append(f"- Command {md(command)}")
@@ -302,8 +279,9 @@ def render(report):
                 lines.extend(f"  - {md(step)}" for step in row["steps"])
             for item in row["artifacts"]:
                 source = item["location"]
-                location = quote(source, safe=":/?#%+=&@" if source.startswith("https://") else "/")
-                lines.append(f"- [{md(item['label'])}]({location})")
+                location = quote(source, safe=":/?#%+=&@" if source.lower().startswith("https://") else "/")
+                coverage = f" · {md(', '.join(item['covers']))}" if "covers" in item else ""
+                lines.append(f"- [{md(item['label'])}]({location}){coverage}")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -331,7 +309,7 @@ def main():
         synthetic = args.mode == "sample"
         plan_file = HERE / ("sample.json" if synthetic else "folio.json")
         raw_plan = plan_file.read_bytes()
-        plan = json.loads(raw_plan)
+        plan = load_json(raw_plan)
         validate_plan(plan)
         candidate = HERE if synthetic else args.checkout.resolve(strict=True)
         if not candidate.is_dir():
@@ -355,7 +333,7 @@ def main():
             raise ValueError("--output must be outside the checkouts, under an existing private directory.")
 
         evidence_path = HERE / "sample-evidence.json" if synthetic else args.evidence
-        evidence = read_evidence(evidence_path, plan["checks"], sha)
+        evidence = read_evidence(evidence_path, plan, sha)
         problem = None if synthetic else checkout_problem(candidate, sha)
         os.umask(0o077)
         output.mkdir(mode=0o700)
@@ -370,7 +348,10 @@ def main():
                         row.update(status="blocked", reason="The candidate checkout changed during verification.")
         report = {
             "schema": 1, "plan": plan["name"], "plan_sha256": hashlib.sha256(raw_plan).hexdigest(),
-            "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "runner_sha256": hashlib.sha256(b"".join(
+                name.encode() + b"\0" + (HERE / name).read_bytes()
+                for name in ("verify.py", "manual_evidence.py", "suite_results.py")
+            )).hexdigest(),
             "checkout": None if synthetic else str(candidate),
             "synthetic": synthetic, "candidate_sha": sha, "checkout_head": None if synthetic else git(candidate, "rev-parse", "HEAD"),
             "environment": f"{platform.system()} {platform.release()} {platform.machine()} / Python {platform.python_version()}",

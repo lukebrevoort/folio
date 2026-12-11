@@ -31,6 +31,10 @@
       "checkout": {
         "variable": "EXACT_ROOT",
         "sha": "26396c4acb2ac22328b0f72f84af28f460e73c75"
+      },
+      "test_summary": {
+        "format": "bun",
+        "minimum": 4
       }
     },
     "ink": {
@@ -74,6 +78,10 @@
       "checkout": {
         "variable": "EXACT_ROOT",
         "sha": "26396c4acb2ac22328b0f72f84af28f460e73c75"
+      },
+      "test_summary": {
+        "format": "exact-web",
+        "minimum": 3
       }
     }
   },
@@ -102,8 +110,7 @@
       "required": "merge",
       "suite": "exact",
       "expected": "The Bun bridge fixture passes, including preserving unsaved state and surfacing a native refusal or transport failure.",
-      "marker": "0 fail",
-      "observed": "The Bun bridge suite reported zero failures."
+      "observed": "Bun reported executed passing bridge tests and zero failures or skips."
     },
     {
       "id": "page-isolation",
@@ -168,7 +175,16 @@
         "Record macOS, Xcode, Swift, iOS Simulator SDK, iPad model and runtime. Boot a fresh iPad Simulator with the pinned Exact dependencies ready.",
         "From the candidate run EXACT_SIM=<UDID> EXACT_ROOT=<pinned checkout> FOLIO_CAPTURE_DIR=<private absolute path> bash scripts/run-ios.sh --smoke.",
         "Keep the command log and available portrait and landscape screenshots or a short clip."
-      ]
+      ],
+      "evidence": {
+        "environment": "ipad-simulator",
+        "assertions": [
+          "app launched",
+          "toolbar mounted",
+          "page navigation worked",
+          "rotation retained toolbar"
+        ]
+      }
     },
     {
       "id": "simulator-ink",
@@ -179,7 +195,16 @@
         "On A draw two strokes with different colors and widths. Create B and draw a distinct mark. Return to A and undo, then inspect B and redo A.",
         "Disable host network access for the offline check, quit Folio, reopen it, and edit the recovered drawing.",
         "Record the tool and page state before and after, plus screenshots and a short clip when available."
-      ]
+      ],
+      "evidence": {
+        "environment": "ipad-simulator",
+        "assertions": [
+          "pages retained independent ink",
+          "undo affected only active page",
+          "pen attributes persisted",
+          "offline reopened editable ink"
+        ]
+      }
     },
     {
       "id": "simulator-recovery",
@@ -190,7 +215,15 @@
         "Use a disposable Simulator app-data container. Save a baseline drawing, then use the directory obstruction from tests/ink/InkPagesCheck.swift on the page-store directory: move the directory aside and create a regular file in its place.",
         "Draw a newer stroke, confirm the unsaved indication, and try switching to B. The separate portable failed-save check exercises stale deferred writes.",
         "Remove the obstruction and restore the original directory. Retry; then quit and reopen to confirm the newest editable drawing. Capture the log and available visual evidence."
-      ]
+      ],
+      "evidence": {
+        "environment": "ipad-simulator",
+        "assertions": [
+          "failed save preserved visible unsaved ink",
+          "navigation was refused",
+          "retry and relaunch restored newest editable ink"
+        ]
+      }
     },
     {
       "id": "pencil",
@@ -201,7 +234,15 @@
         "Install the candidate on a physical iPad and record device, iPadOS, Pencil model and build-to-SHA provenance.",
         "Draw and edit on A and B, switching color and width between strokes. Repeat in both orientations with a resting palm. Record any false marks or accidental undo.",
         "Capture before and after screenshots and a short clip when available."
-      ]
+      ],
+      "evidence": {
+        "environment": "pencil-ipad",
+        "assertions": [
+          "Pencil strokes were editable",
+          "selected tool applied",
+          "palm added no marks or undo actions"
+        ]
+      }
     },
     {
       "id": "testflight-signing",
@@ -211,7 +252,16 @@
       "steps": [
         "On the designated release Mac, use the authorized internal-release procedure. Record the source SHA and build number.",
         "Inspect archive signature and entitlements; compare with the intended internal profile. Keep a sanitized private transcript."
-      ]
+      ],
+      "evidence": {
+        "environment": "macos-archive",
+        "assertions": [
+          "signature verified",
+          "distribution entitlements matched",
+          "archive provenance matched candidate SHA"
+        ],
+        "build_group": "TestFlight"
+      }
     },
     {
       "id": "testflight-install",
@@ -221,7 +271,19 @@
       "steps": [
         "During a separately authorized internal-release run, confirm the build number and source-SHA provenance. Install from TestFlight on a test iPad.",
         "Launch, write synthetic ink, quit, and reopen offline. Record the observed build number and available private captures."
-      ]
+      ],
+      "evidence": {
+        "environment": "testflight-ipad",
+        "assertions": [
+          "matching TestFlight build installed",
+          "app launched",
+          "offline reopened synthetic notebook"
+        ],
+        "build_group": "TestFlight"
+      }
     }
-  ]
+  ],
+  "build_groups": {
+    "TestFlight": "com.lukebrevoort.folio"
+  }
 }
