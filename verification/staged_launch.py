@@ -219,7 +219,7 @@ def launch(args, root, bundle, staged, contents, handles):
     try:
         command(root, "boot", uid, timeout=30)
         status = command(root, "bootstatus", uid, timeout=90)
-        require(status.splitlines()[-1:] == ["Finished"], "unconfirmed-boot")
+        require(status and status.splitlines()[-1].strip() == "Finished", "unconfirmed-boot")
         print("BOOT_READY observing", flush=True)
         device.confirm("Booted")
         post = []
