@@ -83,11 +83,15 @@ final class WritingFeedback: NSObject {
     func admit(_ op: String?, page: UUID?, active: UUID?, mounted: Bool,
                request: [String: Any]) -> Command? {
         guard op != "state" else { return nil }
-        cancel()
+        // Untagged writer work supersedes feedback. An old tagged delivery does not.
+        guard request["feedbackSession"] != nil else { cancel(); return nil }
         // Never synthesize a new identity for a replay or an untagged write.
         guard request["feedbackSession"] as? String == session,
               let raw = request["feedbackCommand"] as? String, let number = Int(raw),
-              raw == String(number), number > counter else { return nil }
+              raw == String(number), number > counter, number <= 9_007_199_254_740_991,
+              let source = request["feedbackSource"] as? String,
+              let sourceID = UUID(uuidString: source), sourceID == active else { return nil }
+        cancel()
         counter = number
         guard request["feedbackAttempt"] as? String == "initial",
               mounted, let page, let active,
