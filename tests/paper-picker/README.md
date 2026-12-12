@@ -1,11 +1,11 @@
 # Paper picker
 
-`picker.contract` exports a controlled Exact component for one page. Supply
+[`picker.contract`](../../Paper/picker.contract) exports a controlled Exact component for one page. Supply
 `templateId`, `disabled` and a `choose(id)` action. The page owner supplies the
 current ID after accepting a change. The component neither stores a choice
 nor emits a callback when its props change. Missing metadata can be passed
 as an empty string. Unknown IDs display Blank without a write. The four
-IDs match [PaperTemplate](../paper/modules/apple/Paper.swift).
+IDs match [PaperTemplate](../../Paper/Paper.swift).
 
 The strip uses four 64 × 70 pt minimum targets with 6 pt gaps. Each choice
 has a miniature sheet, a visible name and a pressed state. A short underline
