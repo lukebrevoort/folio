@@ -119,7 +119,8 @@ def end_trial(event, trial):
     metric = trial["begin"]["metric"]
     if status == "completed":
         identity = {"page"} if metric == "first_visible_ink" else IDENTITY
-        fields(event, base | identity | {"signal"})
+        optional = {"archive_sha256"} if metric in ("stroke_save", "reopen") else set()
+        fields(event, base | identity | {"signal"}, optional)
     else:
         fields(event, base | {"reason"})
         require(text(event["reason"]), "An unsuccessful trial needs a reason.")
@@ -186,7 +187,7 @@ def memory_results(session_id, samples, metadata):
 
 
 def process_session(session, capture):
-    fields(session, {"id", "clock", "events"})
+    fields(session, {"id", "clock", "events"}, {"disk_read", "previous_process_exited"})
     clock = session["clock"]
     clocks = {"synthetic": ("synthetic",), "simulator": ("monotonic",), "physical": ("monotonic", "video")}
     require(text(session["id"]) and clock in clocks[capture["source"]],
@@ -231,6 +232,48 @@ def process_session(session, capture):
     ]
 
 
+def reopen_problem(writer, reader, row, writer_trials):
+    """Sessions are ordered process lifetimes. Never compare clocks across them."""
+    if writer is None or reader.get("previous_process_exited") != writer["id"]:
+        return "Need the immediately preceding writer process and confirmation of its exit."
+    events = reader["events"]
+    if ([e["event"] for e in events[:3]] != ["begin", "target", "end"]
+            or any(e["id"] != row["id"] for e in events[:3])
+            or not events[0]["at_ns"] < events[1]["at_ns"] < events[2]["at_ns"]):
+        return "Need a cold, ordered reopen at process start."
+    restored = events[2]
+    page = restored["page"]
+    ids = {e["id"] for e in writer["events"]
+           if e.get("metric") == "stroke_save" and e["page"] == page}
+    if not ids or any(t["status"] != "completed" for t in writer_trials
+                      if t["metric"] == "stroke_save" and t["id"] in ids):
+        return "Need successful saves with no unresolved or unsuccessful edits on this page."
+
+    # The paired workload serializes edits. Never choose a convenient older match.
+    saves = [e for e in writer["events"] if e.get("id") in ids]
+    previous_time, revision = -1, 0
+    for index in range(0, len(saves), 3):
+        start, target, ack = saves[index:index + 3]
+        if (not start["id"] == target["id"] == ack["id"]
+                or not previous_time < start["at_ns"] < target["at_ns"] < ack["at_ns"]
+                or ack["revision"] <= revision):
+            return "Need serialized saves with increasing revisions."
+        previous_time, revision = ack["at_ns"], ack["revision"]
+    if revision != restored["revision"]:
+        return "Reopen differs from the latest acknowledged save."
+
+    disk = writer.get("disk_read")
+    if (not isinstance(disk, dict) or set(disk) != {"page", "revision", "archive_sha256", "at_ns"}
+            or disk["page"] != page or not integer(disk["revision"]) or disk["revision"] != revision
+            or not integer(disk["at_ns"]) or disk["at_ns"] <= writer["events"][-1]["at_ns"]):
+        return "Need an independent matching disk read after the writer observations."
+    digest = ack.get("archive_sha256")
+    if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+            or disk["archive_sha256"] != digest or restored.get("archive_sha256") != digest):
+        return "Need matching archive SHA-256 at acknowledgement, disk read and editable reopen."
+    return None
+
+
 def summarize(trials):
     summary = {}
     for metric in (*LATENCIES, "memory_sampled_peak", "memory_retained_delta"):
@@ -244,9 +287,10 @@ def summarize(trials):
         if latency and n:
             median /= 1_000_000
             p95 /= 1_000_000
+        outcomes = (*OUTCOMES, "not_measured") if metric == "reopen" else OUTCOMES
         summary[metric] = {
             "unit": unit,
-            "counts": {status: sum(row["status"] == status for row in rows) for status in OUTCOMES},
+            "counts": {status: sum(row["status"] == status for row in rows) for status in outcomes},
             "n": n,
             "median": median,
             "p95": p95,
@@ -262,8 +306,17 @@ def build_report(raw):
     require(isinstance(raw["sessions"], list) and raw["sessions"], "At least one session is required.")
     trials = []
     session_ids = set()
+    previous, previous_trials = None, []
     for session in raw["sessions"]:
-        trials.extend(process_session(session, capture))
+        current = process_session(session, capture)
+        for row in current:
+            if row["metric"] == "reopen" and row["status"] == "completed":
+                problem = reopen_problem(previous, session, row, previous_trials)
+                if problem:
+                    row.update(status="not_measured", reason=problem)
+                    del row["value_ns"]
+        trials.extend(current)
+        previous, previous_trials = session, current
         require(session["id"] not in session_ids, "Duplicate session ID.")
         session_ids.add(session["id"])
     return {
