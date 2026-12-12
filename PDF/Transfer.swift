@@ -48,21 +48,30 @@ struct ImportedPDF {
 struct PDFTransfer {
     static let maxPages = 100
     static let maxBytes = 16 * 1024 * 1024
+    // Sum of crop areas at 72 dpi, rounding each edge up. This bounds
+    // nominal page geometry, not the cost of decoding PDF contents.
+    static let maxArea = 64 * 1024 * 1024
     let directory: URL
     let codec: any PDFCodec
     var checkpoint: () throws -> Void = { try Task.checkCancellation() }
 
     private func read(_ url: URL) throws -> Data {
+        try checkpoint()
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard info.isRegularFile == true, let size = info.fileSize, size <= Self.maxBytes else {
+        guard info.isRegularFile == true, let size = info.fileSize,
+              (0...Self.maxBytes).contains(size) else {
             throw TransferError.limit
         }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var bytes = Data()
-        while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty {
+        while true {
             try checkpoint()
-            guard bytes.count + chunk.count <= Self.maxBytes else { throw TransferError.limit }
+            // Probe one extra byte for growth, even at the exact limit.
+            let remaining = size - bytes.count
+            guard let chunk = try handle.read(upToCount: min(65536, remaining + 1)),
+                  !chunk.isEmpty else { break }
+            guard chunk.count <= remaining else { throw TransferError.limit }
             bytes.append(chunk)
         }
         guard bytes.count == size, bytes.starts(with: Data("%PDF-".utf8)),
@@ -93,12 +102,18 @@ struct PDFTransfer {
         let folder = try publish { scratch in
             let file = scratch.appendingPathComponent("source.pdf")
             try bytes.write(to: file, options: .withoutOverwriting)
+            try checkpoint()
             let sheets = try codec.inspect(file)
             guard !sheets.isEmpty else { throw TransferError.invalidPDF }
             guard sheets.count <= Self.maxPages else { throw TransferError.limit }
+            var remaining = Self.maxArea
             for (index, sheet) in sheets.enumerated() {
+                try checkpoint()
                 guard (1...4096).contains(sheet.width), (1...4096).contains(sheet.height),
                       [0, 90, 180, 270].contains(sheet.rotation) else { throw TransferError.invalidPDF }
+                let area = Int(sheet.width.rounded(.up)) * Int(sheet.height.rounded(.up))
+                guard area <= remaining else { throw TransferError.limit }
+                remaining -= area
                 pages.append(.init(id: UUID(), index: index, sheet: sheet))
             }
             try JSONEncoder().encode(pages).write(to: scratch.appendingPathComponent("pages.json"),
@@ -110,6 +125,8 @@ struct PDFTransfer {
 
     func export(_ document: ImportedPDF, order: [UUID], selected: [UUID],
                 ink: [UUID: [InkLine]]) throws -> URL {
+        try checkpoint()
+        // A unique subset of the validated import cannot exceed its area.
         let ids = Set(document.pages.map(\.id))
         let picked = Set(selected)
         guard !picked.isEmpty, picked.count == selected.count, picked.isSubset(of: ids),
@@ -134,8 +151,10 @@ struct PDFTransfer {
         let folder = try publish { scratch in
             guard try read(document.file) == document.snapshot else { throw TransferError.changed }
             let file = scratch.appendingPathComponent("export.pdf")
+            try checkpoint()
             try codec.render(document.file, pages: plan, to: file)
             _ = try read(file)
+            try checkpoint()
             guard try codec.inspect(file) == plan.map(\.frame) else { throw TransferError.verification }
         }
         return folder.appendingPathComponent("export.pdf")

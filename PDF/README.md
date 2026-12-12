@@ -8,7 +8,7 @@ On a serial worker, give `PDFTransfer` a trusted private directory and `QuartzCo
 
 Call `export` with a full permutation of those IDs in notebook order, a nonempty unique subset and synthetic blue lines by ID. Selection order is ignored. Coordinates start at the displayed crop's top left in points. The export draws the selected page backgrounds and lines onto upright pages in a fresh package. This models one imported document. It makes no guarantees for forms, annotations, signatures, links, mixed notebooks or editable PencilKit ink.
 
-Inputs and published PDFs are limited to 16 MiB and 100 pages. Each crop dimension must be 1–4096 points. Only quarter turns and up to 1,000 finite in-bounds lines per exported page are accepted. The worker reopens the output to check its page count, geometry and orientation. Content verification is a separate test. A final cancellation check precedes renaming the pending directory. Errors attempt cleanup of only that operation's scratch directory. Process termination may leave an unpublished pending directory.
+Inputs and published PDFs are limited to 16 MiB and 100 pages. Each crop dimension must be 1–4096 points. The entire import must fit 67,108,864 square points summed across crops after rounding each edge up. This provisional limit accommodates 100 US Letter pages. Export can only select a unique subset of those same pages. Only quarter turns and up to 1,000 finite in-bounds lines per exported page are accepted. The worker reopens the output to check its page count, geometry and orientation. Content verification is a separate test. A final cancellation check precedes renaming the pending directory. Errors attempt cleanup of only that operation's scratch directory. Process termination may leave an unpublished pending directory.
 
 ## Reproduce with synthetic data
 
@@ -20,6 +20,13 @@ bash PDF/Tests/run.sh
 
 Linux uses a test-only PyMuPDF codec. macOS uses Core Graphics. Both generate five pages, select four and compare Poppler renders of the output against source indices 3, 0, 2, 1 at 72 dpi. All four rotations have offset crops. The check expects blue ink at each planned position and identical pixels outside the ink masks. Investigate any Quartz font or raster differences before activation. Rejection tests compare the published tree, synthetic note sentinel and input bytes. The sentinel tests isolation only.
 
+### Acceptance cases
+
+- Accept 16,777,216 bytes, 100 pages and four 4096 × 4096 crops in separate fixtures. Reject one extra byte before codec inspection, a 101st page before enumerating pages in the test codec, and one additional 1 × 1 crop before publication. Reads request at most the remaining declared bytes plus one growth probe.
+- Reject a truncated input before inspection and a malformed PDF with intact header and EOF during inspection. No rejected input should reach rendering.
+- Cancel after import inspection, before drawing, after drawing and after export verification. Inject a partial write and a readable but incorrect export. Every refusal must preserve the original and the baseline private tree, including the absence of pending directories.
+- Expect 25 PASS lines including the rotated pixel comparison on Linux. The test codec and Swift checks cannot establish when Quartz parses, allocates or draws.
+
 ## Before connecting Exact
 
 1. On a development Mac run the suite above and type-check the iPad adapter.
@@ -28,6 +35,6 @@ Linux uses a test-only PyMuPDF codec. macOS uses Core Graphics. Both generate fi
    xcrun --sdk iphonesimulator swiftc -typecheck -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator PDF/Transfer.swift PDF/QuartzCodec.swift
    ```
 
-2. Bound decompression, memory, rendering time and output during generation. Today output size is checked after rendering. Parser acceptance varies for damaged PDFs. Keep arbitrary Files input disabled pending resource and malformed-document testing.
+2. Confirm on Apple hardware that page-count rejection precedes page traversal and aggregate rejection precedes any draw. The area limit does not measure embedded images, vector complexity or actual memory. Bound decompression, memory, rendering time and output during generation. Today output size is checked after rendering. Parser acceptance varies for damaged PDFs. Keep arbitrary Files input disabled pending resource and malformed-document testing.
 3. For a future Exact import action, flush pending edits and capture the notebook ID and revision. Use the system picker, balance security-scoped access and coordinate the read with NSFileCoordinator off the main thread. Copy into private Application Support. Revalidate the revision before explicitly attaching the package in a notebook transaction. Add validated reopen and recovery for abandoned packages first. Never open the provider URL for writing.
 4. For export, capture stable page IDs and revision, convert page-local ink independently of viewport zoom and guard against stale completions. Share only the new export. Exercise picker cancellation, low disk, background interruption, retry, rotation and relaunch in Simulator and on iPad. Check Pencil alignment on all four crops and verify the original, existing notes and editable strokes survive.
