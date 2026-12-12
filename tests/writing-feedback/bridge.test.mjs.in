@@ -1,0 +1,24 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { answer } from '../app.ts';
+
+test('origin identity survives transport replay, untagged and retry payloads stay unchanged', async () => {
+  const calls = [];
+  const native = { available: true, later(request) { calls.push(request); return { ok: true }; } };
+  const send = (op, page, ...identity) =>
+    answer('write', [op, page, '#123456', 3, [], [], ...identity], null, null, native);
+  const identity = ['mount', 9, 'A'];
+  const saved = { op: 'saveTool', page: 'A', tool: { color: '#123456', width: 3, custom: [], recents: [] } };
+  await send('saveTool', 'A');
+  await send('saveTool', 'A', ...identity);
+  await send('openPage', 'B', 'mount', 10, 'A');
+  await send('saveTool', 'A', ...identity);
+  await send('retry', 'A', ...identity);
+  await send('saveTool', 'A', 'mount', Number.MAX_SAFE_INTEGER + 1, 'A');
+  const meta = { feedbackSession: 'mount', feedbackCommand: '9', feedbackSource: 'A', feedbackAttempt: 'initial' };
+  assert.deepEqual(calls, [
+    saved, { ...saved, ...meta },
+    { op: 'openPage', page: 'B', ...meta, feedbackCommand: '10' },
+    { ...saved, ...meta }, { op: 'retry', page: 'A' }, saved,
+  ]);
+});

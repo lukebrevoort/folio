@@ -26,7 +26,7 @@ struct Check {
         var number = 0
         @MainActor func identity(_ attempt: String = "initial") -> [String: Any] {
             number += 1
-            return ["feedbackSession": feedback.session, "feedbackCommand": String(number), "feedbackAttempt": attempt]
+            return ["feedbackSource": book.active!.uuidString, "feedbackSession": feedback.session, "feedbackCommand": String(number), "feedbackAttempt": attempt]
         }
         @MainActor func begin(_ op: String, _ page: UUID) -> WritingFeedback.Command? {
             let ticket = feedback.admit(op, page: page, active: book.active, mounted: true, request: identity())
@@ -46,9 +46,14 @@ struct Check {
         feedback.committed(untagged, in: book, mounted: true)
         precondition(ticks == 0 && PenSettings(request: book.state(saving: false)["tool"])?.color == "#224466")
         let previousSession = identity()
+        let oldScope = feedback.session
+        mount.updateFeedback(on, session: oldScope)
+        precondition(mount.confirmedFeedbackPath.allowed)
         let replaced = begin("saveTool", b)
         mount.attach(second)
         mount.detach(first)
+        mount.updateFeedback(on, session: oldScope)
+        precondition(!mount.confirmedFeedbackPath.allowed)
         try book.updateTool(tool("#998877", 3.35))
         feedback.committed(replaced, in: book, mounted: true)
         precondition(ticks == 0, "replaced surface pulsed")
@@ -78,7 +83,18 @@ struct Check {
         }
         try book.updateTool(tool("#998877", 3.35))
         print("PASS replacement, old session, missing identity, retry, replay, background, non-key and multi-scene")
-        let color = begin("saveTool", b)
+        let latestColor = identity()
+        let color = admit(latestColor)
+        feedback.begin(color, in: book)
+        precondition(admit(latestColor) == nil)
+        precondition(admit(previousSession) == nil)
+        var wrongSource = identity()
+        wrongSource["feedbackSource"] = a.uuidString
+        precondition(admit(wrongSource) == nil)
+        var malformed = identity()
+        malformed["feedbackCommand"] = "9007199254740992"
+        precondition(admit(malformed) == nil)
+        precondition(admit(replay) == nil)
         precondition(ticks == 0)
         try book.updateTool(tool("#1122AA", 3.35))
         feedback.committed(color, in: book, mounted: true)
@@ -116,10 +132,14 @@ struct Check {
         let page = begin("openPage", a)
         try book.select(a)
         feedback.committed(page, in: book, mounted: false)
+        var delayed = replay
+        delayed["feedbackSource"] = a.uuidString
+        precondition(feedback.admit("saveTool", page: a, active: a, mounted: true, request: delayed) == nil)
         precondition(ticks == 2)
         feedback.visible(a)
         feedback.visible(a)
         precondition(ticks == 3)
+        print("PASS stale and duplicate deliveries preserve newer toolbar and page acknowledgements")
         let away = begin("openPage", b)
         try book.select(b)
         feedback.committed(away, in: book, mounted: false)
