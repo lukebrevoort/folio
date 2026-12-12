@@ -18,7 +18,7 @@ if [[ $(uname -s) == Linux ]]; then
   sed 's/^import Darwin/import Glibc/' "$sources/PageStore.swift" > "$scratch/linux.swift"
   mv "$scratch/linux.swift" "$sources/PageStore.swift"
 fi
-for fixture in tests/ink/InkPagesCheck.swift tests/viewport/TurnCheck.swift; do
+for fixture in tests/ink/InkPagesCheck.swift tests/viewport/TurnCheck.swift tests/viewport/StaleTurnCheck.swift; do
   swiftc -module-cache-path "$scratch/cache" -swift-version 5 -warnings-as-errors \
     "$sources/"{PageStore,InkNotebook,InkPages,InkNavigation,PageSwipe,PaperViewport,WriterViewport}.swift \
     "$fixture" -o "$scratch/check"

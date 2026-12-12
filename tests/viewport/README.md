@@ -17,6 +17,8 @@ On iPad, mark an off-center landmark, zoom around it, pan while zoomed, rotate a
 
 The module uses the initial usable canvas size per mounted page, expanded for positive legacy ink extents. It keeps viewport state in memory. It does not infer persisted paper dimensions or rewrite drawing coordinates. The template underlay must use the same scale and offset. UIKit supplies focal zoom and direct-touch classification. Actual palm rejection and stroke delivery need physical verification.
 
-## Other staging owners
+## Staging and stale turns
 
-Any additional staging path that copies the app by filename must also call `bash scripts/stage-viewport.sh "$stage"` with the staged root. This includes the separate Xcode project preparation path. A controls-only test that copies app.contract needs `Viewport/Writer/controls.contract` at the same relative path. The native feedback harness can call the helper with `"$scratch"` after copying app.contract.
+Organizer preparation and the native feedback harness call `bash scripts/stage-viewport.sh` with the staged root. Include the same helper in future filename-based copies of the writer.
+
+`StaleTurnCheck.swift` interrupts, cancels, resizes or switches A → B → A before selection and again during destination validation. All eight attempts must leave A selected. Fresh left and right turns each work once and both archives must survive reopening. On device, check that normal recognizer reset and the turn's own input lock allow a valid release, while removal or resize during loading prevents a turn.

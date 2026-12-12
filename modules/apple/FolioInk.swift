@@ -207,7 +207,7 @@ final class FolioInkModule: ExactModule {
         source.capture()
         guard notebook?.pages.pendingPageIDs.isEmpty == true else { return }
         inputLocks += 1
-        source.updateInput()
+        source.updateInput(preservingReleasedTurn: true)
         enqueue { [self] result in
             defer {
                 inputLocks -= 1
@@ -218,7 +218,8 @@ final class FolioInkModule: ExactModule {
             // A detached canvas, competing operation or late stroke invalidates this turn.
             _ = try? await navigation.select(turn, in: notebook, validate: { _ = try decodeDrawing($0) }) {
                 guard !self.closed, self.inputLocks == 1, self.surface === source,
-                      source.navigation === navigation, source.canvasMounted, source.allowsTransition else { return false }
+                      source.navigation === navigation, source.canvasMounted, source.allowsTransition,
+                      source.bounds.size == navigation.writer.viewport.frame.size else { return false }
                 source.capture()
                 return true
             }
@@ -320,7 +321,10 @@ private final class PageContact: UIGestureRecognizer {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
 
     override func reset() {
-        if let owner, view === owner.currentCanvas { owner.cancelFinger() }
+        // Normal reset follows release. Only cancel contacts still tracked by this canvas.
+        if let owner, view === owner.currentCanvas, owner.navigation?.trackingFinger == true {
+            owner.cancelFinger()
+        }
         finger = nil
         super.reset()
     }
@@ -414,10 +418,10 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         updateInput()
     }
 
-    func updateInput() {
+    func updateInput(preservingReleasedTurn: Bool = false) {
         let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
-            if canvas?.isUserInteractionEnabled == true { stopNavigation() }
+            if !preservingReleasedTurn && canvas?.isUserInteractionEnabled == true { stopNavigation() }
             capture()
             canvas?.resignFirstResponder()
         }

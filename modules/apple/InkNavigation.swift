@@ -6,6 +6,7 @@ struct SavedInk: PageSwipeEdit {
     let pageID: UUID
     let session: UUID
     let revision: UInt64
+    let selectionGeneration: UUID
 }
 
 @MainActor
@@ -13,6 +14,8 @@ final class InkNavigation {
     typealias Writer = WriterViewport<SavedInk>
     struct Turn {
         fileprivate let id = UUID()
+        // WriterViewport rotates its ticket on layout changes and interruptions.
+        let layoutTicket: String
         let source: SavedInk
         let destination: UUID
     }
@@ -22,6 +25,7 @@ final class InkNavigation {
     let order: [UUID]
     private var finger: PageSwipe<SavedInk>.Token?
     private var issued: UUID?
+    private var selecting = false
     var trackingFinger: Bool { finger != nil }
     private var started: SavedInk?
 
@@ -36,7 +40,8 @@ final class InkNavigation {
         guard notebook.active == id, order == notebook.orderedPageIDs,
               notebook.pages.pendingPageIDs.isEmpty,
               let page = notebook.pages.snapshot(for: id), !page.pending else { return nil }
-        return SavedInk(pageID: id, session: session, revision: page.revision)
+        return SavedInk(pageID: id, session: session, revision: page.revision,
+                        selectionGeneration: notebook.selectionGeneration)
     }
 
     func begin(_ point: CGPoint, in notebook: InkNotebook) {
@@ -49,16 +54,21 @@ final class InkNavigation {
     }
 
     func cancelFinger() {
+        issued = nil
         if finger != nil { writer.interrupt() }
         finger = nil
         started = nil
     }
 
     func release(_ point: CGPoint, in notebook: InkNotebook) -> Turn? {
-        defer { cancelFinger() }
         guard let finger, let started, saved(notebook) == started,
-              let destination = writer.releaseSwipe(finger, at: point, contact: .finger) else { return nil }
-        let turn = Turn(source: started, destination: destination)
+              let destination = writer.releaseSwipe(finger, at: point, contact: .finger) else {
+            cancelFinger()
+            return nil
+        }
+        self.finger = nil
+        self.started = nil
+        let turn = Turn(layoutTicket: writer.ticket, source: started, destination: destination)
         issued = turn.id
         return turn
     }
@@ -66,12 +76,20 @@ final class InkNavigation {
     /// Called under the module's input lock and serial operation queue. Recheck after I/O.
     func select(_ turn: Turn, in notebook: InkNotebook, validate: (Data) throws -> Void,
                 stillCurrent: () -> Bool) async throws -> Bool {
-        guard issued == turn.id else { return false }
-        issued = nil
-        guard saved(notebook) == turn.source, stillCurrent() else { return false }
+        guard !selecting, issued == turn.id else { return false }
+        selecting = true
+        defer {
+            selecting = false
+            if issued == turn.id { issued = nil }
+        }
+        func current() -> Bool {
+            stillCurrent() && issued == turn.id && writer.ticket == turn.layoutTicket &&
+                saved(notebook) == turn.source
+        }
+        guard current() else { return false }
         let target = try await notebook.pages.open(turn.destination)
         try validate(target.archive)
-        guard stillCurrent(), saved(notebook) == turn.source else { return false }
+        guard current() else { return false }
         try notebook.select(turn.destination)
         return true
     }
