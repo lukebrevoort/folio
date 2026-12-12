@@ -1,0 +1,21 @@
+component WriterZoom
+  props
+    ticket: string
+    magnification: number
+    disabled: bool
+    request: action
+
+  derive unavailable = disabled or ticket.trim() == "" or magnification < 1 or magnification > 8
+  derive fitted = magnification == 1
+
+  action changeZoom(command: string)
+    if not unavailable
+      if (command == "in" and magnification < 8) or ((command == "out" or command == "fit") and not fitted)
+        request(ticket, command)
+
+  view
+    row gap=4 align-items="center" flex-wrap="wrap" testId="writer-zoom"
+      button "−" press=changeZoom("out") aria-label="Zoom out" disabled=(unavailable or fitted) min-width=44 min-height=44 testId="zoom-out"
+      text `${(magnification * 100).toFixed(0)}%` testId="zoom-level" aria-label=`Zoom ${(magnification * 100).toFixed(0)} percent of fit`
+      button "+" press=changeZoom("in") aria-label="Zoom in" disabled=(unavailable or magnification >= 8) min-width=44 min-height=44 testId="zoom-in"
+      button "Fit" press=changeZoom("fit") aria-label="Fit page" disabled=(unavailable or fitted) min-width=44 min-height=44 testId="zoom-fit"
