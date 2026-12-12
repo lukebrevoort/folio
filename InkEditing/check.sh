@@ -9,5 +9,5 @@ if [[ $(uname -s) == Linux ]]; then
   store="$d/PageStore.swift"
 fi
 swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$d/cache" "$store" \
-  InkEditing/{InkEditor,PencilArchive,Tests/Check}.swift -o "$d/check"
+  InkEditing/{InkEditor,PencilArchive,PrecisionEraser,Tests/PrecisionCheck,Tests/Check}.swift -o "$d/check"
 "$d/check"
