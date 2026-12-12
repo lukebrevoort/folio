@@ -20,6 +20,77 @@ accepts no arguments. The Bash runner accepts zero arguments or one of
 `--smoke`, `--demo`, `--build-only` and calls the helper before staging. Other
 boot commands do not automatically run this check.
 
+## Opt-in launch of an already staged iPad Simulator app
+
+For a **prebuilt** Folio Simulator bundle from a trusted, separate staging
+step, use this command in a disposable verification checkout on the Mac.
+Supply the absolute bundle path and compatible full runtime and device type IDs
+from the host. Check the plan first, then omit `--dry-run` for one local job.
+
+```sh
+python3 -I -B verification/staged_launch.py --app "$FOLIO_SIM_APP" \
+  --runtime "$IOS_RUNTIME_ID" --device-type "$IPAD_DEVICE_TYPE_ID" --dry-run
+```
+
+Dry-run checks argument syntax only. It takes no lock, creates no device and
+makes no host observation. An actual run locks this checkout's script and
+uses a new private simctl device set and a newly created, initially shutdown
+iPad. It ignores EXACT_SIM and never adopts an already running device.
+The lock serializes this checkout only. Coordinate other Mac work separately.
+
+Two healthy readings five seconds apart precede creation. Both must pass.
+After bootstatus finishes and the device reports Booted, four consecutive
+healthy samples span at least 15 seconds before install. For example, on eight
+CPUs, readiness at +10 with load 4.67 followed by 14.47 at +15 stops before
+install. The load cutoff is 12. Installation is followed by a fresh healthy
+pair before launch. Each interval allows two seconds of sampling overhead.
+There is no recovery retry. Resource, timing, device and path checks fail
+closed. Mount checks compare device and inode at sample times. They cannot
+detect a transient change that restores identical identities between reads.
+
+Use only an already trusted, standalone app with regular files and directories.
+The initial bundle ID must be Folio or its synthetic demo. The runner records
+relative names, executable bits and SHA-256 file digests. It rechecks both
+the source and a separate read-only copy before install. Only the private
+copy is handed to simctl. Linked files and special entries are refused.
+This detects drift from the supplied input. It does not establish build
+provenance or protect against a privileged process or another process with
+the same account deliberately changing the private copy or its permissions.
+Use an isolated account and trusted temporary storage.
+
+The CLI holds the private set directory open across creation. Immediately after
+creation it opens the UUID and data directories relative to their pinned parents
+without following symlinks. Both must exist before the first roster query.
+The CLI refuses missing or ambiguous anchors without booting or deleting.
+On an authorized Mac, first verify that the chosen CoreSimulator version creates
+both directories at this point, keeps their identities stable across boot and
+shutdown, and supports deletion with open directory descriptors. These are
+unverified prerequisites. Do not defer anchoring to a later roster or boot.
+
+Before boot the sole device record must match the created ID, name, runtime,
+type, state and canonical private data directory. The directory identities
+are checked again before install, launch, shutdown and deletion. An initially
+refused device is never adopted or deleted. Later identity loss permanently
+stops cleanup commands. A successful deletion requires a confirming empty
+roster with the requested runtime present. `CLEANUP_CONFIRMED` records this
+device check. `CLEANUP_UNCONFIRMED` takes precedence over a host refusal
+or launch acknowledgement and exits 1.
+
+Exit 75 (`HOST_BLOCKED`) gives no app verdict. A post-install refusal can
+leave an installed app until cleanup. Exit 1 includes unsuccessful install or
+launch, interruption or unconfirmed deletion. Exit 0 only confirms a launch
+PID on the disposable device. No driver runs. Each simctl command has a
+deadline, including 90 seconds for readiness. Shutdown and deletion target
+only the created UUID in its private set. A retained set may contain metadata.
+On interrupted creation or uncertain cleanup inspect the private job before
+another attempt. Do not shut down unrelated devices.
+
+The pinned Exact builder can boot or install internally, including its fast
+run path. This command bypasses the builder and does not protect separate
+builds, `scripts/run-ios.sh`, or other manual launches. Keep the manual
+preboot procedure above for those paths. To run synthetic checks on Linux
+or macOS use `python3 -B -m unittest discover -s verification -p test_staged_launch.py`.
+
 ## Run Folio’s writing pilot
 
 The runner needs Python 3.10+, Bash, and Git. For the portable lane, use a clean checkout of the [pinned Exact revision](../docs/verification.md), the pinned Cargo and Bun versions, Swift with Foundation, and Chromium. Prepare Exact’s browser build dependencies in the Exact checkout, including the Rust WASM target and the locked Cargo dependencies. These commands assume the toolchain is on PATH.
