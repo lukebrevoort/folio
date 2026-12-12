@@ -8,6 +8,6 @@ if [[ $(uname -s) == Linux ]]; then
   sed 's/^import Darwin$/import Glibc/' "$store" > "$d/PageStore.swift"
   store="$d/PageStore.swift"
 fi
-swiftc -swift-version 5 -warnings-as-errors -module-cache-path "$d/cache" "$store" \
+swiftc "$@" -swift-version 5 -warnings-as-errors -module-cache-path "$d/cache" "$store" \
   InkEditing/{InkEditor,PencilArchive,PrecisionEraser,Tests/PrecisionCheck,Tests/Check}.swift -o "$d/check"
 "$d/check"

@@ -41,6 +41,7 @@ private enum Lines: StrokeArchive {
 }
 
 func precisionChecks(_ store: isolated PageStore, root: URL) throws {
+    try tangentChecks(store, root: root)
     typealias Editor = InkEditor<Lines>
     let editor = Editor(store: store)
     let trail = [CGPoint(x: 4, y: 4), CGPoint(x: 6, y: 5), CGPoint(x: 6, y: 5),
@@ -170,4 +171,61 @@ func precisionChecks(_ store: isolated PageStore, root: URL) throws {
     check(h.revision == 0, "failed erase added undo")
     check(try store.load(b.id).ink == b.ink, "failed erase changed bytes")
     print("PASS write refusal preserves original archive and history")
+}
+
+private func tangentChecks(_ store: isolated PageStore, root: URL) throws {
+    typealias Editor = InkEditor<Lines>
+    let editor = Editor(store: store)
+    let r: CGFloat = 0.7
+    var cases = 0
+    for base: CGFloat in [10, -14, 0.25, -4.25, 1_000_000_000, -1_000_000_004, -49.2, 45.2] {
+        for vertical in [false, true] {
+            for low in [true, false] {
+                // Swap axes and reflect the approach, including across negative coordinates.
+                func point(_ axis: CGFloat, _ along: CGFloat = 0) -> CGPoint {
+                    vertical ? CGPoint(x: along, y: axis) : CGPoint(x: axis, y: along)
+                }
+                let rect = CGRect(origin: point(base, -4), size: vertical
+                    ? CGSize(width: 8, height: 4) : CGSize(width: 4, height: 8))
+                let edge = low ? base : base + 4
+                // Independently rounded decimal inputs can disagree in both frames.
+                let center: CGFloat
+                if low && base == -49.2 { center = -49.9 }
+                else if !low && base == 45.2 { center = 49.9 }
+                else { center = low ? edge - r : edge + r }
+                let samples = [-2, 2].map { Sample(point: point(base + 2, CGFloat($0)), width: 4,
+                                                   pressure: 0.4, time: Double($0 + 2)) }
+                let stroke = Line(color: "blue", samples: samples, bounds: rect)
+                let page = try store.create(ink: Data([32]) + Lines.write([stroke]))
+                let url = root.appendingPathComponent(page.id.uuidString + ".folio-page")
+                let before = try Data(contentsOf: url)
+                var h = try editor.open(page.id, store: store)
+                h = try editor.apply(.erasePath([point(center)], halfWidth: r), using: h, store: store)
+                let unchanged = try Data(contentsOf: url) == before
+                let tangentRevision = h.revision
+                // Sixteen local spacings are tiny at page scale and still resolvable at board scale.
+                let depth = 16 * max(edge.ulp, center.ulp, r.ulp)
+                let inward = low ? center + depth : center - depth
+                do {
+                    h = try editor.apply(.erasePath([point(inward)], halfWidth: r), using: h, store: store)
+                } catch InkEditError.refused {
+                    fatalError("tangent at \(center) changed file=\(!unchanged), revision=\(tangentRevision), blocked real erase")
+                }
+                check(unchanged && tangentRevision == 0, "decimal tangent changed archive")
+                let edited = try store.load(page.id)
+                let result = try Lines.read(edited.ink)
+                check(edited.revision == 1 && result.count == 1 && result[0].samples == samples, "shallow edit")
+                check(!result[0].visible(point(low ? edge + depth / 2 : edge - depth / 2)), "lost real overlap")
+                check(result[0].visible(point(low ? edge + depth * 2 : edge - depth * 2)), "oversized cut")
+                h = try editor.apply(.undo, using: h, store: store)
+                check(try store.load(page.id).ink == page.ink, "decimal undo")
+                h = try editor.apply(.undo, using: h, store: store)
+                check(h.revision == 2, "decimal tangent added undo")
+                try editor.apply(.redo, using: h, store: store)
+                check(try store.load(page.id).ink == edited.ink, "decimal redo")
+                cases += 1
+            }
+        }
+    }
+    print("PASS \(cases) four-sided decimal tangencies followed by shallow edits, undo and redo")
 }
