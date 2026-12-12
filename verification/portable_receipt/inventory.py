@@ -15,17 +15,48 @@ from suite_results import test_count
 APPLE = dict.fromkeys(("xcode_build", "pencilkit_archive", "simulator_reopen"), "not-run")
 FILES = {"exact": "exact.log", "ink": "ink.log", "performance": "performance.json"}
 INK = [
-    "PASS local reopen preserves both page identities, revisions, and archives",
-    "PASS failed page publication has no ghost page on retry or reopen",
-    "PASS Exact state payload preserves ordered pages, selection, and pen settings",
-    "PASS late callback bytes block navigation until saved",
     "PASS A/B isolation and page-local undo",
     "PASS failed latest write stays pending, rejects stale work, and recovers on retry",
+    "PASS local reopen preserves both page identities, revisions, and archives",
+    "PASS Exact state payload preserves ordered pages, selection, and pen settings",
+    "PASS failed page publication has no ghost page on retry or reopen",
+    "PASS late callback bytes block navigation until saved",
 ]
 
 
 def decode(data):
     return json.loads(data, object_pairs_hook=unique_object)
+
+
+def exact_controls(lines):
+    # check-exact.sh prints these records once, in order, before the Bun suite.
+    positives = [i for i, line in enumerate(lines) if line.strip().startswith("Folio diagnostics:")]
+    exits = [i for i, line in enumerate(lines) if line.strip().startswith("Malformed Contract exit status:")]
+    plans = [i for i, line in enumerate(lines) if line.rstrip().endswith("folio.plan")]
+    if len(positives) != 1:
+        return False
+    start = positives[0]
+    if plans != [start + 1] or exits != [start + 2] or start + 3 >= len(lines):
+        return False
+    if (lines[start] != "Folio diagnostics: []"
+            or not re.fullmatch(r"[a-f0-9]{64}  .*/folio\.plan", lines[start + 1])
+            or lines[start + 2] != "Malformed Contract exit status: 1"):
+        return False
+    if any(i != start + 3 and re.search(r'"id"\s*:', line) for i, line in enumerate(lines)):
+        return False
+    try:
+        diagnostics = decode(lines[start + 3])
+    except ValueError:
+        return False
+    if not isinstance(diagnostics, list):
+        return False
+    ids = set()
+    for item in diagnostics:
+        if (not isinstance(item, dict) or item.get("severity") != "error"
+                or not isinstance(item.get("id"), str)):
+            return False
+        ids.add(item["id"])
+    return "syntax-expected-name" in ids and "analyze-ambient-api" not in ids
 
 
 def complete(name, data):
@@ -36,13 +67,10 @@ def complete(name, data):
     if name == "ink":
         return log.splitlines() == INK
     summary = decode((ROOT / "folio.json").read_bytes())["suites"]["exact"]["test_summary"]
+    lines = log.splitlines()
     return (test_count(log, summary) is not None
-            and "Folio diagnostics: []" in log.splitlines()
-            and re.search(r"^[a-f0-9]{64}  .*/folio\.plan$", log, re.M)
-            and "Malformed Contract exit status: 1" in log.splitlines()
-            and '"id":"syntax-expected-name"' in log
-            and '"id":"analyze-ambient-api"' not in log
-            and all("Parsed native test: " + path.name in log.splitlines()
+            and exact_controls(lines)
+            and all("Parsed native test: " + path.name in lines
                     for path in (ROOT.parent / "tests/native").glob("*.test.contract")))
 
 

@@ -1,4 +1,4 @@
-"""Offline CLI tests and example rendering. All logs except the reporter are invented."""
+"""Offline CLI tests and example rendering. Replay independent Linux producer captures."""
 
 import hashlib
 import json
@@ -17,18 +17,13 @@ EXPECTED = {"commit": "1bd8d4360f9fa5d94f2d55b1d3efb65686e95fd9",
 
 
 def sample(directory):
-    names = json.loads((inv.ROOT / "folio.json").read_text())["suites"]["exact"]["test_summary"]["names"]
-    exact = ["Folio diagnostics: []", "0" * 64 + "  /tmp/folio.plan",
-             "Malformed Contract exit status: 1", '{"id":"syntax-expected-name"}',
-             "Parsed native test: ink.test.contract", "Parsed native test: mount.test.contract",
-             "bun test v1.4.2", "tests/bridge.test.mjs:",
-             *["(pass) " + name for name in names], "4 pass", "0 fail", "Ran 4 tests across 1 file."]
+    exact = (HERE / "fixtures/exact.txt").read_bytes()
+    ink = (HERE / "fixtures/ink.txt").read_bytes()
     performance = subprocess.check_output([
         sys.executable, "-I", "-B", inv.ROOT / "performance/report.py",
         inv.ROOT / "performance/synthetic.json"])
     rows = {}
-    for name, data in {"exact": "\n".join(exact).encode(), "ink": "\n".join(inv.INK).encode(),
-                       "performance": performance}.items():
+    for name, data in {"exact": exact, "ink": ink, "performance": performance}.items():
         (directory / inv.FILES[name]).write_bytes(data)
         rows[name] = dict(EXPECTED, exit=0, sha256=hashlib.sha256(data).hexdigest())
     return {"schema": 1, "apple": inv.APPLE.copy(), "portable": rows}
@@ -62,6 +57,35 @@ class Inventory(unittest.TestCase):
         for row in result["portable"].values():
             self.assertEqual(row["issues"], [])
 
+    def check_bad_log(self, name, lines):
+        data = ("\n".join(lines) + "\n").encode()
+        (self.directory / inv.FILES[name]).write_bytes(data)
+        self.rows[name]["sha256"] = hashlib.sha256(data).hexdigest()
+        row = self.review()["portable"][name]
+        self.assertEqual(row["issues"], ["incomplete output"])
+
+    def test_ink_order(self):
+        lines = (self.directory / "ink.log").read_text().splitlines()
+        self.check_bad_log("ink", lines[::-1])
+
+    def test_conflicting_records(self):
+        lines = (self.directory / "exact.log").read_text().splitlines()
+        for extra in ('Folio diagnostics: [{"severity":"error"}]',
+                      '[{"id":"analyze-ambient-api","severity":"error"}]',
+                      "Malformed Contract exit status: 0",
+                      "0" * 64 + "  /other/folio.plan"):
+            with self.subTest(extra=extra):
+                self.check_bad_log("exact", lines + [extra])
+
+    def test_malformed_diagnostics(self):
+        lines = (self.directory / "exact.log").read_text().splitlines()
+        i = lines.index("Malformed Contract exit status: 1") + 1
+        for bad in ('noise "id":"syntax-expected-name"', '{"id":"syntax-expected-name"}',
+                    '[{"id":"syntax-expected-name","severity":"warning"}]',
+                    lines[i][:-1] + ',{"id": "analyze-ambient-api","severity":"error"}]'):
+            with self.subTest(bad=bad):
+                self.check_bad_log("exact", lines[:i] + [bad] + lines[i + 1:])
+
     def test_missing_manifest(self):
         self.manifest = None
         self.assertIn("missing or malformed manifest", self.review()["issues"])
@@ -84,7 +108,7 @@ class Inventory(unittest.TestCase):
     def test_incomplete_even_with_matching_digest(self):
         for name, filename in inv.FILES.items():
             path = self.directory / filename
-            data = b"{}" if name == "performance" else path.read_bytes().rsplit(b"\n", 1)[0]
+            data = b"{}" if name == "performance" else path.read_bytes().rstrip().rsplit(b"\n", 1)[0]
             path.write_bytes(data)
             self.rows[name]["sha256"] = hashlib.sha256(data).hexdigest()
         for row in self.review()["portable"].values():

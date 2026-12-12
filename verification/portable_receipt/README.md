@@ -7,8 +7,12 @@ python3 -I -B verification/portable_receipt/test_inventory.py
 ```
 
 This runs CLI controls and prints a synthetic example. It actually runs the
-performance reporter on the checked-in invented trace. The Exact and Swift logs
-are test doubles. The example IDs describe the reference revision only.
+performance reporter on the checked-in invented trace. The fixtures replay independent Linux
+captures of the two shell commands below at 1bd8d436. The ink output matched
+a second run byte for byte. The Exact capture omits the harness command echo
+and replaces the source and temporary directory prefixes with /source and
+/tmp/build. The fixture logs stay independent of parser constants. The example
+manifest uses a synthetic run ID and regenerates the digests locally.
 No app build, timing measurement or native result follows from this example.
 
 ## Reviewing a private Linux run
@@ -51,6 +55,12 @@ Keep a failed row with its exit code even if the file is missing.
   "apple": {"xcode_build": "not-run", "pencilkit_archive": "not-run", "simulator_reopen": "not-run"}
 }
 ```
+
+The checker expects one contiguous Exact control block with one empty
+positive diagnostic list, one plan checksum and one malformed exit of 1.
+The next line must decode to a JSON error array containing syntax-expected-name
+and excluding analyze-ambient-api. A checksum in a log does not establish
+that the plan itself was delivered or that its bytes match.
 
 Review both top-level and per-file issues. Successful rendering exits zero
 even for missing evidence or a producer error. The report retains each valid

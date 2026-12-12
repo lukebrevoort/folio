@@ -1,0 +1,6 @@
+PASS A/B isolation and page-local undo
+PASS failed latest write stays pending, rejects stale work, and recovers on retry
+PASS local reopen preserves both page identities, revisions, and archives
+PASS Exact state payload preserves ordered pages, selection, and pen settings
+PASS failed page publication has no ghost page on retry or reopen
+PASS late callback bytes block navigation until saved
