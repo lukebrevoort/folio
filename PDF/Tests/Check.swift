@@ -34,6 +34,24 @@ struct FixtureCodec: PDFCodec {
 }
 #endif
 
+final class RecordingCodec: PDFCodec {
+    let base: any PDFCodec
+    var inspections = 0
+    var renders = 0
+
+    init(_ base: any PDFCodec) { self.base = base }
+
+    func inspect(_ file: URL) throws -> [PDFSheet] {
+        inspections += 1
+        return try base.inspect(file)
+    }
+
+    func render(_ source: URL, pages: [OutputSheet], to output: URL) throws {
+        renders += 1
+        try base.render(source, pages: pages, to: output)
+    }
+}
+
 struct FaultCodec: PDFCodec {
     let base: any PDFCodec
     let interrupt: Bool
@@ -65,7 +83,8 @@ enum Check {
         #else
         let codec = QuartzCodec()
         #endif
-        let transfer = PDFTransfer(directory: directory, codec: codec)
+        let recording = RecordingCodec(codec)
+        let transfer = PDFTransfer(directory: directory, codec: recording)
         let doc = try transfer.copyIn(source)
         let ids = doc.pages.map(\.id)
         precondition(doc.file != source && ids.count == 5 && Set(ids).count == 5)
@@ -80,6 +99,7 @@ enum Check {
         let order = [3, 0, 4, 2, 1].map { ids[$0] }
         let output = try transfer.export(doc, order: order, selected: Array(ids.prefix(4)), ink: ink)
         precondition(output != doc.file && output != source)
+        precondition(recording.inspections == 2 && recording.renders == 1)
         print("PASS private import, manifest and selected export")
         func snapshot() throws -> [String: Data] {
             var files = [String: Data]()
@@ -91,6 +111,17 @@ enum Check {
             files["note"] = try Data(contentsOf: note)
             files["source"] = try Data(contentsOf: source)
             return files
+        }
+        for (name, count) in [("hundred", 100), ("at-budget", 4), ("at-bytes", 5)] {
+            let url = root.appendingPathComponent(name + ".pdf")
+            let bytes = try Data(contentsOf: url)
+            if name == "at-bytes" { precondition(bytes.count == PDFTransfer.maxBytes) }
+            let boundary = PDFTransfer(directory: root.appendingPathComponent(name), codec: codec)
+            let imported = try boundary.copyIn(url)
+            let original = try Data(contentsOf: url)
+            let copy = try Data(contentsOf: imported.file)
+            precondition(imported.pages.count == count && original == bytes && copy == bytes)
+            print("PASS exact limit \(name)")
         }
         let baseline = try snapshot()
         precondition(baseline["source"] == input && baseline["note"] == Data([1, 2, 3]))
@@ -106,17 +137,21 @@ enum Check {
         }
         try Data("%PDF-1.7\ninvalid\n%%EOF".utf8).write(to: root.appendingPathComponent("broken.pdf"))
         try input.prefix(input.count / 2).write(to: root.appendingPathComponent("partial.pdf"))
-        try Data(count: PDFTransfer.maxBytes + 1).write(to: root.appendingPathComponent("big.pdf"))
+        let atLimit = try Data(contentsOf: root.appendingPathComponent("at-bytes.pdf"))
+        try (atLimit + Data([10])).write(to: root.appendingPathComponent("big.pdf"))
         let errors: [(String, TransferError)] = [
             ("broken", .invalidPDF), ("partial", .invalidPDF), ("locked", .encrypted),
-            ("many", .limit), ("big", .limit), ("oversize", .invalidPDF)
+            ("over-budget", .limit), ("many", .limit), ("big", .limit), ("oversize", .invalidPDF)
         ]
         for (name, error) in errors {
             let bad = root.appendingPathComponent(name + ".pdf")
+            let inspections = recording.inspections
             let before = try Data(contentsOf: bad)
             try refused(name, error) { try transfer.copyIn(bad).file }
             let after = try Data(contentsOf: bad)
-            precondition(before == after)
+            let expectedCalls = ["big", "partial"].contains(name) ? 0 : 1
+            precondition(recording.inspections == inspections + expectedCalls)
+            precondition(before == after && recording.renders == 1)
         }
         for selection in [[], [UUID()], [ids[0], ids[0]]] {
             try refused("invalid selection", .invalidSelection) {
@@ -128,6 +163,21 @@ enum Check {
                 ink: [ids[0]: [InkLine(x1: .nan, y1: 0, x2: 1, y2: 1)]])
         }
         var cancelling = transfer
+        let prior = recording.inspections
+        cancelling.checkpoint = {
+            if recording.inspections > prior { throw CancellationError() }
+        }
+        try refused("cancel after inspection", nil) { try cancelling.copyIn(source).file }
+        precondition(recording.inspections == prior + 1)
+        cancelling.checkpoint = {
+            if fm.subpaths(atPath: directory.path)?.contains(where: { $0.hasPrefix(".pending-") }) == true {
+                throw CancellationError()
+            }
+        }
+        try refused("cancel before renderer", nil) {
+            try cancelling.export(doc, order: ids, selected: ids, ink: ink)
+        }
+        precondition(recording.renders == 1)
         cancelling.checkpoint = {
             let names = fm.subpaths(atPath: directory.path) ?? []
             if names.contains(where: { $0.hasPrefix(".pending-") &&
@@ -139,6 +189,14 @@ enum Check {
         try refused("cancel export after render", nil) {
             try cancelling.export(doc, order: ids, selected: ids, ink: ink)
         }
+        let beforeVerification = recording.inspections
+        cancelling.checkpoint = {
+            if recording.inspections > beforeVerification { throw CancellationError() }
+        }
+        try refused("cancel verified export before rename", nil) {
+            try cancelling.export(doc, order: ids, selected: ids, ink: ink)
+        }
+        precondition(recording.inspections == beforeVerification + 1)
         try refused("duplicate notebook order", .invalidSelection) {
             try transfer.export(doc, order: Array(ids.dropLast()) + [ids[0]], selected: ids, ink: ink)
         }

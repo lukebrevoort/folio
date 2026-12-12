@@ -17,11 +17,30 @@ def generate():
         p.set_cropbox(fitz.Rect(10, 20, 290 + i * 10, 400))
         p.set_rotation((i % 4) * 90)
     doc.save("input.pdf")
+    # Pad before the xref table so all object offsets remain valid.
+    data = Path("input.pdf").read_bytes()
+    body, offset = data.rsplit(b"startxref\n", 1)
+    pos = int(offset.splitlines()[0])
+    assert body[pos:].startswith(b"xref")
+    limit = 16 * 1024 * 1024
+    tail = body[pos:] + b"startxref\n00000000\n%%EOF\n"
+    new_pos = limit - len(tail)
+    assert len(str(new_pos)) == 8
+    tail = body[pos:] + f"startxref\n{new_pos}\n%%EOF\n".encode()
+    Path("at-bytes.pdf").write_bytes(body[:pos].ljust(new_pos) + tail)
     doc.save("locked.pdf", encryption=fitz.PDF_ENCRYPT_AES_256,
              owner_pw="fixture-owner", user_pw="fixture-reader")
-    for _ in range(96):
+    for _ in range(95):
         doc.new_page()
+    doc.save("hundred.pdf")
+    doc.new_page()
     doc.save("many.pdf")
+    budget = fitz.open()
+    for _ in range(4):
+        budget.new_page(width=4096, height=4096)
+    budget.save("at-budget.pdf")
+    budget.new_page(width=1, height=1)
+    budget.save("over-budget.pdf")
     huge = fitz.open()
     huge.new_page(width=5000, height=500)
     huge.save("oversize.pdf")
