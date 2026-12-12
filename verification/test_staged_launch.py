@@ -1,4 +1,5 @@
 """Run the unmodified entry point with a synthetic clock, Darwin readings and simctl."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -151,7 +152,8 @@ else:
             time.sleep(30)
         if cfg == "timeout": time.sleep(30)
         if cfg == "empty-status": sys.exit(0)
-        print("Finished")
+        sys.stdout.write(os.environ["BOOT_OUTPUT"])
+        sys.exit(int(os.environ["BOOT_EXIT"]))
     if op == "install":
         staged = Path(args[1])
         assert staged.parent.name.startswith("folio-copy-")
@@ -175,7 +177,7 @@ else:
 
 
 class Staged(unittest.TestCase):
-    def cli(self, case):
+    def cli(self, case, output="Finished\n", status=0):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp).resolve()
             (d/"verification").mkdir()
@@ -197,9 +199,13 @@ class Staged(unittest.TestCase):
                    "--runtime", RUNTIME, "--device-type", TYPE]
             if case == "dry":
                 cmd.append("--dry-run")
-            p = subprocess.run(cmd, cwd=d, timeout=10, text=True, capture_output=True,
-                               env=dict(PATH=str(d), TMPDIR=str(d), CASE=json.dumps(case),
-                                        TYPE=TYPE, RUNTIME=RUNTIME, EXACT_SIM="foreign"))
+            env = dict(PATH=str(d), TMPDIR=str(d), CASE=json.dumps(case),
+                       TYPE=TYPE, RUNTIME=RUNTIME, EXACT_SIM="foreign",
+                       BOOT_OUTPUT=output, BOOT_EXIT=str(status))
+            with script.open("rb") as lease:
+                if case == "busy":
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                p = subprocess.run(cmd, cwd=d, timeout=10, text=True, capture_output=True, env=env)
             rows = [line.split() for line in (d/"trace").read_text().splitlines()]
             self.assertLessEqual(len({row[1] for row in rows if row[0] != "sample"}), 1)
             for row in rows:
@@ -209,6 +215,46 @@ class Staged(unittest.TestCase):
                 self.assertEqual([int(row[1]) for row in rows if row[0] == "sample"], [0, 5, 15, 20])
             self.assertEqual(list(d.glob("folio-copy-*")), [])
             return p, [row[0] for row in rows]
+
+    def test_terminal_marker(self):
+        terminal = "Status=4294967295, isTerminal=YES, Elapsed=00:04."
+        for output in (terminal + "\n\tFinished\n", "\tFinished", terminal + "\r\n   Finished\r\n",
+                       terminal + "\n\tFinished  \n \n\n"):
+            with self.subTest(output=output):
+                p, calls = self.cli("healthy", output)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("BOOT_READY", p.stdout)
+                self.assertEqual(calls.count("install"), 1)
+                self.assertEqual(calls.count("launch"), 1)
+                self.assertIn("CLEANUP_CONFIRMED", p.stdout)
+
+    def test_refused_marker(self):
+        for output, status in [("Finished", 1), ("not Finished", 0), ("Finished later", 0),
+                               ("Waiting", 0), ("Finished\nWaiting", 0)]:
+            with self.subTest(output=output, status=status):
+                p, calls = self.cli("healthy", output, status)
+                self.assertEqual(p.returncode, 75, p.stderr)
+                reason = "simctl-bootstatus" if status else "unconfirmed-boot"
+                self.assertIn("HOST_BLOCKED " + reason, p.stderr)
+                self.assertNotIn("BOOT_READY", p.stdout)
+                self.assertNotIn("install", calls)
+                self.assertNotIn("launch", calls)
+                self.assertIn("CLEANUP_CONFIRMED", p.stdout)
+
+    def test_indented_marker_preserves_admission(self):
+        p, calls = self.cli("spike", "Status=4294967295, isTerminal=YES, Elapsed=00:04.\n\tFinished")
+        self.assertEqual(p.returncode, 75, p.stderr)
+        self.assertIn("BOOT_READY", p.stdout)
+        self.assertIn("HOST_BLOCKED high-load", p.stderr)
+        self.assertNotIn("install", calls)
+        self.assertNotIn("launch", calls)
+        self.assertIn("CLEANUP_CONFIRMED", p.stdout)
+
+    def test_busy_lease(self):
+        p, calls = self.cli("busy")
+        self.assertEqual(p.returncode, 75, p.stderr)
+        self.assertIn("HOST_BLOCKED", p.stderr)
+        self.assertEqual(calls, [])
 
     def test_healthy(self):
         p, calls = self.cli("healthy")
