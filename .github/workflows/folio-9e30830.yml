@@ -1,0 +1,75 @@
+name: Disposable Folio handoff 9e30830
+on:
+  push:
+    branches: [folio-native-9e30830]
+permissions: {}
+concurrency:
+  group: folio-native-9e30830
+  cancel-in-progress: false
+jobs:
+  handoff:
+    if: github.repository == 'lukebrevoort/folio' && github.event.repository.private == false && github.event.created && github.run_attempt == '1'
+    runs-on: xcode-27
+    timeout-minutes: 95
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify hosted runner and immutable test inputs
+        timeout-minutes: 4
+        env:
+          HOST: ${{ runner.environment }}
+        run: |
+          umask 077
+          root="$RUNNER_TEMP/folio-9e30830"
+          mkdir "$root"
+          exec 3>&1 >"$root/setup.log" 2>&1
+          gate=host
+          trap 'result=$?; if [[ $result == 0 ]]; then echo "PREFLIGHT ready" >&3; else echo "PREFLIGHT failed $gate" >&3; fi' EXIT
+          test "$HOST" = github-hosted
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -sm)" = 'Darwin arm64'
+          test "$ImageVersion" = 20261123.0387.2
+          gate=python
+          python=""
+          for p in python3.14 python3.13 python3.15 python3; do
+            if command -v "$p" >/dev/null && "$p" -c 'import os,sys; assert sys.version_info>=(3,13) and all(hasattr(os,n) for n in ("waitid","P_PID","WEXITED","WNOHANG","WNOWAIT","killpg"))'; then
+              python=$(command -v "$p")
+              break
+            fi
+          done
+          test -n "$python"
+          cd "$root"
+          echo "$python" >interpreter
+          gate=inputs
+          git init -q repo
+          git -C repo -c credential.helper= fetch --no-tags https://github.com/lukebrevoort/folio.git "$GITHUB_SHA" 478449e66d80ebc9596bf8bea9f54bbb873d584f 5055f20f7f331864fe61d5adab9cba8a078c7db6 9ba9ae2aa9d80b1ac2597bb5000a7156f187ede3
+          mkdir -p support/host
+          git -C repo show 9ba9ae2aa9d80b1ac2597bb5000a7156f187ede3:tests/native/xctest/run.py >support/host/diagnostics.py
+          chmod 700 support/host/diagnostics.py
+          for f in candidate.py filter.py folio-handoff.test.contract; do
+            git -C repo show "$GITHUB_SHA:check/$f" >"$f"
+          done
+          gate=integrity
+          shasum -a 256 -c <<'SUMS'
+          827d8d58fafeb14a9eacd2901659c3dfbce2e5640f826b0ca1bd677830193452  candidate.py
+          45fc928006dd7d87a475fd056ae03bf58cfa0d208fa4b10f40f22e505a83aaa2  filter.py
+          SUMS
+          "$python" -B -c 'import candidate; candidate.verify_files()'
+          test "$(git -C repo merge-tree --write-tree 478449e66d80ebc9596bf8bea9f54bbb873d584f 5055f20f7f331864fe61d5adab9cba8a078c7db6)" = 9e308307798b0ee320ab3fe77d88a115d965408c
+      - name: Boot disposable iPad and verify build and live storage
+        timeout-minutes: 90
+        env:
+          FOLIO_PUBLIC_STANDARD: 'yes'
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          umask 077
+          set -eo pipefail
+          cd "$RUNNER_TEMP/folio-9e30830"
+          read -r python <interpreter
+          "$python" -B candidate.py "$PWD/repo" 2>private-errors | "$python" -B filter.py 2>filter-errors
+      - name: Remove isolated test inputs
+        if: always()
+        timeout-minutes: 1
+        run: |
+          python3 -c 'import shutil,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"folio-9e30830"; p.exists() and shutil.rmtree(p)' 2>/dev/null
