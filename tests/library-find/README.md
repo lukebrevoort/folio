@@ -62,3 +62,12 @@ on each mount, invalidate on any lifecycle or save transition and replace the
 index on membership changes. Apply a successful result immediately on the
 same actor. The adapter neither reads nor writes ink. Real persistence,
 acknowledgement provenance and native mount behavior remain host obligations.
+
+For the Pages regression, repeat pending, failed and unknown before opening
+Pages and with the chooser already visible. While locked, an existing chooser
+stays visible with a save warning. Its action refuses every selection. Check
+that the selected ID, reading position count and dispatch count stay unchanged.
+After settling, a new selection must change page and record one position.
+To isolate the selection check in a scratch copy, remove only `settled and`
+from the selectPage condition in tests/library/app.contract. The already-open
+case must fail even with the Pages button disabled.

@@ -98,6 +98,12 @@ fn main() {
         press(&mut r, "lock");
         press(&mut r, "browse");
         node(&r, "library");
+        press(&mut r, "lock");
+        press(&mut r, "library-open-936592E4-4ECE-4B97-880F-2466DDC6D789");
+        assert!(r.kernel().find_by_test_id("opened").is_empty());
+        press(&mut r, "find");
+        node(&r, "library");
+        press(&mut r, "lock");
         press(&mut r, "find");
         input(&mut r, "late");
         node(&r, "waiting");
@@ -113,17 +119,39 @@ fn main() {
             .unwrap();
         let frame = r.kernel().node(node(&r, "return")).unwrap().frame;
         assert!(frame.height >= 44. && frame.width >= 44. && frame.x + frame.width <= width);
+        let pages = r.kernel().node(node(&r, "pages")).unwrap().frame;
+        assert!(pages.height >= 44. && pages.width >= 44. && pages.x + pages.width <= width);
+        let alternate = "page-B7897238-692A-4996-A7CE-F717CDBA2238";
         let book = read(&r, "opened");
         for state in ["pending", "failed", "unknown"] {
             press(&mut r, state);
             assert_eq!(read(&r, "save-state"), state);
+            press(&mut r, "pages");
+            assert!(r.kernel().find_by_test_id("notebook-overview").is_empty());
             press(&mut r, "return");
             assert_eq!(read(&r, "opened"), book);
             assert_eq!(read(&r, "selected"), "ED236735-B06F-47CA-89A9-370805EAAB4D");
             assert_eq!(read(&r, "dispatch-count"), "1");
         }
         press(&mut r, "settled");
-        node(&r, "opened");
+        press(&mut r, "pages");
+        for state in ["pending", "failed", "unknown"] {
+            press(&mut r, state);
+            node(&r, "save-warning");
+            press(&mut r, alternate);
+            press(&mut r, "pages");
+            node(&r, "notebook-overview");
+            assert_eq!(read(&r, "opened"), book);
+            assert_eq!(read(&r, "selected"), "ED236735-B06F-47CA-89A9-370805EAAB4D");
+            assert_eq!(read(&r, "position-count"), "0");
+            assert_eq!(read(&r, "dispatch-count"), "1");
+        }
+        press(&mut r, "settled");
+        assert_eq!(read(&r, "selected"), "ED236735-B06F-47CA-89A9-370805EAAB4D");
+        press(&mut r, alternate);
+        assert_eq!(read(&r, "selected"), "B7897238-692A-4996-A7CE-F717CDBA2238");
+        assert_eq!(read(&r, "position-count"), "1");
+        assert!(r.kernel().find_by_test_id("notebook-overview").is_empty());
         press(&mut r, "return");
         input(&mut r, "");
         press(&mut r, "hit-recent");
@@ -133,7 +161,7 @@ fn main() {
         press(&mut r, "clear");
         assert_eq!(read(&r, "empty"), "No pinned or recent pages");
         println!(
-            "PASS {width} large={big} guarded return, browse, save, stale, empty, pin, recent"
+            "PASS {width} large={big} guarded pages and return, browse, save, stale, empty, pin, recent"
         );
     }
 }
