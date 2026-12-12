@@ -15,8 +15,16 @@ final class WritingFeedback: NSObject {
         fileprivate let pen: Bool
     }
 
-    private let session = UUID().uuidString
-    private let path: () -> FeedbackPath
+    struct WindowState {
+        let foreground: Bool
+        let key: Bool
+        let activeScenes: Int
+        var eligible: Bool { foreground && key && activeScenes == 1 }
+    }
+
+    private(set) var session = UUID().uuidString
+    private let window: () -> WindowState
+    private let preference: () -> FeedbackPath
     private let pulse: () -> Void
     private var counter = 0
     private var current: Command?
@@ -24,28 +32,45 @@ final class WritingFeedback: NSObject {
     private var awaitingMount: Command?
     private lazy var pages = PageSelectionFeedback(session: session, pulse: pulse)
 
-    init(path: @escaping () -> FeedbackPath, pulse: @escaping () -> Void) {
-        self.path = path
+    init(window: @escaping () -> WindowState, path: @escaping () -> FeedbackPath, pulse: @escaping () -> Void) {
+        self.window = window
+        self.preference = path
         self.pulse = pulse
         super.init()
     }
 
     #if os(iOS)
     convenience init(view: @escaping () -> UIView?, preference: @escaping () -> FeedbackPath) {
-        self.init(path: {
-            guard UIApplication.shared.applicationState == .active,
-                  let window = view()?.window, window.isKeyWindow,
-                  window.windowScene?.activationState == .foregroundActive,
-                  CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return FeedbackPath() }
+        self.init(window: {
+            let app = UIApplication.shared
+            let window = view()?.window
+            return WindowState(
+                foreground: app.applicationState == .active && window?.windowScene?.activationState == .foregroundActive,
+                key: window?.isKeyWindow == true,
+                activeScenes: app.connectedScenes.filter { $0.activationState == .foregroundActive }.count)
+        }, path: {
+            guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return FeedbackPath() }
             return preference()
         }, pulse: { UISelectionFeedbackGenerator().selectionChanged() })
-        for event in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
+        for event in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification,
+                      UIWindow.didResignKeyNotification, UIScene.didActivateNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(deactivate(_:)), name: event, object: nil)
         }
     }
 
     @objc private func deactivate(_ notification: Notification) { cancel() }
     #endif
+
+    private func path() -> FeedbackPath {
+        window().eligible ? preference() : FeedbackPath()
+    }
+
+    func replaceMount() {
+        cancel()
+        session = UUID().uuidString
+        counter = 0
+        pages = PageSelectionFeedback(session: session, pulse: pulse)
+    }
 
     func cancel() {
         current = nil
@@ -55,13 +80,19 @@ final class WritingFeedback: NSObject {
     }
 
     /// Call at admission, before the serialized writer can suspend. Never arm a retry.
-    func admit(_ op: String?, page: UUID?, active: UUID?, mounted: Bool) -> Command? {
+    func admit(_ op: String?, page: UUID?, active: UUID?, mounted: Bool,
+               request: [String: Any]) -> Command? {
         guard op != "state" else { return nil }
         cancel()
-        guard mounted, let page, let active,
+        // Never synthesize a new identity for a replay or an untagged write.
+        guard request["feedbackSession"] as? String == session,
+              let raw = request["feedbackCommand"] as? String, let number = Int(raw),
+              raw == String(number), number > counter else { return nil }
+        counter = number
+        guard request["feedbackAttempt"] as? String == "initial",
+              mounted, let page, let active,
               (op == "saveTool" && page == active) || (op == "openPage" && page != active),
               path().allowed else { return nil }
-        counter += 1
         let command = Command(session: session, number: counter, source: active,
                               destination: page, pen: op == "saveTool")
         current = command

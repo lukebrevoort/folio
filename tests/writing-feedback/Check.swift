@@ -17,9 +17,19 @@ struct Check {
         let on = FeedbackPath(supported: true, systemSilent: true, enabled: true, muted: false)
         var path = on
         var ticks = 0
-        let feedback = WritingFeedback(path: { path }, pulse: { ticks += 1 })
+        let single = WritingFeedback.WindowState(foreground: true, key: true, activeScenes: 1)
+        var scene = single
+        let feedback = WritingFeedback(window: { scene }, path: { path }, pulse: { ticks += 1 })
+        let mount = Mount(feedback)
+        let first = InkSurface(), second = InkSurface()
+        mount.attach(first)
+        var number = 0
+        @MainActor func identity(_ attempt: String = "initial") -> [String: Any] {
+            number += 1
+            return ["feedbackSession": feedback.session, "feedbackCommand": String(number), "feedbackAttempt": attempt]
+        }
         @MainActor func begin(_ op: String, _ page: UUID) -> WritingFeedback.Command? {
-            let ticket = feedback.admit(op, page: page, active: book.active, mounted: true)
+            let ticket = feedback.admit(op, page: page, active: book.active, mounted: true, request: identity())
             feedback.begin(ticket, in: book)
             return ticket
         }
@@ -30,6 +40,44 @@ struct Check {
             precondition(begin(op, b) == nil)
         }
         precondition(begin("openPage", b) == nil && begin("saveTool", a) == nil)
+        let untagged = feedback.admit("saveTool", page: b, active: b, mounted: true, request: [:])
+        feedback.begin(untagged, in: book)
+        try book.updateTool(tool("#224466", 3.35))
+        feedback.committed(untagged, in: book, mounted: true)
+        precondition(ticks == 0 && PenSettings(request: book.state(saving: false)["tool"])?.color == "#224466")
+        let previousSession = identity()
+        let replaced = begin("saveTool", b)
+        mount.attach(second)
+        mount.detach(first)
+        try book.updateTool(tool("#998877", 3.35))
+        feedback.committed(replaced, in: book, mounted: true)
+        precondition(ticks == 0, "replaced surface pulsed")
+        @MainActor func admit(_ request: [String: Any]) -> WritingFeedback.Command? {
+            feedback.admit("saveTool", page: b, active: b, mounted: true, request: request)
+        }
+        precondition(admit(previousSession) == nil && admit([:]) == nil)
+        precondition(admit(identity("retry")) == nil)
+        let replay = identity()
+        let once = admit(replay)
+        precondition(once != nil)
+        feedback.failed(once)
+        precondition(admit(replay) == nil)
+        for inactive in [WritingFeedback.WindowState(foreground: false, key: true, activeScenes: 1),
+                         WritingFeedback.WindowState(foreground: true, key: false, activeScenes: 1),
+                         WritingFeedback.WindowState(foreground: true, key: true, activeScenes: 2)] {
+            let pending = begin("saveTool", b)
+            precondition(pending != nil)
+            let oldWidth = PenSettings(request: book.state(saving: false)["tool"])!.width
+            try book.updateTool(tool("#998877", oldWidth == 6 ? 3.35 : 6))
+            scene = inactive
+            feedback.committed(pending, in: book, mounted: true)
+            precondition(admit(identity()) == nil)
+            scene = single
+            feedback.committed(pending, in: book, mounted: true)
+            precondition(ticks == 0)
+        }
+        try book.updateTool(tool("#998877", 3.35))
+        print("PASS replacement, old session, missing identity, retry, replay, background, non-key and multi-scene")
         let color = begin("saveTool", b)
         precondition(ticks == 0)
         try book.updateTool(tool("#1122AA", 3.35))
@@ -75,15 +123,23 @@ struct Check {
         let away = begin("openPage", b)
         try book.select(b)
         feedback.committed(away, in: book, mounted: false)
-        feedback.cancel() // deactivation before mount
+        mount.attach(first) // replacement before old detach
+        mount.detach(second)
         feedback.visible(b)
         let wrong = begin("openPage", a)
         try book.select(a)
         feedback.committed(wrong, in: book, mounted: false)
         feedback.visible(b)
         feedback.visible(a)
+        let inactivePage = begin("openPage", b)
+        try book.select(b)
+        feedback.committed(inactivePage, in: book, mounted: false)
+        scene = .init(foreground: false, key: true, activeScenes: 1)
+        feedback.visible(b)
+        scene = single
+        feedback.visible(b)
         path = FeedbackPath()
-        precondition(begin("openPage", b) == nil)
+        precondition(begin("openPage", a) == nil)
         precondition(ticks == 3)
         print("PASS page once after mount, stale mount, cancellation and unknown support silent")
     }
