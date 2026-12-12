@@ -51,9 +51,7 @@ final class EditingSession<Archive: StrokeArchive> {
 
     private func validatePage(_ id: UUID) async throws {
         guard notebook.contains(id) else { throw InkEditError.stale }
-        let snapshot = try await notebook.pages.open(id)
-        try await notebook.pages.verify(id, against: snapshot)
-        _ = try Editor.validated(snapshot.archive)
+        try await notebook.pages.openValidated(id) { _ = try Editor.validated($0) }
     }
 
     private func issue(_ id: UUID) -> Frame {
@@ -85,10 +83,12 @@ final class EditingSession<Archive: StrokeArchive> {
             case .finishStroke(let bytes):
                 guard drawing else { throw InkEditError.refused }
                 _ = try Editor.validated(bytes)
-                try await pages.verify(id, against: snapshot)
                 drawing = false
+                // Capture the finished stroke before the first fallible disk read.
+                // Both initial persistence and retry require the original disk base.
                 if let edit = pages.replace(bytes, on: id) {
                     retryBase = snapshot
+                    try await pages.verify(id, against: snapshot)
                     guard try await pages.persist(edit) else { throw InkEditError.stale }
                     retryBase = nil
                 }

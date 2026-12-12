@@ -3,6 +3,83 @@ import Foundation
 
 private typealias Session = EditingSession<Fixture>
 
+// Keep the envelope, page ID and revision valid while replacing only the payload.
+private func replacingInk(in bytes: Data, with ink: Data) throws -> Data {
+    var record = try PropertyListSerialization.propertyList(from: bytes, format: nil) as! [String: Any]
+    record["ink"] = ink
+    return try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+}
+
+@MainActor
+private func deniedRead(_ root: URL) async throws {
+    let original = try Fixture.write([])
+    let latest = try Data([32]) + Fixture.write([Mark(style: "blue", x: 5, y: 6)])
+    let (a, b) = try await seed(root, original)
+    let file = root.appendingPathComponent("folio-pages/" + a.uuidString + ".folio-page")
+    let before = try Data(contentsOf: file)
+    let (owner, first) = try await Session.resume(directory: root, blank: original)
+    guard case .accepted(let started) = await owner.send(.beginStroke, using: first.ticket),
+          case .refused(let invalid) = await owner.send(.finishStroke(Data([0])), using: started.ticket),
+          invalid.drawing, !invalid.page.pending, invalid.page.archive == original,
+          case .dropped = await owner.send(.finishStroke(latest), using: started.ticket)
+    else { fatalError("invalid or stale completion") }
+
+    let fm = FileManager.default
+    let pending: Session.Frame
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    do {
+        defer { try! fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        check((try? Data(contentsOf: file)) == nil, "fixture still readable")
+        guard case .refused(let saved) = await owner.send(.finishStroke(latest), using: invalid.ticket),
+              !saved.drawing, saved.page.pending, saved.page.archive == latest,
+              saved.ticket.page == a, saved.ticket.revision == 0,
+              case .dropped = await owner.send(.finishStroke(original), using: invalid.ticket),
+              case .refused(let blocked) = await owner.send(.open(b), using: saved.ticket)
+        else { fatalError("completed stroke lost on denied read") }
+        pending = blocked
+    }
+    check(try Data(contentsOf: file) == before, "mutated unreadable page")
+    let conflict = try replacingInk(in: before, with: Data([32]) + original)
+    try conflict.write(to: file, options: .atomic)
+    guard case .refused(let held) = await owner.send(.retry, using: pending.ticket),
+          held.page.pending, held.page.archive == latest, held.ticket.page == a
+    else { fatalError("divergent base accepted") }
+    check(try Data(contentsOf: file) == conflict, "overwrote same-revision change")
+    try before.write(to: file, options: .atomic)
+    guard case .accepted(let done) = await owner.send(.retry, using: held.ticket),
+          !done.page.pending, done.page.archive == latest, done.ticket.revision == 1,
+          case .dropped = await owner.send(.retry, using: held.ticket),
+          case .refused(let settled) = await owner.send(.retry, using: done.ticket)
+    else { fatalError("stroke retry") }
+    let disk = try PropertyListDecoder().decode(StoredPage.self, from: Data(contentsOf: file))
+    check(disk.id == a && disk.revision == 1 && disk.ink == latest, "retry changed ink")
+    guard case .accepted(let undo) = await owner.send(.tool(.undo), using: settled.ticket),
+          undo.page.archive == original, !undo.page.canUndo else { fatalError("duplicate history") }
+    print("PASS denied read retains valid stroke, refuses divergent base and retries exactly once")
+}
+
+@MainActor
+private func repairedPage(_ root: URL) async throws {
+    let blank = try Fixture.write([])
+    let (a, b) = try await seed(root, blank)
+    let file = root.appendingPathComponent("folio-pages/" + b.uuidString + ".folio-page")
+    let good = try Data(contentsOf: file)
+    let bad = try replacingInk(in: good, with: Data([0]))
+    try bad.write(to: file, options: .atomic)
+    let (owner, first) = try await Session.resume(directory: root, blank: blank)
+    guard case .refused(let held) = await owner.send(.open(b), using: first.ticket),
+          held.ticket.page == a, held.page.archive == blank
+    else { fatalError("malformed ink accepted") }
+    check(try Data(contentsOf: file) == bad, "malformed page overwritten")
+    try good.write(to: file, options: .atomic)
+    guard case .accepted(let opened) = await owner.send(.open(b), using: held.ticket),
+          opened.ticket.page == b, opened.ticket.revision == 0, opened.page.archive == blank,
+          case .dropped = await owner.send(.open(a), using: held.ticket)
+    else { fatalError("repaired page still refused") }
+    check(try Data(contentsOf: file) == good, "repair rewritten")
+    print("PASS malformed ink refused then repaired page opens unchanged in same session")
+}
+
 @MainActor
 private func seed(_ root: URL, _ bytes: Data) async throws -> (UUID, UUID) {
     let book = try InkNotebook(directory: root)
@@ -16,6 +93,8 @@ private func seed(_ root: URL, _ bytes: Data) async throws -> (UUID, UUID) {
 
 @MainActor
 func sessionChecks(_ root: URL) async throws {
+    try await deniedRead(root.appendingPathComponent("denied"))
+    try await repairedPage(root.appendingPathComponent("repaired"))
     let blue = Mark(style: "blue", x: 5, y: 6)
     let green = Mark(style: "green", x: 50, y: 50)
     let original = try Fixture.write([blue])
