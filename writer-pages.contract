@@ -1,0 +1,50 @@
+use PagesOrganizer, PageCatalog, PageBatch, PageDestination from "./pages-organizer.contract"
+
+// #29's legacy display key is not a storage identifier. Capture this scope
+// when presenting Pages. Supply a fresh writer scope on every update.
+shape WriterPageScope
+  notebookID: string
+  revision: number
+  pageIDs: string[]
+  active: string
+
+fn sameWriterPages(shown: WriterPageScope, live: WriterPageScope): bool = shown.notebookID == "legacy" and shown.notebookID == live.notebookID and shown.revision >= 0 and shown.revision == live.revision and shown.active == live.active and live.active != "" and live.pageIDs.includes(live.active) and shown.pageIDs == live.pageIDs
+
+component ReadOnlyWriterPages
+  props
+    shown: WriterPageScope
+    live: WriterPageScope
+    ready: bool
+    inLibrary: bool
+    dirty: bool
+    failed: bool
+    pendingWrite: bool
+    openPage: action
+
+  state sent = false
+  state refused = false
+  derive available = ready and not inLibrary and not dirty and not failed and not pendingWrite and not sent and not refused
+  derive current = sameWriterPages(shown, live)
+  derive catalog = PageCatalog(notebookID=shown.notebookID, membershipRevision=shown.revision, pageIDs=shown.pageIDs, currentID=some(shown.active), canAdd=false, canImport=false, canExport=false, canTrash=false)
+
+  action choose(book: string, page: string)
+    if available and current and book == live.notebookID and live.pageIDs.includes(page)
+      sent = true
+      openPage(page)
+
+  // #30 requires typed callbacks. Never forward a management intent.
+  action refuseDestination(target: PageDestination)
+    refused = true
+
+  action refuseBatch(batch: PageBatch)
+    refused = true
+
+  view
+    if sent
+      text "Opening page…" role="status" testId="pages-sent"
+    else if not available
+      text "Page switching is unavailable." role="status" testId="pages-blocked"
+    else if not current
+      text "The notebook changed. Reopen Pages." role="status" testId="pages-stale"
+    else
+      PagesOrganizer(catalog=catalog, openPage=choose, addPage=refuseDestination, importPages=refuseDestination, exportPages=refuseBatch, requestTrashConfirmation=refuseBatch)
