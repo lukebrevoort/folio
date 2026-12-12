@@ -58,6 +58,15 @@ provenance or protect against a privileged process or another process with
 the same account deliberately changing the private copy or its permissions.
 Use an isolated account and trusted temporary storage.
 
+The CLI holds the private set directory open across creation. Immediately after
+creation it opens the UUID and data directories relative to their pinned parents
+without following symlinks. Both must exist before the first roster query.
+The CLI refuses missing or ambiguous anchors without booting or deleting.
+On an authorized Mac, first verify that the chosen CoreSimulator version creates
+both directories at this point, keeps their identities stable across boot and
+shutdown, and supports deletion with open directory descriptors. These are
+unverified prerequisites. Do not defer anchoring to a later roster or boot.
+
 Before boot the sole device record must match the created ID, name, runtime,
 type, state and canonical private data directory. The directory identities
 are checked again before install, launch, shutdown and deletion. An initially

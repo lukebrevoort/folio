@@ -88,7 +88,8 @@ uid = "12345678-1234-1234-1234-123456789ABC"
 data = root/uid/"data"
 if op == "create":
     assert args == ["Folio verification", os.environ["TYPE"], os.environ["RUNTIME"]]
-    data.mkdir(parents=True)
+    if cfg != "missing-anchor":
+        data.mkdir(parents=True)
     print(uid if cfg != "bad-id" else "booted")
 elif op == "list":
     assert args == ["devices","--json"]
@@ -107,6 +108,28 @@ elif op == "list":
     if cfg == "reboot" and count == 4: state = "Booting"
     row = dict(state=state, udid=uid, dataPath=str(data), isAvailable=True,
                name="Folio verification", deviceTypeIdentifier=os.environ["TYPE"])
+    if count == 1:
+        if cfg == "first-data":
+            data.rename(root / "old")
+            data.mkdir()
+        if cfg == "first-swap":
+            other = data.parent / "other"
+            other.mkdir()
+            data.rename(root / "old")
+            other.rename(data)
+        if cfg == "first-device":
+            data.parent.rename(root / "old")
+            data.mkdir(parents=True)
+        if cfg == "first-recreate":
+            data.rmdir()
+            data.mkdir()
+        if cfg == "first-set":
+            root.rename(root.parent / "old")
+            data.mkdir(parents=True)
+        if cfg == "first-device-only":
+            data.parent.rename(root / "old")
+            data.parent.mkdir()
+            (root / "old" / "data").rename(data)
     if cfg == "alias" and count == 1:
         data.rename(data.parent / "real")
         data.symlink_to(data.parent / "real")
@@ -290,3 +313,18 @@ class Staged(unittest.TestCase):
                 self.assertEqual(calls.count("delete"), 1)
                 self.assertNotIn("install", calls)
                 self.assertNotIn("launch", calls)
+
+    def test_anchor_before_first_roster(self):
+        for case in ("first-data", "first-swap", "first-device", "first-recreate",
+                     "first-set", "first-device-only", "missing-anchor"):
+            with self.subTest(case=case):
+                p, calls = self.cli(case)
+                self.assertEqual(p.returncode, 75, p.stderr)
+                expected = ["sample", "sample", "create"]
+                if case != "missing-anchor":
+                    expected.append("list")
+                self.assertEqual(calls, expected)
+                reason = ("missing-anchor" if case == "missing-anchor" else
+                          "set-changed" if case == "first-set" else "device-replaced")
+                self.assertIn("HOST_BLOCKED " + reason, p.stderr)
+                self.assertNotIn("CLEANUP_CONFIRMED", p.stdout)

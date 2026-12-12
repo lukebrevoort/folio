@@ -1,6 +1,6 @@
 """Opt-in admission and launch of a prebuilt Folio Simulator app. No build or driver."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
@@ -123,11 +123,24 @@ def private_copy():
             raise CleanupFailed() from exc
 
 
+def pin_directory(handles, name, parent=None):
+    # Keep the inode alive even if an empty directory is removed and recreated.
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        handles.callback(os.close, fd)
+        info = os.fstat(fd)
+    except OSError as exc:
+        raise Blocked("missing-anchor") from exc
+    return fd, (info.st_dev, info.st_ino)
+
+
 class Device:
-    def __init__(self, root, args, uid, owner):
+    def __init__(self, root, args, uid, owner, handles, root_fd):
         self.root, self.args, self.uid, self.owner = root, args, uid, owner
         self.paths = [root / uid, root / uid / "data"]
-        self.anchor = None
+        device_fd, device_id = pin_directory(handles, uid, root_fd)
+        _, data_id = pin_directory(handles, "data", device_fd)
+        self.anchor = [device_id, data_id]
         self.trusted = True
 
     def roster(self):
@@ -139,23 +152,25 @@ class Device:
         require(identity([self.root]) == [self.owner], "set-changed")
         return [(runtime, row) for runtime, rows in groups.items() for row in rows]
 
+    def check_paths(self):
+        require(all(path.is_dir() and path.resolve(strict=True) == path for path in self.paths),
+                "device-path")
+        require(identity(self.paths) == self.anchor, "device-replaced")
+
     def confirm(self, state):
         # A failed observation permanently disqualifies this job from cleanup.
         require(self.trusted, "identity-lost")
         self.trusted = False
+        self.check_paths()
         matches = self.roster()
+        self.check_paths()
         require(len(matches) == 1, "ambiguous-device")
         runtime, row = matches[0]
         require(runtime == self.args.runtime and row["udid"] == self.uid
                 and row["deviceTypeIdentifier"] == self.args.device_type
                 and row["isAvailable"] is True and row["name"] == "Folio verification"
                 and row["state"] == state, "device-changed")
-        require(row["dataPath"] == str(self.paths[-1]) and all(
-            path.is_dir() and path.resolve(strict=True) == path for path in self.paths),
-            "device-path")
-        current = identity(self.paths)
-        require(self.anchor is None or self.anchor == current, "device-replaced")
-        self.anchor = current
+        require(row["dataPath"] == str(self.paths[-1]), "device-path")
         self.trusted = True
 
     def cleanup(self):
@@ -186,18 +201,19 @@ def healthy(samples, paths, expected):
             and sample.load < 1.5 * sample.cpus, "high-or-unknown-load")
 
 
-def launch(args, root, bundle, staged, contents):
+def launch(args, root, bundle, staged, contents, handles):
     paths = [Path(__file__).resolve().parents[1], Path(os.getenv("TMPDIR") or "/tmp"),
              args.app, args.app / "Info.plist", root]
     expected = identity(paths)
-    owned = expected[-1]
+    root_fd, owned = pin_directory(handles, root)
+    require(owned == expected[-1], "set-changed")
     pre = []
     healthy(pre, paths, expected)
     time.sleep(host.INTERVAL)
     healthy(pre, paths, expected)
     uid = command(root, "create", "Folio verification", args.device_type, args.runtime, timeout=30)
     require(UDID.fullmatch(uid), "invalid-udid")
-    device = Device(root, args, uid, owned)
+    device = Device(root, args, uid, owned, handles, root_fd)
     require(identity(paths) == expected, "remounted")
     device.confirm("Shutdown")
     try:
@@ -279,7 +295,8 @@ def main():
             root = Path(tempfile.mkdtemp(prefix="folio-set-")).resolve(strict=True)
             original = identity([root])
             try:
-                return launch(args, root, bundle, staged, contents)
+                with ExitStack() as handles:
+                    return launch(args, root, bundle, staged, contents, handles)
             finally:
                 # Never recursively remove a device set on uncertain cleanup.
                 try:
