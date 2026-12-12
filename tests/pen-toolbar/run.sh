@@ -12,6 +12,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 fixture="$scratch/pen-toolbar"
 mkdir "$fixture"
 cp "$root/toolbar.contract" "$fixture/"
+cp "$root/writing-chrome.contract" "$fixture/"
 cp "$root/tests/pen-toolbar/"{app.contract,app.json,app.test.contract} "$fixture/"
 
 export EXACT_ROOT="$exact_root" EXACT_APP_DIR="$fixture"

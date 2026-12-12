@@ -1,3 +1,5 @@
+use InkHistory, ChromeCopy from "./writing-chrome.contract"
+
 shape PenSwatch
   name: string
   hex: string
@@ -20,6 +22,11 @@ component PaperToolbar
     chooseColor: action
     addFavorite: action
     chooseWidth: action
+    words: ChromeCopy
+    undoBlocked: bool
+    redoBlocked: bool
+    undo: action
+    redo: action
 
   state editingColor = false
   state paletteOpen = false
@@ -91,14 +98,8 @@ component PaperToolbar
     hidePopover(widthID)
 
   view
-    row role="group" aria-label="Pen settings" testId=`${idPrefix}-toolbar` gap=8 flex-wrap="wrap" align-items="center" justify-content="center" flex-shrink=0
-      row role="group" aria-label="Favorite colors" gap=0 align-items="center" flex-shrink=0
-        for favorite in directFavorites key=favorite
-          PenColorButton(hex=favorite, selected=color, label=penInkLabel(hues, favorite), target=`${idPrefix}-favorite-${favorite.slice(1)}`, disabled=disabled, onPick=selectColor(favorite, false))
-        button press=togglePalette disabled=disabled id=paletteTrigger testId=paletteTrigger aria-label=`Color palette, ${penInkLabel(hues, color)}` aria-haspopup="dialog" aria-controls=paletteID aria-expanded=paletteOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
-          row align-items="center" justify-content="center" gap=3
-            view width=16 height=16 border-radius=8 background-color=color border="1px solid -exact-separator"
-            text "⌄" font-size=14 color="light-dark(#4d594f, #b8c5bb)"
+    row role="group" aria-label="Pen settings" testId=`${idPrefix}-toolbar` gap=8 flex-wrap="wrap" align-items="center" justify-content="flex-start" padding=8 box-sizing="border-box" flex-shrink=0
+      InkHistory(words=words, undoBlocked=undoBlocked, redoBlocked=redoBlocked, undo=undo, redo=redo)
       row role="group" aria-label="Pen widths" gap=0 align-items="center" flex-shrink=0
         for preset in widths key=preset.name
           button press=selectPreset(preset.width) disabled=disabled testId=`${idPrefix}-preset-${preset.name.toLowerCase()}` aria-label=`${preset.name} pen width` aria-pressed=(preset.width == width) width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(preset.width == width ? "light-dark(#e7eee7, #364e3d)" : "transparent")
@@ -106,6 +107,13 @@ component PaperToolbar
         button press=toggleWidthSettings disabled=disabled id=widthTrigger testId=widthTrigger aria-label=`Width settings, ${width.toFixed(2)} points` aria-haspopup="dialog" aria-controls=widthID aria-expanded=widthSettingsOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
           row align-items="center" justify-content="center" gap=3
             view width=16 height=width border-radius=5 background-color=color
+            text "⌄" font-size=14 color="light-dark(#4d594f, #b8c5bb)"
+      row role="group" aria-label="Favorite colors" gap=0 align-items="center" flex-shrink=0
+        for favorite in directFavorites key=favorite
+          PenColorButton(hex=favorite, selected=color, label=penInkLabel(hues, favorite), target=`${idPrefix}-favorite-${favorite.slice(1)}`, disabled=disabled, onPick=selectColor(favorite, false))
+        button press=togglePalette disabled=disabled id=paletteTrigger testId=paletteTrigger aria-label=`Color palette, ${penInkLabel(hues, color)}` aria-haspopup="dialog" aria-controls=paletteID aria-expanded=paletteOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
+          row align-items="center" justify-content="center" gap=3
+            view width=16 height=16 border-radius=8 background-color=color border="1px solid -exact-separator"
             text "⌄" font-size=14 color="light-dark(#4d594f, #b8c5bb)"
       column popover="auto" toggle=paletteToggled id=paletteID testId=paletteID role="dialog" aria-label="Pen colors" width="19.5rem" max-width="calc(100vw - 24px)" box-sizing="border-box" padding=12 gap=6 border="1px solid -exact-separator" border-radius=12 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
         row align-items="center" justify-content="space-between"

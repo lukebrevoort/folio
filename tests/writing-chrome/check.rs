@@ -3,6 +3,10 @@ use exact_runner::{DataError, DataSource, Event, Runner, Value};
 
 #[derive(Default)]
 struct Book {
+    deferred: bool,
+    long_title: bool,
+    added: usize,
+    active: Option<Value>,
     dirty: bool,
     failed: bool,
     undo: bool,
@@ -10,6 +14,9 @@ struct Book {
     writes: Vec<Vec<Value>>,
 }
 impl DataSource for Book {
+    fn ready(&self) -> bool {
+        !self.deferred
+    }
     fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
         use Value::{Bool, Number};
         let s = Value::str;
@@ -23,13 +30,20 @@ impl DataSource for Book {
                     Number(0.),
                     s(""),
                     Value::list(
-                        (1..=12)
+                        (1..=12 + self.added)
                             .map(|i| {
-                                Value::record(vec![s(&format!("p{i}")), s(&format!("Page {i}"))])
+                                Value::record(vec![
+                                    s(&format!("p{i}")),
+                                    if self.long_title {
+                                        s("Project notes for a very long afternoon — chapter four")
+                                    } else {
+                                        s(&format!("Page {i}"))
+                                    },
+                                ])
                             })
                             .collect(),
                     ),
-                    s("p4"),
+                    self.active.clone().unwrap_or_else(|| s("p4")),
                     Value::record(vec![
                         s("#23272c"),
                         Number(3.35),
@@ -43,6 +57,12 @@ impl DataSource for Book {
                 ]))
             }
             "write" => {
+                if args[0] == s("newPage") {
+                    self.added += 1;
+                    self.active = Some(s(&format!("p{}", 12 + self.added)));
+                } else if args[0] == s("openPage") {
+                    self.active = Some(args[1].clone());
+                }
                 self.writes.push(args.to_vec());
                 Ok(Value::record(vec![Bool(true), s("")]))
             }
@@ -66,13 +86,7 @@ fn press(r: &mut Runner<Book>, id: &str) {
     r.dispatch(r.kernel().node_by_key(k).unwrap().id, Event::Press)
         .unwrap();
 }
-const CONTROLS: [&str; 5] = [
-    "notebook-return",
-    "notebook-browse",
-    "notebook-insert",
-    "ink-step-back",
-    "ink-step-forward",
-];
+const CONTROLS: [&str; 5] = ["library-home", "pages", "new-page", "undo", "redo"];
 fn ready() -> Book {
     Book {
         undo: true,
@@ -264,21 +278,8 @@ fn layout() {
 #[test]
 fn history_add_and_pages() {
     let mut r = boot("app.contract", ready());
-    assert!(
-        r.kernel()
-            .find_first_by_test_id("notebook-return")
-            .is_none()
-    );
-    for old in [
-        "pages",
-        "new-page",
-        "undo",
-        "redo",
-        "page-controls",
-        "library-home",
-    ] {
-        assert!(r.kernel().find_first_by_test_id(old).is_none());
-    }
+    assert!(r.kernel().find_first_by_test_id("library-home").is_none());
+    assert!(r.kernel().find_first_by_test_id("page-controls").is_some());
     press(&mut r, CONTROLS[1]);
     assert!(r.kernel().find_first_by_test_id("page-list").is_some());
     assert!(r.data_ref().writes.is_empty());
@@ -416,4 +417,202 @@ fn mirrored_and_compact_commands() {
         assert_eq!(r.data_ref().writes.len(), 1);
         assert_eq!(r.data_ref().writes[0][0], Value::str("redo"));
     }
+}
+
+#[test]
+fn production_layout() {
+    use exact_runner::time::{Launch, launching_with};
+    for rtl in [false, true] {
+        for large in [false, true] {
+            let mut r = launching_with(
+                Launch {
+                    direction: Some(if rtl {
+                        exact_kernel::Direction::Rtl
+                    } else {
+                        exact_kernel::Direction::Ltr
+                    }),
+                    platform: Some(exact_runner::page::Platform::Ios),
+                    ..Default::default()
+                },
+                || {
+                    boot(
+                        "app.contract",
+                        Book {
+                            long_title: true,
+                            undo: true,
+                            ..Default::default()
+                        },
+                    )
+                },
+            );
+            if large {
+                r.kernel_mut().set_root_font_size(32.).unwrap();
+                r.set_preferences(exact_runner::Preferences {
+                    accessibility_text_size: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            }
+            let mut undo = None;
+            for (w, h) in [(320., 667.), (375., 700.), (768., 1024.), (1194., 834.)] {
+                r.set_viewport(w, h).unwrap();
+                let root = r.roots()[0];
+                r.kernel_mut()
+                    .compute_layout(root, Offer::definite(w as _, h as _))
+                    .unwrap();
+                let node = |id: &str| {
+                    r.kernel()
+                        .node_by_key(r.kernel().find_first_by_test_id(id).expect(id))
+                        .unwrap()
+                };
+                assert_eq!(
+                    node("chrome-arrow-1")
+                        .props
+                        .str(PropId::D)
+                        .unwrap()
+                        .starts_with("M15"),
+                    rtl
+                );
+                assert_eq!(
+                    r.kernel().find_first_by_test_id("caption-undo").is_some(),
+                    !large
+                );
+                assert_eq!(
+                    node("active-page-title").props.str(PropId::Text),
+                    Some("Project notes for a very long afternoon — chapter four")
+                );
+                assert!(node("active-page-title").frame.width > 0.);
+                assert_eq!(*undo.get_or_insert(node("undo").id), node("undo").id);
+                assert_eq!(node("undo").frame.x > node("redo").frame.x, rtl);
+                assert_eq!(node("pages").frame.x > node("new-page").frame.x, rtl);
+                let paper = node("folio-ink").frame;
+                println!(
+                    "production width {w} RTL {rtl} large {large} paper {} title {:?}",
+                    paper.y,
+                    node("active-page-title").frame
+                );
+                assert!(paper.height > 300.);
+                let mut frames: Vec<exact_kernel::Frame> = vec![];
+                for id in [
+                    "pages",
+                    "new-page",
+                    "undo",
+                    "redo",
+                    "pen-preset-fine",
+                    "pen-preset-medium",
+                    "pen-preset-bold",
+                    "pen-width-toggle",
+                    "pen-favorite-23272c",
+                    "pen-favorite-1e52ad",
+                    "pen-favorite-ad3946",
+                    "pen-favorite-317158",
+                    "pen-palette-toggle",
+                ] {
+                    let f = node(id).frame;
+                    let min = if frames.len() < 4 { 48. } else { 44. };
+                    assert!(
+                        f.width >= min
+                            && f.height >= min
+                            && f.x >= 0.
+                            && f.x + f.width <= w as f32 + 0.01
+                            && f.y >= 0.
+                            && f.y + f.height <= paper.y,
+                        "{id} {f:?}"
+                    );
+                    for g in &frames {
+                        assert!(
+                            f.x >= g.x + g.width
+                                || g.x >= f.x + f.width
+                                || f.y >= g.y + g.height
+                                || g.y >= f.y + f.height
+                        );
+                    }
+                    frames.push(f);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn production_open_page() {
+    let mut r = boot("app.contract", ready());
+    press(&mut r, "pages");
+    let title = |r: &Runner<Book>| {
+        let key = r
+            .kernel()
+            .find_first_by_test_id("active-page-title")
+            .unwrap();
+        r.kernel()
+            .node_by_key(key)
+            .unwrap()
+            .props
+            .str(PropId::Text)
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(title(&r), "Page 4");
+    press(&mut r, "open-page-p7");
+    assert_eq!(title(&r), "Page 7");
+    assert!(r.kernel().find_first_by_test_id("page-list").is_none());
+    assert_eq!(r.data_ref().writes.len(), 1);
+    assert_eq!(
+        &r.data_ref().writes[0][..2],
+        &[Value::str("openPage"), Value::str("p7")]
+    );
+    press(&mut r, "new-page");
+    assert_eq!(title(&r), "Page 13");
+    assert_eq!(
+        &r.data_ref().writes[1][..2],
+        &[Value::str("newPage"), Value::str("p7")]
+    );
+    press(&mut r, "pages");
+    press(&mut r, "open-page-p4");
+    assert_eq!(title(&r), "Page 4");
+    assert_eq!(r.data_ref().writes.len(), 3);
+}
+
+#[test]
+fn pending_operation() {
+    let mut r = boot("app.contract", ready());
+    r.data().deferred = true;
+    press(&mut r, "undo");
+    assert!(r.data_ref().writes.is_empty());
+    for id in ["undo", "redo", "new-page", "pages", "pen-preset-bold"] {
+        assert!(disabled(&r, id), "{id}");
+        press(&mut r, id);
+    }
+    assert!(r.kernel().find_first_by_test_id("page-list").is_none());
+    r.data().deferred = false;
+    r.data_ready().unwrap();
+    assert_eq!(r.data_ref().writes.len(), 1);
+    assert_eq!(r.data_ref().writes[0][0], Value::str("undo"));
+    assert!(!disabled(&r, "new-page"));
+}
+
+#[test]
+fn failed_save_keeps_retry_and_history() {
+    let mut r = boot(
+        "app.contract",
+        Book {
+            failed: true,
+            dirty: true,
+            undo: true,
+            ..Default::default()
+        },
+    );
+    for id in ["pages", "new-page", "redo"] {
+        assert!(disabled(&r, id));
+        press(&mut r, id);
+    }
+    assert!(r.data_ref().writes.is_empty());
+    assert!(r.kernel().find_first_by_test_id("page-list").is_none());
+    assert!(r.kernel().find_first_by_test_id("unsaved-ink").is_some());
+    assert!(!disabled(&r, "undo"));
+    press(&mut r, "retry-save");
+    assert_eq!(r.data_ref().writes.len(), 1);
+    assert_eq!(
+        &r.data_ref().writes[0][..2],
+        &[Value::str("retry"), Value::str("p4")]
+    );
 }

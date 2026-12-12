@@ -15,6 +15,7 @@ out=$(cd "$out" && pwd -P)
 stage="$out/source"
 mkdir -p "$stage/modules/apple" "$stage/assets"
 cp app.contract toolbar.contract app.ts app.json "$stage/"
+cp writing-chrome.contract "$stage/"
 cp assets/folio-app-icon.png "$stage/assets/"
 cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
 echo "Private build directory: $out"

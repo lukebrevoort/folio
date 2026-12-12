@@ -17,6 +17,7 @@ esac
 stage="$root/.exact/folio-ios"
 mkdir -p "$stage/modules/apple" "$stage/assets"
 cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
+cp "$root/writing-chrome.contract" "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
