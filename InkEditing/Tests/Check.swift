@@ -30,6 +30,10 @@ struct Check {
     static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        #if FOLIO_EDIT_REPLAY
+        try await sessionChecks(root.appendingPathComponent("session"))
+        try await maskSessionCheck(root.appendingPathComponent("mask"))
+        #endif
         let (a, b) = try await exercise(PageStore(directory: root), at: root)
         let reopened = try PageStore(directory: root)
         for page in [a, b] {
