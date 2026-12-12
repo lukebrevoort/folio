@@ -10,8 +10,7 @@ state = '''
   state finding = true
   state query = ""
   state token = 1
-  state large = false
-  state settled = true
+  derive settled = saveStatus == "settled"
   derive requestID = `r${token}`
   derive matches = [SearchRow(key="pin", title="Tide pools", detail="Pinned · Page 2 · Field notes", label="Open Tide pools, Pinned · Page 2 · Field notes"), SearchRow(key="recent", title="Coastal survey", detail="Recent · Page 1 · Field notes", label="Open Coastal survey, Recent · Page 1 · Field notes")].filter(item => scenario != "empty" and (query == "late" or query == "" or item.title.includes(query)))
 
@@ -27,8 +26,12 @@ state = '''
   action scale
     large = not large
 
+  action setSave(status: string)
+    saveStatus = status
+    token = token + 1
+
   action lock
-    settled = not settled
+    saveStatus = settled ? "pending" : "settled"
     token = token + 1
 
   action route(id: string, key: string)
@@ -49,4 +52,9 @@ mount = '''        if finding
           button "Scale" press=scale testId="scale"
           button "Save" press=lock testId="lock"'''
 app = imports + source[:start] + mount + source[end:]
+app = app.replace("        for book in active", '''        row flex-wrap="wrap"
+          for status in ["pending", "failed", "unknown", "settled"] key=status
+            button status press=setSave(status) testId=status
+        text saveStatus testId="save-state"
+        for book in active''')
 Path(sys.argv[1]).write_text(app.replace("  action setup", state + "  action setup"))

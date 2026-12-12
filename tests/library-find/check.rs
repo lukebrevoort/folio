@@ -6,7 +6,10 @@ fn main() {
         .unwrap()
         .with_file_name("app.contract");
     let plan = contract::compile_path(&path).unwrap();
-    for width in [320., 768., 1194.] {
+    for (width, big) in [320., 768., 1194.]
+        .into_iter()
+        .flat_map(|w| [(w, false), (w, true)])
+    {
         let mut r = Runner::boot(
             plan.clone(),
             (),
@@ -40,7 +43,7 @@ fn main() {
                 .unwrap()
                 .to_owned()
         };
-        for large in [false, true] {
+        for large in [big] {
             if large {
                 press(&mut r, "scale");
             }
@@ -105,6 +108,22 @@ fn main() {
         assert!(r.kernel().find_by_test_id("hit-recent").is_empty());
         press(&mut r, "hit-pin");
         assert_eq!(read(&r, "selected"), "ED236735-B06F-47CA-89A9-370805EAAB4D");
+        r.kernel_mut()
+            .compute_layout(root, Offer::definite(width, 768.))
+            .unwrap();
+        let frame = r.kernel().node(node(&r, "return")).unwrap().frame;
+        assert!(frame.height >= 44. && frame.width >= 44. && frame.x + frame.width <= width);
+        let book = read(&r, "opened");
+        for state in ["pending", "failed", "unknown"] {
+            press(&mut r, state);
+            assert_eq!(read(&r, "save-state"), state);
+            press(&mut r, "return");
+            assert_eq!(read(&r, "opened"), book);
+            assert_eq!(read(&r, "selected"), "ED236735-B06F-47CA-89A9-370805EAAB4D");
+            assert_eq!(read(&r, "dispatch-count"), "1");
+        }
+        press(&mut r, "settled");
+        node(&r, "opened");
         press(&mut r, "return");
         input(&mut r, "");
         press(&mut r, "hit-recent");
@@ -113,6 +132,8 @@ fn main() {
         press(&mut r, "return");
         press(&mut r, "clear");
         assert_eq!(read(&r, "empty"), "No pinned or recent pages");
-        println!("PASS {width} sizes, browse, save, stale, empty, pin, recent");
+        println!(
+            "PASS {width} large={big} guarded return, browse, save, stale, empty, pin, recent"
+        );
     }
 }

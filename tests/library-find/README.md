@@ -40,3 +40,25 @@ without loading a writer. No change to the production writer entry point.
   Preserve the current writer on any failure and refresh the list.
 - The native bridge, production root mount, physical touch, VoiceOver, Dynamic
   Type, keyboard and real save transitions still require separate verification.
+
+## Guarded Return and asynchronous page handoff
+
+The overlay injects synthetic save controls while a document is open. Before
+the fix, setting pending and pressing Return closed the document at both type
+sizes for each width. To replay that negative control in a scratch copy, remove
+the Return button's disabled binding and restore the unconditional
+`opened = none` in close. The replay should fail at the retained opened ID.
+The fixture models synchronous success. The Swift test exercises the separate
+asynchronous boundary across actor yields using synthetic metadata and ink.
+
+For page routes call begin with the current Source and preparePage with a
+fresh source snapshot instead of directly dispatching take. For Return use
+prepareReturn with the captured and current writer snapshots. Preserve the
+document until finish returns a route. Pass the actual completion ID and
+validated destination from a read-only load, or a matching non-destructive
+Library acknowledgement for Return. Pass nil for failure. Recheck current
+source, exact durable revision and save state after waiting. Rotate session
+on each mount, invalidate on any lifecycle or save transition and replace the
+index on membership changes. Apply a successful result immediately on the
+same actor. The adapter neither reads nor writes ink. Real persistence,
+acknowledgement provenance and native mount behavior remain host obligations.
