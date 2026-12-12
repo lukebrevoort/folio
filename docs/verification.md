@@ -14,11 +14,24 @@ xcrun --sdk iphonesimulator --show-sdk-version
 xcrun swift --version
 ```
 
+## Where to verify a change
+
+Choose by the behavior and dependencies affected, including indirect changes. Record what needs Apple verification and why. A file path alone cannot settle that question.
+
+| Question | Where and what to run |
+| --- | --- |
+| Can Linux verify the behavior? | Use [Codex Cloud Linux](../verification/cloud-linux/README.md) for routine builds and portable checks. Public PR CI keeps only the Ubuntu Exact compiler and bridge check. |
+| Does a specific uncertainty require compiling against an Apple SDK? | Request an explicit private hosted Mac build for that candidate SHA and target. Compile only. Keep the build log and artifact identity private. |
+| Does storage, PencilKit or mounted behavior need runtime proof? | Use Homebase for native QA. Run the Storage tests and native ink harness there. Run Simulator checks only there, including mount, drawing and same-store reopen (`bash scripts/check-ipad-reopen.sh` and its `--live` mode). |
+| Is this a device or distribution decision? | Preserve physical Pencil and iPad evidence. Use the dedicated release Mac for separately authorized signing and TestFlight, with matching install evidence. |
+
+These choices preserve the [approval brief requirements](../verification/README.md). Record missing evidence as unverified. A successful compile cannot establish runtime behavior.
+
 ## Checks and evidence
 
 The [CI baseline](../.github/workflows/portable.yml) runs the README entry point, `bash scripts/check-exact.sh`. It builds the pinned Exact compiler, compiles Folio’s Contract entry point into a plan, verifies rejection of malformed synthetic input, and runs TypeScript bridge tests with a fake native module. The bridge tests verify the RPC shape, unavailable host behavior, and propagation of native refusal. They cannot verify UIKit, PencilKit, native persistence or rendering.
 
-For native QA, use `EXACT_ROOT=/path/to/exact bash scripts/run-ios.sh` on a development Mac with a supported SDK and an iPad Simulator. First prove the Exact-mounted entry point. Capture portrait and landscape plus a short page-switch and reopen clip. On a physical iPad, confirm Apple Pencil, palm rejection, both orientations, and touch targets. For the failure path, force a latest-write failure, confirm the latest ink stays visible and marked unsaved, refuse any stale deferred write, retry, then reopen and compare the editable drawing. Keep those files private.
+For native QA, use `EXACT_ROOT=/path/to/exact bash scripts/run-ios.sh` on Homebase with a supported SDK and an iPad Simulator. First prove the Exact-mounted entry point. Capture portrait and landscape plus a short page-switch and reopen clip. On a physical iPad, confirm Apple Pencil, palm rejection, both orientations, and touch targets. For the failure path, force a latest-write failure, confirm the latest ink stays visible and marked unsaved, refuse any stale deferred write, retry, then reopen and compare the editable drawing. Keep those files private.
 
 For each candidate, record its SHA, the test environment, commands, exit status, and the expected and observed results for a positive path and a useful failure path. Attach screenshots or clips when they demonstrate visible behavior. Report every unverified boundary, such as portable storage, simulator mount, physical input, signing, or install.
 

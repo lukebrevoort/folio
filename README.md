@@ -30,7 +30,7 @@ The check builds the pinned Exact compiler with its lockfile, compiles Folio int
 
 ## iPad Simulator
 
-Use an Apple silicon development Mac with Xcode 27.1, `jq`, and a provisioned iPad Simulator. Keep the iOS 27.1 build SDK. If the 27.1 runtime only offers iPhone Duo, choose a provisioned iPad on the 27.0 runtime. This setup mirrors the iPad CI job.
+Use an Apple silicon development Mac with Xcode 27.1, `jq`, and a provisioned iPad Simulator. Keep the iOS 27.1 build SDK. If the 27.1 runtime only offers iPhone Duo, choose a provisioned iPad on the 27.0 runtime. Run Simulator tests only on Homebase. See [where to verify a change](docs/verification.md#where-to-verify-a-change).
 
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
