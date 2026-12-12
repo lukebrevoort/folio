@@ -25,7 +25,17 @@ Linux uses a test-only PyMuPDF codec. macOS uses Core Graphics. Both generate fi
 - Accept 16,777,216 bytes, 100 pages and four 4096 × 4096 crops in separate fixtures. Reject one extra byte before codec inspection, a 101st page before enumerating pages in the test codec, and one additional 1 × 1 crop before publication. Reads request at most the remaining declared bytes plus one growth probe.
 - Reject a truncated input before inspection and a malformed PDF with intact header and EOF during inspection. No rejected input should reach rendering.
 - Cancel after import inspection, before drawing, after drawing and after export verification. Inject a partial write and a readable but incorrect export. Every refusal must preserve the original and the baseline private tree, including the absence of pending directories.
-- Expect 25 PASS lines including the rotated pixel comparison on Linux. The test codec and Swift checks cannot establish when Quartz parses, allocates or draws.
+- Expect 26 PASS lines (25 transfer checks and one summary of 39 raster cases) including the rotated pixel comparison on Linux. The test codec and Swift checks cannot establish when Quartz parses, allocates or draws.
+
+## Dormant raster contract
+
+Only the synthetic harness calls `RasterPlan`. The existing vector export and Quartz inspection do not enforce it. The transfer area check uses codec-reported crops and cannot establish effective physical size.
+
+1. A trusted adapter must supply the unrotated, resolved visible crop in raw page units, the page's points per unit (`UserUnit`) and clockwise rotation from the same immutable source. Use 1 only for confirmed absence of the unit. Reject ambiguous metadata or unknown codec normalization. Never apply units or rotation twice. Keep decoding and allocation outside this adapter's contract.
+2. The caller supplies the final positive pixels per point including zoom and device scale. Plan the complete batch before requesting any bitmap. Multiply each edge by its unit, require 1–4096 effective points, then scale and round each projected edge up. Odd quarter turns swap edges. Provisional limits are 8192 pixels per edge, 16,777,216 pixels per page and 67,108,864 pixels per batch. Replan on any input change.
+3. Allocate only the returned dimensions after independent checks on stride, bytes, outstanding buffers and decode cost. These checks and real allocator behavior are unverified. The harness counts simulated requests only. Eight cases pass and 31 fail, including a final one-pixel page over budget with zero requests for the entire batch.
+
+**Quartz check on a development Mac.** Generate a synthetic 100 × 150 raw crop with unit 2 and rotation 90. Log the page dictionary, Quartz crop and transform before drawing. Confirm exactly one unit conversion and rotation produce 600 × 400 pixels at 2 pixels per point. Repeat at 32 pixels per point and require rejection before any bitmap context or draw call. Keep Files disconnected until those adapter and allocation checks exist and pass.
 
 ## Before connecting Exact
 
