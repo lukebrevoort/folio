@@ -13,6 +13,7 @@ work=$(cd "$work" && pwd -P)
 stage="$work/source"
 mkdir -p "$stage/modules/apple" "$stage/assets"
 cp app.contract app.ts toolbar.contract app.json "$stage/"
+cp writing-chrome.contract "$stage/"
 cp assets/folio-app-icon.png "$stage/assets/"
 cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
 export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0

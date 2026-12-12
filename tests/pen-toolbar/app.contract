@@ -1,3 +1,4 @@
+use ChromeCopy from "./writing-chrome.contract"
 use PaperToolbar from "./toolbar.contract"
 
 shape ToolbarSample
@@ -25,9 +26,11 @@ component App
   action writeStroke
     strokes = strokes.concat([ToolbarSample(color=color, width=width)])
 
+  derive words = ChromeCopy(library="Library", pages="Pages", add="Add Page", undo="Undo", redo="Redo", history="Ink history", rtl=false, largeText=false)
+
   view
     main width="100%" height="100%" box-sizing="border-box" display="flex" flex-direction="column" padding=12 gap=12 background-color="light-dark(#fffcf2, #262b27)"
-      PaperToolbar(color=color, width=width, recents=recents, custom=custom, disabled=false, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+      PaperToolbar(color=color, width=width, recents=recents, custom=custom, disabled=false, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth, words=words, undoBlocked=true, redoBlocked=true, undo=writeStroke, redo=writeStroke)
       button "Write sample stroke" press=writeStroke testId="write-stroke"
       for stroke, index in strokes key=index
         text `${stroke.color} / ${stroke.width.toFixed(2)}` testId=`stroke-${index}`

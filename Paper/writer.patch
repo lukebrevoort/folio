@@ -4,7 +4,7 @@ index 2a87277..7135373 100644
 +++ b/app.contract
 @@ -1 +1,2 @@
 +use PagePaperMenu from "./Paper/picker.contract"
- use PaperToolbar from "./toolbar.contract"
+ use NotebookRail, ChromeCopy from "./writing-chrome.contract"
 @@ -22,2 +23,4 @@ shape WritingState
    active: string
 +  paper: string
@@ -18,11 +18,11 @@ index 2a87277..7135373 100644
 +
    action chooseColor(color: string)
 @@ -81,2 +88,5 @@ component Folio
-             text "New page"
+           NotebookRail(words=words, title=activeTitle, position=pagePosition, pageName=`${words.pages} ${pagePosition} ${activeTitle}`, expanded=showingPages, hasLibrary=false, homeBlocked=true, pagesBlocked=(blocked or writing.failed), addBlocked=(blocked or writing.failed), home=refreshWriting, browse=togglePages, add=run("newPage", writing.active))
 +          if writing.ready
 +            for session in [writing.paperSession] key=session
 +              PagePaperMenu(page=writing.active, session=session, templateId=writing.paper, disabled=(blocked or writing.dirty or writing.failed), save=choosePaper)
-           button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
+         if writing.ready
 @@ -107,3 +117,3 @@ component Folio
              text "Try again"
 -        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"

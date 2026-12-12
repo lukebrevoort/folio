@@ -1,7 +1,12 @@
+use NotebookRail, ChromeCopy from "./writing-chrome.contract"
 use PaperToolbar from "./toolbar.contract"
 
 shape HostPage
   platform: string
+  dir: string
+
+shape ChromePreferences
+  accessibilityTextSize: bool
 
 shape Page
   id: string
@@ -39,6 +44,11 @@ component Folio
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
 
+  resource chromePreferences = exactViewport() as shape ChromePreferences
+  derive words = ChromeCopy(library="Library", pages="Pages", add="Add Page", undo="Undo", redo="Redo", history="Ink history", rtl=(host.dir == "rtl"), largeText=chromePreferences.accessibilityTextSize)
+  derive numberHere = writing.pages.map(p => p.id).indexOf(writing.active) + 1
+  derive pagePosition = numberHere > 0 ? `${numberHere}/${writing.pages.length}` : ""
+
   action togglePages
     showingPages = not showingPages
 
@@ -74,17 +84,10 @@ component Folio
   view
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
-        row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
-          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
-            text (activeTitle == "" ? "Pages" : activeTitle)
-          button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
-            text "New page"
-          button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
-            text "Undo"
-          button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
-            text "Redo"
+        row testId="page-controls" flex-wrap="wrap" align-items="center" background-color="light-dark(#eef3ef, #1c2926)"
+          NotebookRail(words=words, title=activeTitle, position=pagePosition, pageName=`${words.pages} ${pagePosition} ${activeTitle}`, expanded=showingPages, hasLibrary=false, homeBlocked=true, pagesBlocked=(blocked or writing.failed), addBlocked=(blocked or writing.failed), home=refreshWriting, browse=togglePages, add=run("newPage", writing.active))
         if writing.ready
-          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth, words=words, undoBlocked=(blocked or not writing.canUndo), redoBlocked=(blocked or not writing.canRedo), undo=run("undo", writing.active), redo=run("redo", writing.active))
         if showingPages
           scroll max-height=180 testId="page-list"
             column
