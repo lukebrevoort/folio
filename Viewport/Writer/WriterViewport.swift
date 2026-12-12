@@ -60,12 +60,15 @@ final class WriterViewport<Edit: PageSwipeEdit> {
     func request(_ command: String, ticket: String) -> Bool {
         guard !disabled, ticket == self.ticket else { return false }
         let frame = viewport.frame
+        let step: CGFloat = 1.25
         let scale: CGFloat
         switch command {
         case "in" where frame.scale < viewport.maximumScale:
-            scale = min(viewport.maximumScale, frame.scale * 1.25)
+            scale = min(viewport.maximumScale, frame.scale * step)
         case "out" where frame.scale > viewport.fitScale:
-            scale = max(viewport.fitScale, frame.scale / 1.25)
+            // Compare before division. Allow only a few rounding steps after repeated zooms.
+            let boundary = viewport.fitScale * step
+            scale = frame.scale <= boundary + 4 * boundary.ulp ? viewport.fitScale : frame.scale / step
         case "fit" where frame.scale > viewport.fitScale:
             context.viewport.reset()
             self.ticket = UUID().uuidString
