@@ -127,3 +127,44 @@ class ReopenProof(unittest.TestCase):
         for e in (writer["events"][-1], writer["disk_read"], reader["events"][-1]):
             e["archive_sha256"] = "placeholder"
         self.withheld(raw)
+
+    def test_later_save_relevance_uses_every_observed_page(self):
+        # P revision 7 is independently confirmed on disk and on cold reopen.
+        # Only the subsequent save's begin, ticket and acknowledgement vary.
+        for pages in ("QPP", "QQP", "QPQ", "PPP", "PQQ", "PPQ", "PQP",
+                      "P", "PQ", "QP", "PP", "QQQ", "Q", "QQ"):
+            with self.subTest(pages=pages):
+                raw = pair()
+                writer, reader = raw["sessions"]
+                events = writer["events"]
+                for event in [*events, writer["disk_read"], *reader["events"]]:
+                    event["page"] = "P"
+                    if "revision" in event:
+                        event["revision"] = 7
+                for index, page in enumerate(pages):
+                    later = dict(events[index], id="later", page=page,
+                                 at_ns=301000000 + index * 1000000)
+                    if "revision" in later:
+                        later["revision"] = 8
+                    if later["event"] == "end":
+                        later["archive_sha256"] = "cd" * 32
+                    events.append(later)
+                if "P" in pages:
+                    self.withheld(raw)
+                else:
+                    self.assertEqual(self.run_report(raw)["summary"]["reopen"]["n"], 1)
+
+    def test_conflicting_ticket_or_ack_without_a_full_save(self):
+        for status in ("failed", "superseded", "completed"):
+            with self.subTest(status=status):
+                raw = pair()
+                events = raw["sessions"][0]["events"]
+                events.append(dict(events[0], id="later", page="Q", at_ns=301000000))
+                if status == "completed":
+                    # A claimed acknowledgement for B without a target.
+                    events.append(dict(events[2], id="later", revision=3, at_ns=303000000))
+                else:
+                    events.append(dict(events[1], id="later", revision=3, at_ns=302000000))
+                    events.append(dict(event="end", id="later", at_ns=303000000,
+                                       status=status, reason="fixture"))
+                self.withheld(raw)

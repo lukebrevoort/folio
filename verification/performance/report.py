@@ -243,10 +243,12 @@ def reopen_problem(writer, reader, row, writer_trials):
         return "Need a cold, ordered reopen at process start."
     restored = events[2]
     page = restored["page"]
+    # A contradictory ticket or acknowledgement can implicate this page even
+    # when the initiating callback named a different one.
+    save_status = {t["id"]: t["status"] for t in writer_trials if t["metric"] == "stroke_save"}
     ids = {e["id"] for e in writer["events"]
-           if e.get("metric") == "stroke_save" and e["page"] == page}
-    if not ids or any(t["status"] != "completed" for t in writer_trials
-                      if t["metric"] == "stroke_save" and t["id"] in ids):
+           if e.get("id") in save_status and e.get("page") == page}
+    if not ids or any(save_status[trial_id] != "completed" for trial_id in ids):
         return "Need successful saves with no unresolved or unsuccessful edits on this page."
 
     # The paired workload serializes edits. Never choose a convenient older match.
