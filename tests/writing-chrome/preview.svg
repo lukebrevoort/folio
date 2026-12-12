@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1184" height="408" viewBox="0 0 1184 408" font-family="Helvetica" fill="#204e46">
+<title>Folio writing controls, iPad and narrow split view</title>
+<desc>Design study using Exact layout frames. Library, Pages and Add Page sit above a leading pair of Undo and Redo buttons beside the pen tools.</desc>
+<defs>
+  <g id="library" fill="none" stroke="#204e46" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 6L2 12L7 18M11 5V19M15 5V19M19 5L22 19"/>
+  </g>
+  <g id="pages">
+    <path d="M4 3H10V11H4ZM14 3H20V11H14ZM4 15H10V21H4ZM14 15H20V21H14Z" fill="none" stroke="#204e46" stroke-width="1.8" stroke-linejoin="round"/>
+  </g>
+  <g id="add">
+    <rect width="119.2" height="48" rx="14" fill="#205d50"/>
+    <path transform="translate(13 13) scale(.917)" d="M5 2H14L19 7V22H5ZM14 2V7H19M9 14H15M12 11V17" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="43" y="29" fill="white" font-size="14" font-weight="600">Add Page</text>
+  </g>
+  <g id="tools" font-size="12" text-anchor="middle" font-weight="600" fill="#19493e">
+    <rect width="113" height="48" rx="14" fill="#e7efeb"/>
+    <path d="M56.5 12V36" stroke="#c6d6cf"/>
+    <path transform="translate(17 5) scale(.917)" d="M9 3L3 9L9 15M3 9H14C23 9 23 21 14 21H11" fill="none" stroke="#19493e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="28" y="40">Undo</text>
+    <g opacity=".36">
+      <path transform="translate(74 5) scale(.917)" d="M15 3L21 9L15 15M21 9H10C1 9 1 21 10 21H13" fill="none" stroke="#19493e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="85" y="40">Redo</text>
+    </g>
+    <rect x="165" y="2" width="44" height="44" rx="8" fill="#e7eee7"/>
+    <rect x="253" y="2" width="48" height="44" rx="8" fill="#f2f0e9"/>
+    <g stroke="#23272c" stroke-linecap="round" fill="none">
+      <path d="M133 24h20" stroke-width="2.1"/><path d="M177 24h20M262 24h16" stroke-width="3.35"/>
+      <path d="M221 24h20" stroke-width="6.2"/><path d="M284 22l4 4 4-4" stroke-width="1.5"/>
+    </g>
+  </g>
+  <g id="colors">
+    <rect width="44" height="44" rx="8" fill="#e7eee7"/>
+    <circle cx="22" cy="22" r="10" fill="#23272c"/><circle cx="66" cy="22" r="10" fill="#1e52ad"/>
+    <circle cx="110" cy="22" r="10" fill="#ad3946"/><circle cx="154" cy="22" r="10" fill="#317158"/>
+    <rect x="176" width="48" height="44" rx="8" fill="#f2f0e9"/><circle cx="194" cy="22" r="8" fill="#23272c"/>
+    <path d="M207 20l4 4 4-4" fill="none" stroke="#23272c" stroke-width="1.5"/>
+  </g>
+  <clipPath id="wide"><rect width="768" height="292" rx="18"/></clipPath>
+  <clipPath id="split"><rect width="320" height="292" rx="18"/></clipPath>
+</defs>
+<rect width="1184" height="408" fill="#d7e3df"/>
+<text x="32" y="48" font-size="26" font-weight="600">Folio</text>
+<text x="114" y="47" font-size="16">Writing controls  /  iPad design study</text>
+<text x="832" y="47" font-size="16">Compact  /  320 pt</text>
+<g transform="translate(32 80)" clip-path="url(#wide)">
+  <rect width="768" height="292" fill="white"/>
+  <rect width="768" height="64" fill="#eef3ef"/>
+  <use xlink:href="#library" x="20" y="20"/><text x="49" y="37" font-size="15" font-weight="600">Library</text>
+  <rect x="121" y="8" width="136.6" height="48" rx="14" fill="white"/>
+  <use xlink:href="#pages" x="132" y="20"/><text x="162" y="37" font-weight="600" font-size="15">Pages</text>
+  <text x="213" y="37" font-size="14" fill="#415e57">4/12</text>
+  <use xlink:href="#add" x="263.6" y="8"/>
+  <use xlink:href="#tools" x="8" y="72"/><use xlink:href="#colors" x="317" y="74"/>
+  <rect y="128" width="768" height="164" fill="#fffcf2"/>
+  <path d="M0 160H768M0 192H768M0 224H768M0 256H768M0 288H768" stroke="#d8e3df"/>
+</g>
+<g transform="translate(832 80)" clip-path="url(#split)">
+  <rect width="320" height="292" fill="white"/>
+  <rect width="320" height="64" fill="#eef3ef"/>
+  <use xlink:href="#library" x="20" y="20"/>
+  <rect x="62" y="8" width="83.6" height="48" rx="14" fill="white"/>
+  <use xlink:href="#pages" x="72" y="20"/><text x="103" y="37" font-size="14" fill="#415e57">4/12</text>
+  <use xlink:href="#add" x="151.6" y="8"/>
+  <use xlink:href="#tools" x="8" y="72"/><use xlink:href="#colors" x="8" y="144"/>
+  <rect y="180" width="320" height="112" fill="#fffcf2"/>
+  <path d="M0 212H320M0 244H320M0 276H320" stroke="#d8e3df"/>
+</g>
+</svg>

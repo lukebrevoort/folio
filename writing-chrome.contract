@@ -1,0 +1,88 @@
+shape ChromeCopy
+  library: string
+  pages: string
+  add: string
+  undo: string
+  redo: string
+  history: string
+
+shape ChromeViewport
+  width: number
+  height: number
+
+component NotebookRail
+  props
+    words: ChromeCopy
+    position: string
+    pageName: string
+    expanded: bool
+    hasLibrary: bool
+    homeBlocked: bool
+    pagesBlocked: bool
+    addBlocked: bool
+    home: action
+    browse: action
+    add: action
+
+  resource viewport = exactViewport() as shape ChromeViewport
+  derive roomy = viewport.width >= 560
+
+  action back
+    if hasLibrary and not homeBlocked
+      home()
+
+  action show
+    if not pagesBlocked
+      browse()
+
+  action create
+    if not addBlocked
+      add()
+
+  view
+    row testId="notebook-rail" align-items="center" flex-wrap="wrap" gap=6 padding=8 box-sizing="border-box" background-color="light-dark(#eef3ef, #1c2926)"
+      if hasLibrary
+        button press=back disabled=homeBlocked aria-label=words.library testId="notebook-return" appearance="none" box-sizing="border-box" min-width=48 min-height=48 padding=8 display="flex" flex-direction="row" align-items="center" justify-content="center" gap=4 border-radius=14 background-color="transparent" opacity=(homeBlocked ? 0.42 : 1)
+          svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+            path d="M7 6L2 12L7 18M11 5V19M15 5V19M19 5L22 19" fill="none" stroke="light-dark(#204e46, #c7eade)" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
+          if roomy
+            text words.library font-size=15 font-weight=600 color="light-dark(#204e46, #c7eade)"
+      button press=show disabled=pagesBlocked aria-label=pageName aria-expanded=expanded testId="notebook-browse" appearance="none" box-sizing="border-box" min-width=48 min-height=48 padding="6px 10px" display="flex" flex-direction="row" align-items="center" justify-content="center" gap=8 border-radius=14 background-color=(expanded ? "light-dark(#d2e5dd, #36574e)" : "light-dark(#ffffff, #293b36)") opacity=(pagesBlocked ? 0.42 : 1)
+        svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+          path d="M4 3H10V11H4ZM14 3H20V11H14ZM4 15H10V21H4ZM14 15H20V21H14Z" fill="none" stroke="light-dark(#204e46, #c7eade)" stroke-width=1.8 stroke-linejoin="round"
+        if roomy or position == ""
+          text words.pages font-size=15 font-weight=600 color="light-dark(#204e46, #c7eade)"
+        if position != ""
+          text position testId="notebook-position" font-size=14 font-variant-numeric="tabular-nums" color="light-dark(#415e57, #c7eade)"
+      button press=create disabled=addBlocked aria-label=words.add testId="notebook-insert" appearance="none" box-sizing="border-box" min-height=48 min-width=48 padding="6px 12px" display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6 border-radius=14 background-color="light-dark(#205d50, #afe3cf)" opacity=(addBlocked ? 0.42 : 1)
+        svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+          path d="M5 2H14L19 7V22H5ZM14 2V7H19M9 14H15M12 11V17" fill="none" stroke="light-dark(#ffffff, #16392f)" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+        text words.add font-size=14 font-weight=600 color="light-dark(#ffffff, #16392f)"
+
+component InkHistory
+  props
+    words: ChromeCopy
+    undoBlocked: bool
+    redoBlocked: bool
+    undo: action
+    redo: action
+
+  action stepBack
+    if not undoBlocked
+      undo()
+
+  action stepForward
+    if not redoBlocked
+      redo()
+
+  view
+    row testId="ink-history" role="group" aria-label=words.history align-items="center" flex-shrink=0 border-radius=14 background-color="light-dark(#e7efeb, #2e403a)"
+      button press=stepBack disabled=undoBlocked testId="ink-step-back" aria-label=words.undo appearance="none" box-sizing="border-box" background-color="transparent" min-width=56 min-height=48 padding=0 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=1 opacity=(undoBlocked ? 0.36 : 1)
+        svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+          path d="M9 3L3 9L9 15M3 9H14C23 9 23 21 14 21H11" fill="none" stroke="light-dark(#19493e, #cff5e8)" stroke-width=2.2 stroke-linecap="round" stroke-linejoin="round"
+        text words.undo font-size=12 font-weight=600 color="light-dark(#19493e, #cff5e8)"
+      view width=1 height=24 background-color="light-dark(#c6d6cf, #54685f)"
+      button press=stepForward disabled=redoBlocked testId="ink-step-forward" aria-label=words.redo appearance="none" box-sizing="border-box" background-color="transparent" min-width=56 min-height=48 padding=0 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=1 opacity=(redoBlocked ? 0.36 : 1)
+        svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+          path d="M15 3L21 9L15 15M21 9H10C1 9 1 21 10 21H13" fill="none" stroke="light-dark(#19493e, #cff5e8)" stroke-width=2.2 stroke-linecap="round" stroke-linejoin="round"
+        text words.redo font-size=12 font-weight=600 color="light-dark(#19493e, #cff5e8)"
