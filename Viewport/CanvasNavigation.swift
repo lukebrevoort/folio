@@ -9,13 +9,14 @@ extension PaperViewport {
         let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         canvas.panGestureRecognizer.allowedTouchTypes = fingers
         canvas.panGestureRecognizer.minimumNumberOfTouches = 2
-        canvas.pinchGestureRecognizer?.allowedTouchTypes = fingers
         canvas.isScrollEnabled = true
         canvas.bounces = false
         canvas.bouncesZoom = false
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.contentSize = frame.paper
         restore(canvas)
+        // The pinch recognizer can be created when zoom is enabled.
+        canvas.pinchGestureRecognizer?.allowedTouchTypes = fingers
     }
 
     /// Use between interactions for rotation, replacement, cancellation or Fit.

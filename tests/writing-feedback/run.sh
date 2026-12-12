@@ -5,6 +5,7 @@ d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
 mkdir -p "$d/modules/apple" "$d/scripts" "$d/tests"
 cp app.contract app.ts app.json toolbar.contract "$d/"
+bash scripts/stage-viewport.sh "$d"
 cp tests/bridge.test.mjs "$d/tests/"
 cp tests/writing-feedback/bridge.test.mjs.in "$d/tests/feedback.test.mjs"
 cp modules/apple/FolioInk.swift "$d/modules/apple/"

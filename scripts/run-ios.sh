@@ -20,6 +20,7 @@ cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
+bash "$root/scripts/stage-viewport.sh" "$stage"
 
 capture=${FOLIO_CAPTURE_DIR:-}
 if [[ -n $capture && ( $mode == --smoke || $mode == --demo ) ]]; then
