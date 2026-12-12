@@ -48,6 +48,25 @@ There is no recovery retry. Resource, timing, device and path checks fail
 closed. Mount checks compare device and inode at sample times. They cannot
 detect a transient change that restores identical identities between reads.
 
+Use only an already trusted, standalone app with regular files and directories.
+The initial bundle ID must be Folio or its synthetic demo. The runner records
+relative names, executable bits and SHA-256 file digests. It rechecks both
+the source and a separate read-only copy before install. Only the private
+copy is handed to simctl. Linked files and special entries are refused.
+This detects drift from the supplied input. It does not establish build
+provenance or protect against a privileged process or another process with
+the same account deliberately changing the private copy or its permissions.
+Use an isolated account and trusted temporary storage.
+
+Before boot the sole device record must match the created ID, name, runtime,
+type, state and canonical private data directory. The directory identities
+are checked again before install, launch, shutdown and deletion. An initially
+refused device is never adopted or deleted. Later identity loss permanently
+stops cleanup commands. A successful deletion requires a confirming empty
+roster with the requested runtime present. `CLEANUP_CONFIRMED` records this
+device check. `CLEANUP_UNCONFIRMED` takes precedence over a host refusal
+or launch acknowledgement and exits 1.
+
 Exit 75 (`HOST_BLOCKED`) gives no app verdict. A post-install refusal can
 leave an installed app until cleanup. Exit 1 includes unsuccessful install or
 launch, interruption or unconfirmed deletion. Exit 0 only confirms a launch

@@ -37,12 +37,24 @@ def observe():
     with open("trace","a") as f:
         print("sample",clock,file=f)
     load = [2.89,2.89,4.67,3,3,3,3,3][i]
-    if cfg == "spike" and i == 3: load = 14.47
+    if cfg in ("spike","delete-fail","delete-noop") and i == 3: load = 14.47
     if cfg == "late" and i == 5: load = 12
     if cfg == "install-spike" and i == 6: load = 22.52
     if cfg == "bad" and i == 4: load = float("nan")
     if cfg == "missing" and i == 3: raise OSError()
     if cfg == "pre" and i == 1: load = 12
+    if cfg == "plist" and i == 5:
+        import plistlib
+        path = Path("Folio.app/Info.plist")
+        info = plistlib.loads(path.read_bytes())
+        info["CFBundleIdentifier"] = "com.lukebrevoort.folio.syntheticdemo"
+        path.write_bytes(plistlib.dumps(info))
+    if cfg == "payload" and i == 5:
+        Path("Folio.app/payload").write_bytes(b"changed")
+    if cfg in ("staged-edit", "writable") and i == 5:
+        staged = next(Path.cwd().glob("folio-copy-*/Folio.app/payload"))
+        staged.chmod(0o600)
+        if cfg == "staged-edit": staged.write_bytes(b"changed")
     if cfg == "remount" and i == 3:
         Path("Folio.app").rename("old.app")
         Path("Folio.app").mkdir()
@@ -82,10 +94,29 @@ elif op == "list":
     if cfg == "bad-list" and count == 3:
         print("{}")
         sys.exit()
-    state = "Booted" if count > 1 or cfg == "already" else "Shutdown"
+    ops = [line.split()[0] for line in Path("trace").read_text().splitlines()]
+    if cfg == "delete-unknown" and "delete" in ops:
+        print('{"devices":{}}')
+        sys.exit()
+    if "delete" in ops and cfg != "delete-noop":
+        print(json.dumps({"devices":{os.environ["RUNTIME"]:[]}}))
+        sys.exit()
+    state = "Booted" if ("boot" in ops and "shutdown" not in ops) or cfg == "already" else "Shutdown"
     if cfg == "reboot" and count == 4: state = "Booting"
     row = dict(state=state, udid=uid, dataPath=str(data), isAvailable=True,
                name="Folio verification", deviceTypeIdentifier=os.environ["TYPE"])
+    if cfg == "alias" and count == 1:
+        data.rename(data.parent / "real")
+        data.symlink_to(data.parent / "real")
+    if cfg == "replaced" and count == 3:
+        data.rename(data.parent / "prior")
+        data.mkdir()
+    if cfg == "wrong-name" and count == 1: row["name"] = "Other"
+    if cfg == "wrong-path" and count == 1: row["dataPath"] = str(Path.cwd())
+    if cfg == "lost" and count == 3: row["udid"] = "Other"
+    if cfg == "after-shutdown" and "shutdown" in ops: row["name"] = "Other"
+    if cfg == "after-install" and "install" in ops: row["dataPath"] = str(Path.cwd())
+    if cfg == "after-launch" and "launch" in ops: row["deviceTypeIdentifier"] = "Other"
     print(json.dumps({"devices":{os.environ["RUNTIME"]:[row]}}))
 else:
     assert args[0] == uid
@@ -97,11 +128,22 @@ else:
         if cfg == "empty-status": sys.exit(0)
         print("Finished")
     if op == "install":
-        assert Path(args[1]) == Path.cwd()/"Folio.app"
+        staged = Path(args[1])
+        assert staged.parent.name.startswith("folio-copy-")
+        assert staged.parent.stat().st_mode & 0o077 == 0
+        assert not staged.stat().st_mode & 0o222
+        assert not (staged/"payload").stat().st_mode & 0o222
+        if cfg == "caller-write":
+            Path("Folio.app/payload").write_bytes(b"changed at install")
+        assert (staged/"payload").read_bytes() == b"trusted"
+        if cfg == "denied": sys.exit(1)
     if op == "launch":
         assert args[1] == "com.lukebrevoort.folio"
         print("unknown" if cfg == "bad-launch" else args[1]+": 123")
+    if op == "shutdown" and cfg == "shutdown-denied": sys.exit(1)
     if op == "delete":
+        if cfg == "delete-fail": sys.exit(1)
+        if cfg == "delete-noop": sys.exit(0)
         data.rmdir()
         data.parent.rmdir()
 '''
@@ -122,6 +164,9 @@ class Staged(unittest.TestCase):
             (d/"Folio.app").mkdir()
             (d/"Folio.app/Info.plist").write_bytes(plistlib.dumps({
                 "CFBundleIdentifier": BUNDLE, "CFBundleSupportedPlatforms": ["iPhoneSimulator"]}))
+            (d/"Folio.app/payload").write_bytes(b"trusted")
+            if case == "external":
+                (d/"Folio.app/link").symlink_to(script)
             (d/"trace").touch()
             cmd = [sys.executable, "-I", "-B", str(script), "--app", "Folio.app",
                    "--runtime", RUNTIME, "--device-type", TYPE]
@@ -137,12 +182,15 @@ class Staged(unittest.TestCase):
                     self.assertEqual(row[2], ID)
             if case == "spike":
                 self.assertEqual([int(row[1]) for row in rows if row[0] == "sample"], [0, 5, 15, 20])
+            self.assertEqual(list(d.glob("folio-copy-*")), [])
             return p, [row[0] for row in rows]
 
     def test_healthy(self):
         p, calls = self.cli("healthy")
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(BUNDLE + " verified-private-copy", p.stdout)
         self.assertIn("LAUNCH_ACKNOWLEDGED", p.stdout)
+        self.assertIn("CLEANUP_CONFIRMED", p.stdout)
         self.assertEqual([x for x in calls if x != "list"], [
             "sample","sample","create","boot","bootstatus",
             "sample","sample","sample","sample","install","sample","sample",
@@ -150,25 +198,25 @@ class Staged(unittest.TestCase):
 
     def test_postboot(self):
         for case in ("spike","late","bad","missing","pressure","gap","remount",
-                     "bad-list","reboot","timeout","empty-status","install-spike"):
+                     "timeout","empty-status","install-spike"):
             with self.subTest(case=case):
                 p, calls = self.cli(case)
                 self.assertEqual(p.returncode, 75, p.stderr)
                 self.assertIn("HOST_BLOCKED", p.stderr)
                 self.assertNotIn("launch", calls)
                 self.assertEqual("install" in calls, case == "install-spike")
-                self.assertEqual(calls[-2:], ["shutdown","delete"])
+                self.assertEqual(calls[-4:], ["shutdown","list","delete","list"])
                 if case == "spike":
                     self.assertIn("BOOT_READY", p.stdout)
                     self.assertEqual(calls.count("sample"), 4)
                     self.assertIn("high-load", p.stderr)
 
     def test_no_adoption(self):
-        for case in ("pre","already","bad-id","dry"):
+        for case in ("pre","already","bad-id","dry","wrong-name","wrong-path","alias","external"):
             with self.subTest(case=case):
                 p, calls = self.cli(case)
                 self.assertEqual(p.returncode, 0 if case == "dry" else 75, p.stderr)
-                self.assertFalse(set(calls) & {"boot","install","launch","shutdown"})
+                self.assertFalse(set(calls) & {"boot","install","launch","shutdown","delete"})
                 if case == "dry":
                     self.assertEqual(calls, [])
                 if case == "pre":
@@ -178,7 +226,7 @@ class Staged(unittest.TestCase):
         p, calls = self.cli("terminate")
         self.assertEqual(p.returncode, 1)
         self.assertIn("JOB_INTERRUPTED", p.stderr)
-        self.assertEqual(calls[-2:], ["shutdown","delete"])
+        self.assertEqual(calls[-4:], ["shutdown","list","delete","list"])
         self.assertNotIn("install", calls)
 
     def test_bad_launch_is_not_host_refusal(self):
@@ -187,3 +235,54 @@ class Staged(unittest.TestCase):
         self.assertIn("LAUNCH_UNCONFIRMED", p.stderr)
         self.assertNotIn("HOST_BLOCKED", p.stderr)
         self.assertEqual(calls.count("launch"), 1)
+
+    def test_identity_loss_is_terminal(self):
+        for case in ("bad-list", "lost", "reboot", "replaced", "after-install",
+                     "after-launch", "after-shutdown"):
+            with self.subTest(case=case):
+                p, calls = self.cli(case)
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertIn("CLEANUP_UNCONFIRMED", p.stderr)
+                self.assertNotIn("HOST_BLOCKED", p.stderr)
+                self.assertNotIn("delete", calls)
+                self.assertEqual("shutdown" in calls, case == "after-shutdown")
+                self.assertEqual("launch" in calls, case in ("after-launch", "after-shutdown"))
+                self.assertEqual("install" in calls, case.startswith("after-"))
+
+    def test_app_contents(self):
+        for case in ("plist", "payload", "staged-edit", "writable"):
+            with self.subTest(case=case):
+                p, calls = self.cli(case)
+                self.assertEqual(p.returncode, 75, p.stderr)
+                self.assertNotIn("install", calls)
+                self.assertNotIn("launch", calls)
+                self.assertIn("CLEANUP_CONFIRMED", p.stdout)
+        p, calls = self.cli("caller-write")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(calls.count("launch"), 1)
+        p, calls = self.cli("denied")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertNotIn("launch", calls)
+        self.assertIn("INSTALL_UNCONFIRMED", p.stderr)
+        self.assertIn("CLEANUP_CONFIRMED", p.stdout)
+
+    def test_cleanup_after_launch(self):
+        for case in ("shutdown-denied", "delete-unknown"):
+            with self.subTest(case=case):
+                p, calls = self.cli(case)
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertIn("LAUNCH_ACKNOWLEDGED", p.stdout)
+                self.assertIn("CLEANUP_UNCONFIRMED", p.stderr)
+                self.assertNotIn("HOST_BLOCKED", p.stderr)
+                self.assertEqual("delete" in calls, case == "delete-unknown")
+
+    def test_delete_failure_overrides_refusal(self):
+        for case in ("delete-fail", "delete-noop"):
+            with self.subTest(case=case):
+                p, calls = self.cli(case)
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertIn("CLEANUP_UNCONFIRMED delete", p.stderr)
+                self.assertNotIn("HOST_BLOCKED", p.stderr)
+                self.assertEqual(calls.count("delete"), 1)
+                self.assertNotIn("install", calls)
+                self.assertNotIn("launch", calls)

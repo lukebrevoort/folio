@@ -1,12 +1,16 @@
 """Opt-in admission and launch of a prebuilt Folio Simulator app. No build or driver."""
 import argparse
+from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -60,20 +64,113 @@ def identity(paths):
     return result
 
 
-def device(root, args, uid, state):
-    groups = json.loads(command(root, "list", "devices", "--json"))["devices"]
-    matches = [(runtime, row) for runtime, rows in groups.items() for row in rows]
-    require(len(matches) == 1, "ambiguous-device")
-    runtime, row = matches[0]
-    require(runtime == args.runtime and row["udid"] == uid and row["state"] == state
-            and row["deviceTypeIdentifier"] == args.device_type and row["isAvailable"] is True
-            and row["name"] == "Folio verification", "device-changed")
-    if state == "Shutdown":
-        return
-    path = (root / uid / "data").resolve(strict=True)
-    require(path == Path(row["dataPath"]).resolve(strict=True) and path.parent.parent == root,
+def manifest(app):
+    """Hash the complete tree, including names and executable bits. No linked inputs."""
+    entries = {}
+
+    def visit(path):
+        info = path.lstat()
+        name = path.relative_to(app).as_posix()
+        if stat.S_ISDIR(info.st_mode):
+            entries[name] = None
+            for child in path.iterdir():
+                visit(child)
+        else:
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "invalid-entry")
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            entries[name] = (bool(info.st_mode & 0o111), digest.digest())
+
+    visit(app)
+    return entries
+
+
+def bundle_id(app):
+    with (app / "Info.plist").open("rb") as handle:
+        info = plistlib.load(handle)
+    bundle = info["CFBundleIdentifier"]
+    require(app.suffix == ".app" and bundle in BUNDLES
+            and info["CFBundleSupportedPlatforms"] == ["iPhoneSimulator"], "invalid-app")
+    return bundle
+
+
+def stage(app, private, expected):
+    # simctl receives a separate, private snapshot, never the caller's mutable path.
+    require(not private.resolve().is_relative_to(app), "nested-staging")
+    copy = shutil.copytree(app, private / "Folio.app", symlinks=True)
+    require(manifest(copy) == expected, "copy-changed")
+    for name, entry in expected.items():
+        (copy / name).chmod(0o500 if entry is None or entry[0] else 0o400)
+    return copy
+
+
+class CleanupFailed(Exception):
+    pass
+
+
+@contextmanager
+def private_copy():
+    tmp = tempfile.TemporaryDirectory(prefix="folio-copy-")
+    try:
+        yield Path(tmp.name)
+    finally:
+        try:
+            tmp.cleanup()
+        except OSError as exc:
+            print("CLEANUP_UNCONFIRMED app-copy", file=sys.stderr)
+            raise CleanupFailed() from exc
+
+
+class Device:
+    def __init__(self, root, args, uid, owner):
+        self.root, self.args, self.uid, self.owner = root, args, uid, owner
+        self.paths = [root / uid, root / uid / "data"]
+        self.anchor = None
+        self.trusted = True
+
+    def roster(self):
+        require(identity([self.root]) == [self.owner], "set-changed")
+        groups = json.loads(command(self.root, "list", "devices", "--json"))["devices"]
+        require(isinstance(groups, dict) and self.args.runtime in groups
+                and all(isinstance(rows, list) for rows in groups.values()),
+                "invalid-list")
+        require(identity([self.root]) == [self.owner], "set-changed")
+        return [(runtime, row) for runtime, rows in groups.items() for row in rows]
+
+    def confirm(self, state):
+        # A failed observation permanently disqualifies this job from cleanup.
+        require(self.trusted, "identity-lost")
+        self.trusted = False
+        matches = self.roster()
+        require(len(matches) == 1, "ambiguous-device")
+        runtime, row = matches[0]
+        require(runtime == self.args.runtime and row["udid"] == self.uid
+                and row["deviceTypeIdentifier"] == self.args.device_type
+                and row["isAvailable"] is True and row["name"] == "Folio verification"
+                and row["state"] == state, "device-changed")
+        require(row["dataPath"] == str(self.paths[-1]) and all(
+            path.is_dir() and path.resolve(strict=True) == path for path in self.paths),
             "device-path")
-    return path
+        current = identity(self.paths)
+        require(self.anchor is None or self.anchor == current, "device-replaced")
+        self.anchor = current
+        self.trusted = True
+
+    def cleanup(self):
+        phase = "shutdown"
+        try:
+            self.confirm("Booted")
+            command(self.root, "shutdown", self.uid, timeout=30)
+            phase = "delete"
+            self.confirm("Shutdown")
+            command(self.root, "delete", self.uid, timeout=30)
+            require(not self.roster(), "still-present")
+        except Exception as exc:
+            print("CLEANUP_UNCONFIRMED " + phase, file=sys.stderr)
+            raise CleanupFailed() from exc
+        print("CLEANUP_CONFIRMED")
 
 
 def healthy(samples, paths, expected):
@@ -89,7 +186,7 @@ def healthy(samples, paths, expected):
             and sample.load < 1.5 * sample.cpus, "high-or-unknown-load")
 
 
-def launch(args, root, bundle):
+def launch(args, root, bundle, staged, contents):
     paths = [Path(__file__).resolve().parents[1], Path(os.getenv("TMPDIR") or "/tmp"),
              args.app, args.app / "Info.plist", root]
     expected = identity(paths)
@@ -100,39 +197,47 @@ def launch(args, root, bundle):
     healthy(pre, paths, expected)
     uid = command(root, "create", "Folio verification", args.device_type, args.runtime, timeout=30)
     require(UDID.fullmatch(uid), "invalid-udid")
-    attempted = False
+    device = Device(root, args, uid, owned)
+    require(identity(paths) == expected, "remounted")
+    device.confirm("Shutdown")
     try:
-        device(root, args, uid, "Shutdown")
-        require(identity(paths) == expected, "remounted")
-        attempted = True
         command(root, "boot", uid, timeout=30)
         status = command(root, "bootstatus", uid, timeout=90)
         require(status.splitlines()[-1:] == ["Finished"], "unconfirmed-boot")
         print("BOOT_READY observing", flush=True)
-        path = device(root, args, uid, "Booted")
-        paths.append(path)
-        expected.extend(identity([path]))
+        device.confirm("Booted")
         post = []
         for i in range(4):
             if i:
                 time.sleep(host.INTERVAL)
-                device(root, args, uid, "Booted")
+                device.confirm("Booted")
             healthy(post, paths, expected)
             require(post[-1].cpus == pre[-1].cpus, "cpu-changed")
-        print("POSTBOOT_ADMITTED installing", flush=True)
+        require(manifest(args.app) == contents and bundle_id(args.app) == bundle,
+                "source-changed")
+        require(manifest(staged) == contents and bundle_id(staged) == bundle,
+                "staged-app-changed")
+        require(all(not (staged / name).lstat().st_mode & 0o222 for name in contents),
+                "mutable-copy")
+        device.confirm("Booted")
+        require(identity(paths) == expected, "remounted")
+        require(host.classify(post[-2:], time.monotonic()) == "admitted", "expired-postboot")
+        print("POSTBOOT_ADMITTED installing", bundle, "verified-private-copy", flush=True)
         try:
-            command(root, "install", uid, str(args.app), timeout=60)
+            command(root, "install", uid, str(staged), timeout=60)
         except (Blocked, OSError, subprocess.SubprocessError, UnicodeError):
             print("INSTALL_UNCONFIRMED", file=sys.stderr)
             return 1
-        device(root, args, uid, "Booted")
+        device.confirm("Booted")
         # Installation can itself be expensive. Observe another independent pair.
         final = []
         healthy(final, paths, expected)
         time.sleep(host.INTERVAL)
-        device(root, args, uid, "Booted")
+        device.confirm("Booted")
         healthy(final, paths, expected)
         require(final[-1].cpus == pre[-1].cpus, "cpu-changed")
+        device.confirm("Booted")
+        require(host.classify(final, time.monotonic()) == "admitted", "expired-launch")
         try:
             result = command(root, "launch", uid, bundle, timeout=30)
             require(re.fullmatch(re.escape(bundle) + r": [1-9][0-9]*", result), "launch-receipt")
@@ -142,15 +247,7 @@ def launch(args, root, bundle):
         print("LAUNCH_ACKNOWLEDGED")
         return 0
     finally:
-        refusing = sys.exc_info()[0] is not None
-        for action in (["shutdown", "delete"] if attempted else ["delete"]):
-            try:
-                require(identity([root]) == [owned], "set-changed")
-                command(root, action, uid, timeout=30)
-            except (Blocked, OSError, subprocess.SubprocessError, UnicodeError):
-                print("CLEANUP_UNCONFIRMED " + action, file=sys.stderr)
-                if action == "delete" and not refusing:
-                    raise Interrupted()
+        device.cleanup()
 
 
 def stop(*_):
@@ -174,17 +271,15 @@ def main():
     try:
         require(sys.platform == "darwin", "unsupported-host")
         args.app = args.app.resolve(strict=True)
-        with (args.app / "Info.plist").open("rb") as handle:
-            info = plistlib.load(handle)
-        bundle = info["CFBundleIdentifier"]
-        require(args.app.suffix == ".app" and bundle in BUNDLES
-                and info["CFBundleSupportedPlatforms"] == ["iPhoneSimulator"], "invalid-app")
-        with Path(__file__).open("rb") as lease:
+        contents = manifest(args.app)
+        bundle = bundle_id(args.app)
+        with Path(__file__).open("rb") as lease, private_copy() as tmp:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            staged = stage(args.app, tmp, contents)
             root = Path(tempfile.mkdtemp(prefix="folio-set-")).resolve(strict=True)
             original = identity([root])
             try:
-                return launch(args, root, bundle)
+                return launch(args, root, bundle, staged, contents)
             finally:
                 # Never recursively remove a device set on uncertain cleanup.
                 try:
@@ -192,6 +287,8 @@ def main():
                         root.rmdir()
                 except OSError:
                     print("PRIVATE_SET_RETAINED", file=sys.stderr)
+    except CleanupFailed:
+        return 1
     except Blocked as e:
         reason = str(e)
     except (Interrupted, KeyboardInterrupt):
