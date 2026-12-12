@@ -43,13 +43,14 @@ component PaperThumbnail
 component PagePaperMenu
   props
     page: string
+    session: string
     templateId: string
     disabled: bool
     save: action
 
   action choose(id: string)
     if not disabled and page != "" and templateId != ""
-      save(page, id)
+      save(page, session, id)
 
   view
     row

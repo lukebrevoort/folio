@@ -6,19 +6,18 @@ import Foundation
 final class PagePaper {
     enum Failure: Error { case invalidRecord, invalidChoice, stalePage }
 
-    private let directory: URL
-    private var cached: (page: UUID, template: PaperTemplate)?
-    private let write: (Data, URL) throws -> Void
+    private weak var owner: InkNotebook?
+    private var cached: (session: UUID, template: PaperTemplate)?
+    private let writeError: CocoaError?
 
-    init(directory: URL, write: @escaping (Data, URL) throws -> Void = {
-        try $0.write(to: $1, options: .atomic)
-    }) {
-        self.directory = directory
-        self.write = write
+    init(notebook: InkNotebook, writeError: CocoaError? = nil) {
+        owner = notebook
+        self.writeError = writeError
     }
 
-    private func url(_ page: UUID) -> URL {
-        directory.appendingPathComponent(page.uuidString + ".folio-paper")
+    private func url(_ page: UUID) throws -> URL {
+        guard let owner else { throw Failure.stalePage }
+        return owner.paperDirectory.appendingPathComponent(page.uuidString + ".folio-paper")
     }
 
     private func bytes(_ template: PaperTemplate, _ page: UUID) -> Data {
@@ -43,23 +42,28 @@ final class PagePaper {
     }
 
     /// Empty means unavailable. The writer can still open and edit ink.
-    func current(_ page: UUID?) -> String {
-        guard let page else { return "" }
-        if let cached, cached.page == page { return cached.template.rawValue }
+    func current() -> String {
+        guard let owner, let page = owner.active, owner.contains(page) else { return "" }
+        if let cached, cached.session == owner.paperSession { return cached.template.rawValue }
         cached = nil
         guard let value = try? read(page) else { return "" }
-        cached = (page, value)
+        cached = (owner.paperSession, value)
         return value.rawValue
     }
 
-    func select(_ id: String?, page: UUID, in notebook: InkNotebook) throws {
-        guard notebook.active == page, notebook.contains(page),
-              notebook.pages.snapshot(for: page) != nil else { throw Failure.stalePage }
-        try notebook.ensureSaved()
+    // The host echoes the token captured by the menu, never a token looked up
+    // after queueing. No suspension between validating, replacing and retiring.
+    func select(_ id: String?, page: UUID, session: UUID?) throws {
+        guard let owner, owner.paperSession == session, owner.active == page, owner.contains(page),
+              owner.pages.snapshot(for: page) != nil else { throw Failure.stalePage }
+        try owner.ensureSaved()
         guard let id, let value = PaperTemplate(rawValue: id) else { throw Failure.invalidChoice }
-        // Revalidate even on a cache hit. Never replace a damaged or future record.
         cached = nil
-        if try read(page) != value { try write(bytes(value, page), url(page)) }
-        cached = (page, value)
+        if try read(page) != value {
+            if let writeError { throw writeError }
+            try bytes(value, page).write(to: url(page), options: .atomic)
+        }
+        owner.renewPaperSession()
+        cached = (owner.paperSession, value)
     }
 }

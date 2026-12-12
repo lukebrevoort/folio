@@ -8,17 +8,26 @@ in `PagePaper.swift`. The two existing test apps stage these same sources.
 
 The coordinator can apply `git apply Paper/writer.patch` on the 1bb61ac
 writer after taking these sources. The patch is separate because zoom
-also owns the canvas mount. It adds a Paper popover keyed by active UUID,
+also owns the canvas mount. It adds a Paper popover keyed by selection session,
 the `savePaper(page, templateId)` source, both native state reply paths,
 the queued save, the underlay and the required source copies. It makes
 no changes to drawing serialization. Retire the patch after integration.
 
-The patch uses the original unzoomed canvas bounds. When combining with
-finite navigation, keep the underlay below the transparent canvas. Replace
-its autoresizing placement with the same paper-local bounds, origin and
-scale used by navigation, including during pan, rotation, zoom and Fit.
-Do not apply the viewport twice or transform the stored drawing. Preserve
-any library and session guards in the combined writer before saving.
+For zoom #39 at `5e844bb624476dc5a469fd5790bed4db7372d920`, combine
+the two source changes first, then apply `git apply Paper/writer.patch`
+and `git apply Paper/zoom.patch` in order. The second patch only reads
+the existing viewport frame on configuration, restore, pan and pinch.
+It also updates the zoom test's synthetic state fields and staged sources.
+The underlay stays viewport-sized and draws in clipped paper coordinates.
+At less than two backing pixels per grid interval, it omits dense guides.
+Run `bash tests/viewport/run.sh` on the composition. Preserve library and
+session guards in any later combined writer.
+
+The notebook supplies the metadata root from its own index URL. A random,
+in-memory token changes on each successful active-page change, on reopening
+the notebook and on every accepted paper request. The menu captures the
+token and the writer checks it again after queueing, before touching disk.
+A second request with that token cannot reuse it, even on the same page.
 
 Each page can have one sibling of the notebook index named
 `<UUID>.folio-paper`. The entire UTF-8 record is `folio-paper/1`, the
@@ -34,7 +43,10 @@ them with a default. The existing index and page records remain untouched.
 With the pinned tools and EXACT_ROOT set, run `bash tests/page-paper/check.sh`
 from a clean checkout. It uses the real notebook with synthetic ink, applies
 the hookup to a temporary copy of the tracked app, runs the bridge checks,
-compiles the app plan and parses the native test. Run `bash tests/paper/check.sh`
+compiles the app plan and parses the native test. A synthetic Exact host
+dispatches production choice handlers directly without opening a native
+popover. With commit 2cbe8c9 available, `bash tests/page-paper/reproduce-old.sh`
+reproduces both original failures against only that historical source. Run `bash tests/paper/check.sh`
 and `bash tests/paper-picker/run.sh portable` for geometry and picker checks.
 
 On a development Mac with a disposable Simulator and the hookup applied,

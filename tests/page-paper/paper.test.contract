@@ -6,7 +6,6 @@ test "paper follows the selected page" on ios
   tap "paper-ruled"
   clock data
   expect state writing.paper == "ruled"
-  tap "paper-done"
   tap "new-page"
   clock data
   expect state writing.paper == "blank"
@@ -14,7 +13,6 @@ test "paper follows the selected page" on ios
   tap "paper-dot-grid"
   clock data
   expect state writing.paper == "dot-grid"
-  tap "paper-done"
   tap "pages"
   tap "Page 1"
   clock data
