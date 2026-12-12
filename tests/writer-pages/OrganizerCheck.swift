@@ -48,6 +48,8 @@ struct OrganizerCheck {
             try await book!.openFromOrganizer(fromB) { _ in throw Failure.invalidInk }
             throw Failure.expectedRefusal
         } catch Failure.invalidInk {}
+        let initialSession = book!.paperSession
+        let revision = fromB.revision
         failWrite = true
         do {
             try await book!.openFromOrganizer(fromB) { _ in }
@@ -56,6 +58,8 @@ struct OrganizerCheck {
         failWrite = false
         let unchanged = try Data(contentsOf: indexURL)
         precondition(unchanged == original && book!.active == b)
+        precondition(book!.paperSession == initialSession)
+        precondition(InkNotebook.OrganizerRequest(request(book!, a))!.revision == revision)
         print("PASS invalid envelope, stale session/source, unknown target, decode and index failures")
 
         // The destination is cached. Its file must still belong to that page.
@@ -101,11 +105,21 @@ struct OrganizerCheck {
         precondition(book!.active == b)
         let saved = try await book!.pages.retry(b)
         precondition(saved)
+        let beforeSwitch = try [source, target].map { try Data(contentsOf: $0) }
+        precondition(book!.paperSession == initialSession)
         try await book!.openFromOrganizer(fromB) { _ in }
-        precondition(book!.active == a)
+        let afterSwitch = try [source, target].map { try Data(contentsOf: $0) }
+        let updated = try Data(contentsOf: indexURL)
+        precondition(book!.active == a && updated != original && beforeSwitch == afterSwitch)
+        let nextSession = book!.paperSession
+        precondition(nextSession != initialSession)
         let back = InkNotebook.OrganizerRequest(request(book!, b))!
+        precondition(back.revision == revision + 1 && back.session == fromB.session)
         try await book!.openFromOrganizer(back) { precondition($0 == Data([3])) }
         precondition(book!.active == b)
+        precondition(book!.paperSession != nextSession && book!.paperSession != initialSession)
+        precondition(InkNotebook.OrganizerRequest(request(book!, a))!.revision == revision + 2)
+        print("PASS paper and Pages tokens stable on failure, retired on switch, changed index only")
         print("PASS late edit, pending refusal, retry, correct target and source bytes")
 
         do {
@@ -123,7 +137,10 @@ struct OrganizerCheck {
         precondition(book!.active == b)
         print("PASS rejected revision changed during load even when source matches again")
         let same = InkNotebook.OrganizerRequest(request(book!, b))!
+        let unchangedPaper = book!.paperSession
         try await book!.openFromOrganizer(same) { _ in }
+        precondition(book!.paperSession == unchangedPaper)
+        precondition(InkNotebook.OrganizerRequest(request(book!, b))!.revision == same.revision + 1)
         do {
             try await book!.openFromOrganizer(same) { _ in }
             throw Failure.expectedRefusal

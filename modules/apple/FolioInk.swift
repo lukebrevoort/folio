@@ -91,10 +91,7 @@ final class FolioInkModule: ExactModule {
                 }
                 do {
                     let notebook = try session.get()
-                    if op == "state" {
-                        reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
-                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
-                    } else if op == "openOrganizerPage" {
+                    if op == "openOrganizerPage" {
                         guard !closed, let organizerRequest else {
                             throw WritingRefusal("Reopen Pages and try again.")
                         }
@@ -109,6 +106,11 @@ final class FolioInkModule: ExactModule {
                         surface?.updateInput()
                         changed()
                         reply.send(["ok": true, "error": ""])
+                        return
+                    }
+                    if op == "state" {
+                        reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
+                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
                     } else if let op, let id {
                         try await perform(op, pageID: id, tool: tool, notebook: notebook)
                         reply.send(["ok": true, "error": ""])

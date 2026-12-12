@@ -1,0 +1,158 @@
+diff --git a/app.contract b/app.contract
+index 2a87277..7135373 100644
+--- a/app.contract
++++ b/app.contract
+@@ -1 +1,2 @@
++use PagePaperMenu from "./Paper/picker.contract"
+ use PaperToolbar from "./toolbar.contract"
+@@ -22,2 +23,4 @@ shape WritingState
+   active: string
++  paper: string
++  paperSession: string
+   tool: PenSettings
+@@ -55,2 +58,6 @@ component Folio
+
++  action choosePaper(page: string, session: string, id: string)
++    if not blocked and not writing.dirty and not writing.failed and writing.active == page and session == writing.paperSession and writing.paper != ""
++      send operation = savePaper(page, session, id)
++
+   action chooseColor(color: string)
+@@ -81,2 +88,5 @@ component Folio
+             text "New page"
++          if writing.ready
++            for session in [writing.paperSession] key=session
++              PagePaperMenu(page=writing.active, session=session, templateId=writing.paper, disabled=(blocked or writing.dirty or writing.failed), save=choosePaper)
+           button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
+@@ -107,3 +117,3 @@ component Folio
+             text "Try again"
+-        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
++        folio-ink pageId=writing.active templateId=writing.paper penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+         if failed(operation) or error != ""
+diff --git a/app.ts b/app.ts
+index 7acb413..59eb4bf 100644
+--- a/app.ts
++++ b/app.ts
+@@ -11,2 +11,4 @@ const offline = (error: string): Result<'writingState'> => ({
+   active: '',
++  paper: '',
++  paperSession: '',
+   tool: { color: '#23272c', width: 3.35, custom: [], recents: [] },
+@@ -31,2 +33,13 @@ export const sources: Sources = {
+   },
++  async savePaper([page, session, templateId], _store, _storage, native) {
++    if (!native?.available || !page || !session || !['blank', 'ruled', 'grid', 'dot-grid'].includes(templateId))
++      return { ok: false, error: 'Paper selection is unavailable.' };
++    try {
++      const result = await native.later({ op: 'savePaper', page, session, templateId });
++      if (result.ok === true) return { ok: true, error: '' };
++    } catch {
++      // Keep the last acknowledged paper until the next state refresh.
++    }
++    return { ok: false, error: 'Couldn’t save the paper choice.' };
++  },
+   async write([op, page, color, width, custom, recents], _store, _storage, native) {
+diff --git a/modules/apple/FolioInk.swift b/modules/apple/FolioInk.swift
+index e3508de..917e7f1 100644
+--- a/modules/apple/FolioInk.swift
++++ b/modules/apple/FolioInk.swift
+@@ -15,2 +15,3 @@ final class FolioInkModule: ExactModule {
+     @MainActor private var savingPage: UUID?
++    @MainActor private var papers: PagePaper?
+     @MainActor private var closed = false
+@@ -55,2 +56,3 @@ final class FolioInkModule: ExactModule {
+                     notebook = opened
++                    papers = PagePaper(notebook: opened)
+                 }
+@@ -67,4 +69,7 @@ final class FolioInkModule: ExactModule {
+             if op == "state", let notebook {
+-                reply.send(notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true,
+-                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
++                var state = notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true,
++                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0)
++                state["paper"] = papers?.current() ?? ""
++                state["paperSession"] = notebook.paperSession.uuidString
++                reply.send(state)
+                 return
+@@ -72,2 +77,4 @@ final class FolioInkModule: ExactModule {
+             let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
++            let paperSession = (request["session"] as? String).flatMap(UUID.init(uuidString:))
++            let templateID = request["templateId"] as? String
+             let tool = PenSettings(request: request["tool"])
+@@ -93,6 +100,17 @@ final class FolioInkModule: ExactModule {
+                     if op == "state" {
+-                        reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
+-                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
++                        var state = notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
++                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0)
++                        state["paper"] = papers?.current() ?? ""
++                        state["paperSession"] = notebook.paperSession.uuidString
++                        reply.send(state)
+                     } else if let op, let id {
+-                        try await perform(op, pageID: id, tool: tool, notebook: notebook)
++                        if op == "savePaper" {
++                            guard !closed, let papers, surface?.allowsTransition == true, inputLocks == 0 else {
++                                throw WritingRefusal("Finish the current stroke and try again.")
++                            }
++                            try papers.select(templateID, page: id, session: paperSession)
++                            changed()
++                        } else {
++                            try await perform(op, pageID: id, tool: tool, notebook: notebook)
++                        }
+                         reply.send(["ok": true, "error": ""])
+@@ -241,2 +259,3 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+     private let module: FolioInkModule
++    private let paper = PaperUnderlay(frame: .zero)
+     private var canvas: PKCanvasView?
+@@ -263,2 +282,5 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+         super.init(frame: .zero)
++        paper.frame = bounds
++        paper.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        addSubview(paper)
+     }
+@@ -294,2 +316,3 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+
++        paper.template = PaperTemplate(id: props["templateId"])
+         let nextStyle = props.filter { ["inkTool", "penColor", "penWidth"].contains($0.key) }
+@@ -340,2 +363,3 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+         next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        next.isOpaque = false
+         next.backgroundColor = .clear
+diff --git a/organizer/prepare.sh b/organizer/prepare.sh
+index a938246..3967fb5 100644
+--- a/organizer/prepare.sh
++++ b/organizer/prepare.sh
+@@ -14,2 +14,5 @@ stage="$work/source"
+ mkdir -p "$stage/modules/apple" "$stage/assets"
++mkdir -p "$stage/Paper"
++cp Paper/picker.contract "$stage/Paper/"
++cp Paper/{Paper,PagePaper}.swift "$stage/modules/apple/"
+ cp app.contract app.ts toolbar.contract app.json "$stage/"
+diff --git a/scripts/package-device.sh b/scripts/package-device.sh
+index 7474bfe..151f7c2 100644
+--- a/scripts/package-device.sh
++++ b/scripts/package-device.sh
+@@ -16,2 +16,5 @@ stage="$out/source"
+ mkdir -p "$stage/modules/apple" "$stage/assets"
++mkdir -p "$stage/Paper"
++cp Paper/picker.contract "$stage/Paper/"
++cp Paper/{Paper,PagePaper}.swift "$stage/modules/apple/"
+ cp app.contract toolbar.contract app.ts app.json "$stage/"
+diff --git a/scripts/run-ios.sh b/scripts/run-ios.sh
+index fb4e971..d082822 100644
+--- a/scripts/run-ios.sh
++++ b/scripts/run-ios.sh
+@@ -18,2 +18,5 @@ stage="$root/.exact/folio-ios"
+ mkdir -p "$stage/modules/apple" "$stage/assets"
++mkdir -p "$stage/Paper"
++cp "$root"/Paper/picker.contract "$stage/Paper/"
++cp "$root"/Paper/{Paper,PagePaper}.swift "$stage/modules/apple/"
+ cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
+diff --git a/tests/native-feedback/run.sh b/tests/native-feedback/run.sh
+index ba23755..81c21e8 100755
+--- a/tests/native-feedback/run.sh
++++ b/tests/native-feedback/run.sh
+@@ -16,2 +16,4 @@ mkdir -p "$scratch/feedback" "$scratch/tests/selection-feedback"
+ cp app.json app.contract toolbar.contract "$scratch/"
++mkdir -p "$scratch/Paper"
++cp Paper/picker.contract "$scratch/Paper/"
+ cp feedback/selection.contract "$scratch/feedback/"
