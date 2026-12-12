@@ -1,0 +1,15 @@
+# Native feedback handoff
+
+**Playback stays off in the current app.** The base writer sends no originating session or command. Its `ok/error` reply cannot distinguish a retry. No confirmed preference and input-path provider exists. Never infer support from the platform or generate a fresh command at native receipt time.
+
+## Integration commits for the shared writer owner
+
+1. **Mount and stage with feedback silent.** Check `git apply --check tests/writing-feedback/mount.diff` against 1bb61ac, then apply it during integration. It stages both Swift files for Simulator and device and wires the native module. A replacement attachment cancels pending work, rotates the session and clears eligibility before the old surface detaches. Missing identity suppresses only feedback. Keep perform, save, error and retry behavior independent.
+2. **Carry original identity.** Expose the attached module's `feedback.session` in both state reply paths and refresh after replacement. Add it to WritingState and the offline fallback (empty). In app.contract allocate a positive increasing command once per explicit final tool selection or page switch. Forward that session, canonical decimal command string and attempt through write and app.ts to native as `feedbackSession`, `feedbackCommand` and `feedbackAttempt`. Use `initial` only for the original action. Preserve the pair for all retries with attempt `retry`. Never arm on preview, restore, refresh or new-page recovery. Preserve existing save replies. Test real transport replay and an untagged successful save before enabling. No callback before this commit can earn feedback.
+3. **Supply eligibility and verify on device.** Populate `confirmedFeedbackPath` only for a confirmed supported input path, explicit enablement, unmuted state and known absence of a system tick. Reset on every change or unknown value. The host also requires foreground activation, key window, one foreground-active scene and hardware support. These checks cannot prove Pencil support. Keep the separate Exact playback action disconnected to avoid double requests.
+
+## Verification
+
+Run `bash tests/writing-feedback/run.sh` and `EXACT_ROOT=/path/to/pinned/exact bash tests/native-feedback/run.sh`. The first patches scratch copies, syntax-checks both staging scripts, parses the proposed Swift for iOS and compiles the extracted attach/detach bodies with a mock surface, real notebook and injected eligibility. Linux substitutes Glibc for Darwin in a temporary PageStore copy. It does not type-check UIKit or run the live bridge.
+
+Recheck on physical iPad after integration. Switch apps, windows and scenes while saves are in flight. Replace a surface before detaching the old one. Verify no delayed or duplicate tick after resume, retries, stale visible pages, disabled preferences, unsupported inputs or system-handled controls. Compare request counts with felt ticks for changed color, final width and visible page selection. Verify unchanged ink and navigation. Simulator cannot establish tactile delivery.

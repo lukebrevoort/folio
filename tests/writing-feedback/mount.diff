@@ -1,0 +1,70 @@
+--- a/modules/apple/FolioInk.swift
++++ b/modules/apple/FolioInk.swift
+@@ -17,2 +17,9 @@
+     @MainActor private var inputLocks = 0
++    @MainActor private lazy var feedback = WritingFeedback(
++        view: { [weak self] in self?.surface },
++        preference: { [weak self] in self?.confirmedFeedbackPath ?? FeedbackPath() }
++    )
++    @MainActor var confirmedFeedbackPath = FeedbackPath() {
++        didSet { if !confirmedFeedbackPath.allowed { feedback.cancel() } }
++    }
+     @MainActor private weak var surface: InkSurface?
+@@ -20,3 +27,9 @@
+     @MainActor
+-    fileprivate func attach(_ surface: InkSurface) { self.surface = surface }
++    fileprivate func attach(_ surface: InkSurface) {
++        if self.surface !== surface {
++            feedback.replaceMount()
++            confirmedFeedbackPath = FeedbackPath()
++        }
++        self.surface = surface
++    }
+
+@@ -25,2 +38,3 @@
+         if self.surface === surface {
++            feedback.cancel()
+             self.surface = nil
+@@ -73,2 +87,4 @@
+             let tool = PenSettings(request: request["tool"])
++            let effect = feedback.admit(op, page: id, active: notebook?.active,
++                                         mounted: !closed && surface?.canvasMounted == true, request: request)
+             let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+@@ -76,2 +92,3 @@
+                 if surface?.allowsTransition == false {
++                    feedback.failed(effect)
+                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
+@@ -96,3 +113,5 @@
+                     } else if let op, let id {
++                        feedback.begin(effect, in: notebook)
+                         try await perform(op, pageID: id, tool: tool, notebook: notebook)
++                        feedback.committed(effect, in: notebook, mounted: surface?.canvasMounted == true)
+                         reply.send(["ok": true, "error": ""])
+@@ -102,2 +121,3 @@
+                 } catch {
++                    feedback.failed(effect)
+                     if op == "state" {
+@@ -115,3 +135,6 @@
+
+-    override func destroy() { MainActor.assumeIsolated { closed = true } }
++    override func destroy() { MainActor.assumeIsolated {
++        feedback.cancel()
++        closed = true
++    } }
+
+@@ -188,2 +211,3 @@
+     fileprivate func canvasChanged() {
++        if surface?.canvasMounted == true { feedback.visible(notebook?.active) }
+         DispatchQueue.main.async { [weak self] in self?.changed() }
+--- a/scripts/run-ios.sh
++++ b/scripts/run-ios.sh
+@@ -21,2 +21,3 @@
+ cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
++cp "$root"/feedback/native/{SelectionFeedback,WritingFeedback}.swift "$stage/modules/apple/"
+ cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
+--- a/scripts/package-device.sh
++++ b/scripts/package-device.sh
+@@ -19,2 +19,3 @@
+ cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
++cp feedback/native/{SelectionFeedback,WritingFeedback}.swift "$stage/modules/apple/"
+ echo "Private build directory: $out"
