@@ -117,6 +117,13 @@ class Runner(unittest.TestCase):
                 p.write_text("#!/bin/bash\n" + code + "\n")
                 p.chmod(0o700)
             stub("python3", '[[ $1 == -I && $2 == -B ]] || exit 99\nexec "$PY" -I -B probe.py "$3"')
+            # Never put a general shell on the closed PATH. Trace even refused calls.
+            stub("bash", """
+echo bash >> "$TRACE"
+root=$(pwd -P)
+[[ $# == 2 && $1 == "$root/scripts/stage-viewport.sh" &&
+   $2 == "$root/.exact/folio-ios" ]] || exit 99
+""")
             for cmd, body in {
                 "git": "echo 26396c4acb2ac22328b0f72f84af28f460e73c75", "uname": "echo Darwin",
                 "bun": 'if [[ $1 == --version ]]; then echo 1.4.2; else exit 42; fi',
@@ -157,6 +164,8 @@ class Runner(unittest.TestCase):
         for loads in ([3, 2], [14, 3, 2]):
             p, calls = self.run_cli(["--smoke"], loads=loads)
             self.assertEqual(p.returncode, 42, p.stderr)
+            expected = 1 if (ROOT/"scripts/stage-viewport.sh").is_file() else 0
+            self.assertEqual(calls.count("bash"), expected)
             self.assertIn("build.mjs --ios --run", calls[-1])
             self.assertNotIn("HOST_BLOCKED", p.stderr)
 
