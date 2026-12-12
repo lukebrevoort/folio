@@ -28,6 +28,10 @@ def double(case):
             if case == "delay":
                 time.sleep(.15)
             library = case == "unresolved"
+            if case == "extra":
+                continue  # no reply to op 5, despite a state transition
+            if case != "empty-tap":
+                reply = dict(tapped=999 if case == "wrong-tap" else 11)
         elif cmd == "state legacy":
             reply = dict(id="other" if case == "wrong-book" and not library else "legacy",
                          pageIDs=[PAGE, OTHER])
@@ -47,43 +51,60 @@ def double(case):
                 ids += ["page-list", "page-grid", "open-page-" + PAGE, "current-" + (OTHER if case == "wrong-marker" else PAGE)]
                 if case != "no-preview":
                     ids.append("preview-" + PAGE)
-            reply = dict(nodes=[dict(props=dict(testId=i)) for i in ids])
+            if pages and case in ("duplicate", "unknown"):
+                ids.append("current-" + (PAGE if case == "duplicate" else "unknown"))
+            reply = dict(nodes=[dict(id=(11 if library else 21) + k, props=dict(testId=i)) for k, i in enumerate(ids)])
+            if pages and case == "hidden-duplicate":
+                reply["nodes"].append(dict(id=99, hidden=True, props=dict(testId="current-" + PAGE)))
+            if case == "extra" and library:
+                print(json.dumps(reply) + "\n{}", flush=True)
+                continue
         elif cmd == "tap pages":
             pages = case != "no-sheet"
+            reply = dict(tapped=21 if case != "wrong-pages-tap" else 11)
         elif cmd.startswith("screenshot "):
             frames += 1
             path = json.loads(cmd.split(" ", 1)[1])
             image = Image.new("RGB", SPEC["size"], "white")
             pen = ImageDraw.Draw(image)
             pen.ellipse(SPEC["badge"], fill="#185b4b")
-            if case != "obscured":
+            if case == "dots":
+                pen.point([(92, 30), (98, 36), (104, 30), (108, 24)], fill="white")
+            elif case != "obscured":
                 pen.line([(92, 30), (98, 36), (108, 24)], fill="white", width=4)
             if case != "blank" and not (case == "delay" and frames == 1):
                 x = 125 if case == "misplaced" else 34
                 pen.line([(x, 78), (x+30, 78)], fill="#1e52ad", width=5)
             image.save(path)
             reply = dict(screenshot=path, front=True)
+            if case == "missing-front":
+                del reply["front"]
+            elif case.startswith("front-"):
+                reply["front"] = json.loads(case[6:])
         else:
             assert cmd == "clock data", cmd
+            reply = dict(clock=0, settled=True)
         print(json.dumps(reply), flush=True)
 
 
 class TestReadiness(unittest.TestCase):
-    def run_case(self, case, phase, success=False, synthetic=False):
+    def run_case(self, case, phase, success=False, control=False, label=False, uncertain=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             fixture = root / "fixture.json"
             fixture.write_text(json.dumps(SPEC))
             out = root / "evidence"
             proc = subprocess.run([sys.executable, str(Path(__file__).with_name("verify.py")),
-                                   *(["--synthetic"] if synthetic else []),
+                                   *(["--synthetic"] if label else []),
+                                   *(["--control", case] if control else []),
                                    "--timeout", "1.5" if success else ".55", "--launch", "4",
-                                   str(fixture), str(out), sys.executable, __file__, case],
+                                   str(fixture), str(out),
+                                   *([] if control else [sys.executable, __file__, case])],
                                   capture_output=True, text=True, timeout=10)
             rows = [json.loads(line) for line in (out / "events.jsonl").read_text().splitlines()]
             end = rows[-1]
-            expected = (0, "synthetic-pass") if synthetic else (2, "unverified")
-            if not success:
+            expected = (0, "synthetic-pass") if control else (2, "unverified")
+            if not success and not uncertain:
                 expected = (1, "fail")
             self.assertEqual((proc.returncode, end["phase"], end["event"]),
                              (expected[0], phase, expected[1]),
@@ -99,20 +120,49 @@ class TestReadiness(unittest.TestCase):
                 self.assertEqual(len([r for r in rows if r["event"] == "pixels"]), 2)
             self.assertIs(end["sameNotebookVerified"], False)
             self.assertFalse(any(row["event"] == "pass" for row in rows))
+            self.assertIs(end["readinessObserved"], control)
+            if case == "extra":
+                self.assertEqual(end["reason"], "unsolicited driver output")
             if success:
-                self.assertIs(end["readinessObserved"], True)
+                self.assertEqual([r["node"] for r in rows if r["event"] == "tap-ack"], [11, 21])
+                self.assertTrue(end["observationsComplete"])
                 self.assertEqual(len(list(out.glob("frame-*.png"))), 1)
             print(case, phase, end["ms"], end.get("reason", end["event"]))
 
     def test_controls(self):
         for case in ("normal", "delay"):
             with self.subTest(case=case):
-                self.run_case(case, "confirm", success=True, synthetic=True)
+                self.run_case(case, "confirm", success=True, control=True)
 
     def test_unverified_identity(self):
         for case in ("normal", "clone"):
             with self.subTest(case=case):
                 self.run_case(case, "confirm", success=True)
+
+    def test_synthetic_flag_cannot_promote_external_driver(self):
+        self.run_case("clone", "confirm", success=True, label=True)
+
+    def test_control_binding(self):
+        for modified in (True, False):
+            with self.subTest(modified=modified), tempfile.TemporaryDirectory() as folder:
+                fixture = Path(folder) / "fixture.json"
+                out = Path(folder) / "evidence"
+                fixture.write_text(json.dumps(dict(SPEC, strokes=2) if modified else SPEC))
+                driver = [] if modified else [sys.executable, __file__, "clone"]
+                result = subprocess.run([sys.executable, str(Path(__file__).with_name("verify.py")),
+                                         "--control", "normal", str(fixture), str(out), *driver],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("unexpected control fixture" if modified else "no external driver",
+                              result.stderr)
+                self.assertFalse(out.exists())
+
+    def test_unverified_receipts(self):
+        self.run_case("empty-tap", "continue", uncertain=True, label=True)
+        for case in ("missing-front", "front-null", "front-0", "front-false",
+                     'front-"inactive"', "front-1"):
+            with self.subTest(case=case):
+                self.run_case(case, "ink", uncertain=True, label=True)
 
     def test_refusals(self):
         for case, phase in [("withheld", "continue"), ("unresolved", "continue"),
@@ -120,7 +170,10 @@ class TestReadiness(unittest.TestCase):
                             ("wrong-book", "writer"), ("no-sheet", "pages"),
                             ("no-preview", "preview"), ("blank", "ink"),
                             ("misplaced", "ink"), ("obscured", "marker"), ("stale", "confirm"),
-                            ("wrong-marker", "confirm")]:
+                            ("wrong-marker", "preview"), ("duplicate", "preview"),
+                            ("unknown", "preview"), ("hidden-duplicate", "preview"),
+                            ("dots", "marker"), ("extra", "library"),
+                            ("wrong-tap", "continue"), ("wrong-pages-tap", "pages")]:
             with self.subTest(case=case):
                 self.run_case(case, phase)
 

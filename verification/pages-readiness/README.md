@@ -6,7 +6,9 @@ Run the deterministic regression from the repository root with Python 3.10+ and 
 python3 -B verification/pages-readiness/test_readiness.py
 ~~~
 
-The test launches the verifier CLI against a synthetic Exact line-protocol process. Two controls pass, including delayed Continue and a blank first frame. Twelve controls must fail at the expected phase. Two more run the default reporting path with a protocol double. They withhold notebook verification even when every observation matches or a cloned instance claims a match. A withheld tap waits for stdin to close. Its stderr message is simulated. This checks driver handling of a missing response and does not reproduce a native main-thread stall.
+The suite exercises 33 synthetic cases. Only the two built-in controls can produce synthetic-pass. Use --control normal or --control delay with the exact JSON fixture below, a new output directory and no driver. The verifier launches its sibling test_readiness.py with the selected scenario under isolated Python. It rejects substituted fixtures and external commands. The delayed control waits before acknowledging Continue and shows a blank frame before ink. The withheld operation 5 control waits for stdin to close and simulates the warning. It exercises a missed reply without diagnosing a native main-thread stall.
+
+The pinned Exact CLI exchanges ordered lines. It does not supply a per-request nonce. The verifier rejects unsolicited buffered output and checks tapped against the numeric ID from the preceding tree for each button. A missing acknowledgment leaves the result unverified. A matching ID alone cannot rule out replay. An external driver, even one labeled --synthetic, cannot produce a positive readiness verdict.
 
 ## Native replay gate
 
@@ -38,10 +40,12 @@ Inspect events.jsonl for monotonic elapsed milliseconds, phase budgets in second
 
 | Exit | Final event | Meaning |
 | --- | --- | --- |
-| 0 | synthetic-pass | The explicit --synthetic control passed. This result cannot certify a native run. |
+| 0 | synthetic-pass | A built-in fixed control passed. This result cannot certify a native run. |
 | 1 | fail | A required observation failed or timed out. |
-| 2 | unverified | Readiness and ink were observed, but notebook identity remains unverified. Check the event as argument errors may also exit 2. |
+| 2 | unverified | Evidence is insufficient or externally supplied. Check the event as argument errors may also exit 2. |
 
-The default command never certifies native same-notebook identity. Every terminal event sets sameNotebookVerified to false. Do not pass --synthetic for a native replay.
+The default command never certifies native same-notebook identity. Every terminal event sets sameNotebookVerified to false. An external run always sets readinessObserved to false. observationsComplete means the checks reached the end, without proving provenance. The legacy --synthetic label grants no trust.
+
+The screenshot must explicitly report JSON Boolean true for front. The active page must have the sole current marker, visible before capture and at confirmation. Pixel checks trace one connected white component through both arms of the check against a green surround. Four disconnected highlights cannot satisfy it. The cropped image is a fixture-specific check and requires separate native calibration.
 
 The candidate exposes a legacy display key and page IDs. A changed key, ordered membership or active ID fails. A cloned notebook with identical IDs and content cannot be distinguished without a durable notebook identity. The test does not infer that identity, inspect storage, or change app code. Native protocol, pixel calibration and timing still require an observed Simulator replay.
