@@ -1,0 +1,45 @@
+test "paper choices emit once per change" on ios
+  size 768x1024
+  expect text "receipt" == "blank / 0"
+  tap "paper-blank"
+  expect text "receipt" == "blank / 0"
+  tap "paper-ruled"
+  expect text "receipt" == "ruled / 1"
+  tap "paper-grid"
+  expect text "receipt" == "grid / 2"
+  tap "paper-dot-grid"
+  expect text "receipt" == "dot-grid / 3"
+  tap "paper-dot-grid"
+  expect text "receipt" == "dot-grid / 3"
+  tap "paper-blank"
+  expect text "receipt" == "blank / 4"
+
+test "unknown metadata shows blank without rewriting the other page" on ios
+  size 1194x834
+  tap "paper-grid"
+  tap "page"
+  expect text "receipt" == "unknown / 1"
+  tap "paper-blank"
+  expect text "receipt" == "unknown / 1"
+  tap "paper-ruled"
+  expect text "receipt" == "ruled / 2"
+  tap "page"
+  expect text "receipt" == "grid / 2"
+  tap "page"
+  expect text "receipt" == "ruled / 2"
+
+test "compact width keeps the selection while locked" on ios
+  size 320x640
+  tap "paper-dot-grid"
+  tap "lock"
+  expect text "receipt" == "dot-grid / 1"
+  tap "lock"
+  tap "paper-grid"
+  expect text "receipt" == "grid / 2"
+
+test "narrow column wraps" on ios
+  size 192x640
+  tap "paper-grid"
+  expect text "receipt" == "grid / 1"
+  tap "paper-blank"
+  expect text "receipt" == "blank / 2"
