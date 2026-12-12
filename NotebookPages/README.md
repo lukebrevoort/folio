@@ -15,6 +15,24 @@ Notebook IDs must resolve to catalog notebooks. The actor constructs paths from 
 
 The boundary assumes a trusted app data directory and cooperating writers. A path can change between checking its type and opening it. These checks do not defend against concurrent hostile path replacement or hard links. Do not relocate live directories or open a separate writer for the notebook during creation.
 
+## Folder and notebook placement
+
+For a create or move picker, keep the displayed native snapshot. Pass the ordered folder UUIDs from root through the destination. Only an explicit empty array means root. Reject malformed IDs at the bridge instead of dropping them.
+
+```swift
+let shown = await pages.snapshot()
+let folder = try await pages.place(.create(.folder, title: "Studio"), in: [], expecting: shown)
+let book = try await pages.place(.create(.notebook, title: "Plans"),
+                                 in: [folder.itemID], expecting: folder.snapshot)
+let moved = try await pages.place(.move(book.itemID), in: [], expecting: book.snapshot)
+```
+
+The catalog actor compares snapshot contents, checks every parent link and applies the action without suspending. Refresh on refusal or lost acknowledgement before another user action. Equal contents after a round trip count as equal. The host must still invalidate dismissed pickers and serialize replies. This check applies only to `place`. The existing `apply` API remains available for trusted callers.
+
+Titles are labels. Placement rejects dot segments, slashes, backslashes and embedded control characters after trimming. Existing catalog titles remain readable. Moving a folder changes only its parent. Moving a notebook leaves its UUID directory and page membership in place.
+
+A new notebook starts empty. Use the reservation protocol below for a separate first page action. Do not enable creation or moves in the legacy writer until a host can open the selected catalog notebook by UUID, handle empty notebooks and guard unsaved edits on exit. The existing notebook stays outside this catalog.
+
 ## One outstanding reservation per library
 
 1. For a new user action call `let ticket = try await pages.reserve(in: notebookID)`. This durably records an unused page ID before creating its archive. An outstanding reservation returns the same pair for that notebook and blocks another notebook. Concurrent creation calls can return `busy`.
