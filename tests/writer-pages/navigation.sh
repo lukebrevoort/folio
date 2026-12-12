@@ -10,5 +10,5 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 swiftc -swift-version 5 -warnings-as-errors "$source" modules/apple/{InkPages,InkNotebook}.swift \
   tests/writer-pages/OrganizerCheck.swift -o "$scratch/check"
-"$scratch/check"
+"$scratch/check" "$@"
 swiftc -frontend -parse -target arm64-apple-ios17.0 modules/apple/FolioInk.swift

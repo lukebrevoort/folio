@@ -12,11 +12,10 @@ impl DataSource for Notebook {
         use Value::{Bool, Number};
         let s = Value::str;
         match source {
+            "zoomState" => Ok(Value::record(vec![s("ticket"), Number(1.), Bool(false)])),
             "writingState" => {
                 assert_eq!(args, &[s("ios")]);
                 Ok(Value::record(vec![
-                    s("session"),
-                    Number(5. + self.opens as f64),
                     Bool(true),
                     Bool(true),
                     Number(0.),
@@ -36,6 +35,8 @@ impl DataSource for Notebook {
                     Bool(false),
                     Bool(false),
                     Bool(false),
+                    s("session"),
+                    Number(5. + self.opens as f64),
                 ]))
             }
             "openOrganizerPage" => {

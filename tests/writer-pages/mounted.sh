@@ -6,6 +6,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/tests"
 cp -R app.contract app.ts app.json toolbar.contract pages-organizer.contract writer-pages.contract modules scripts organizer "$scratch/"
+if [[ -d Viewport ]]; then cp -R Viewport "$scratch/"; fi
 cp -R tests/native tests/bridge.test.mjs "$scratch/tests/"
 root=$PWD
 patch=$PWD/tests/writer-pages/mount.patch

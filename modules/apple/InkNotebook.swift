@@ -87,8 +87,7 @@ final class InkNotebook {
 
     func openFromOrganizer(_ request: OrganizerRequest, validate: (Data) throws -> Void) async throws {
         try requireCurrent(request)
-        let page = try await pages.open(request.target)
-        try validate(page.archive)
+        try await pages.openDurable(request.target, validate: validate)
         // The load can suspend and a late Pencil callback can stage new ink.
         try requireCurrent(request)
         try select(request.target)

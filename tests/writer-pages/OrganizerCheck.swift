@@ -17,6 +17,12 @@ struct OrganizerCheck {
         let a = book!.active!
         try await book!.create(blank: Data([2]))
         let b = book!.active!
+        if CommandLine.arguments.count == 2 {
+            let state = book!.state(saving: false, canvasMounted: true)
+            try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
+                .write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+            return
+        }
         let indexURL = root.appendingPathComponent("folio-notebook.plist")
         let original = try Data(contentsOf: indexURL)
 
@@ -51,6 +57,34 @@ struct OrganizerCheck {
         let unchanged = try Data(contentsOf: indexURL)
         precondition(unchanged == original && book!.active == b)
         print("PASS invalid envelope, stale session/source, unknown target, decode and index failures")
+
+        // The destination is cached. Its file must still belong to that page.
+        let folder = root.appendingPathComponent("folio-pages")
+        let target = folder.appendingPathComponent(a.uuidString + ".folio-page")
+        let source = folder.appendingPathComponent(b.uuidString + ".folio-page")
+        let good = try Data(contentsOf: target)
+        let other = try Data(contentsOf: source)
+        var record = try PropertyListSerialization.propertyList(from: good, format: nil) as! [String: Any]
+        record["ink"] = Data([99])
+        let changed = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+        record["ink"] = Data([1])
+        record["revision"] = 42
+        let newer = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+        for bad in [nil, other, Data([0]), changed, newer] as [Data?] {
+            if let bad { try bad.write(to: target) } else { try FileManager.default.removeItem(at: target) }
+            do {
+                try await book!.openFromOrganizer(fromB) { _ in fatalError("accepted stale cache") }
+                throw Failure.expectedRefusal
+            } catch let failure as Failure { throw failure }
+              catch {}
+            let after = try Data(contentsOf: indexURL)
+            let sourceAfter = try Data(contentsOf: source)
+            precondition(after == original && book!.active == b && sourceAfter == other)
+            precondition(book!.pages.snapshot(for: a)?.archive == Data([1]))
+            precondition((try? Data(contentsOf: target)) == bad)
+        }
+        try good.write(to: target)
+        print("PASS cached target missing, wrong owner, corrupt, ink mismatch and revision mismatch")
 
         // Inject an edit exactly between loading the target and committing it.
         do {
@@ -99,12 +133,21 @@ struct OrganizerCheck {
         let reopened = try InkNotebook(directory: root)
         try await reopened.resume(blank: Data())
         precondition(reopened.active == b)
+        let cold = InkNotebook.OrganizerRequest(request(reopened, a))!
+        do {
+            try await reopened.openFromOrganizer(cold) { _ in throw Failure.invalidInk }
+            throw Failure.expectedRefusal
+        } catch Failure.invalidInk {}
+        precondition(reopened.pages.snapshot(for: a) == nil && reopened.active == b)
         var retired = request(reopened, a)
         retired["session"] = beforeRestart.session
         do {
             try await reopened.openFromOrganizer(InkNotebook.OrganizerRequest(retired)!) { _ in }
             throw Failure.expectedRefusal
         } catch InkNotebook.OrganizerRefusal.stale {}
+        try await reopened.openFromOrganizer(cold) { precondition($0 == Data([1])) }
+        precondition(reopened.active == a)
+        print("PASS cold failed decode did not poison retry")
         print("PASS A-B-A, same-page replay, relaunch and retired session")
     }
 }
