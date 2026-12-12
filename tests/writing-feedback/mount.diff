@@ -1,0 +1,47 @@
+--- a/modules/apple/FolioInk.swift
++++ b/modules/apple/FolioInk.swift
+@@ -17,2 +17,9 @@
+     @MainActor private var inputLocks = 0
++    @MainActor private lazy var feedback = WritingFeedback(
++        view: { [weak self] in self?.surface },
++        preference: { [weak self] in self?.confirmedFeedbackPath ?? FeedbackPath() }
++    )
++    @MainActor var confirmedFeedbackPath = FeedbackPath() {
++        didSet { if !confirmedFeedbackPath.allowed { feedback.cancel() } }
++    }
+     @MainActor private weak var surface: InkSurface?
+@@ -25,2 +32,3 @@
+         if self.surface === surface {
++            feedback.cancel()
+             self.surface = nil
+@@ -73,2 +81,4 @@
+             let tool = PenSettings(request: request["tool"])
++            let effect = feedback.admit(op, page: id, active: notebook?.active,
++                                         mounted: !closed && surface?.canvasMounted == true)
+             let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+@@ -76,2 +86,3 @@
+                 if surface?.allowsTransition == false {
++                    feedback.failed(effect)
+                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
+@@ -96,3 +107,5 @@
+                     } else if let op, let id {
++                        feedback.begin(effect, in: notebook)
+                         try await perform(op, pageID: id, tool: tool, notebook: notebook)
++                        feedback.committed(effect, in: notebook, mounted: surface?.canvasMounted == true)
+                         reply.send(["ok": true, "error": ""])
+@@ -102,2 +115,3 @@
+                 } catch {
++                    feedback.failed(effect)
+                     if op == "state" {
+@@ -115,3 +129,6 @@
+
+-    override func destroy() { MainActor.assumeIsolated { closed = true } }
++    override func destroy() { MainActor.assumeIsolated {
++        feedback.cancel()
++        closed = true
++    } }
+
+@@ -188,2 +205,3 @@
+     fileprivate func canvasChanged() {
++        if surface?.canvasMounted == true { feedback.visible(notebook?.active) }
+         DispatchQueue.main.async { [weak self] in self?.changed() }
