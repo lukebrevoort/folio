@@ -1,6 +1,6 @@
 # Finite paper fixture
 
-Only `modules/apple/Paper.swift` is intended for reuse. The isolated Exact app
+Only [Paper.swift](../../Paper/Paper.swift) is intended for reuse. The isolated Exact app
 keeps two in-memory page choices and displays the same synthetic diagonal on
 both pages. Switching paper invalidates a noninteractive UIKit underlay.
 The transparent PencilKit sibling owns the ink. Neither the palette nor the
@@ -29,7 +29,10 @@ for decorative marks. They do not establish text or ink accessibility.
 With the same toolchain and a disposable iPad Simulator selected, run
 
 ```bash
-cd tests/paper
+stage=$(mktemp -d)
+cp -R tests/paper/. "$stage/"
+cp Paper/Paper.swift "$stage/modules/apple/"
+cd "$stage"
 export EXACT_APP_DIR="$PWD"
 bun "$EXACT_ROOT/host/apple/build.mjs" --ios --run "$PWD"
 bun -e 'const {run} = await import(process.env.EXACT_ROOT + "/scripts/app-cli.mjs")

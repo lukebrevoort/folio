@@ -39,3 +39,26 @@ component PaperThumbnail
       if pattern == "grid"
         for offset in [5, 11, 17] key=offset
           view position="absolute" left=offset top=2 height=24 width=1 background-color="light-dark(#90a8a1, #829e92)"
+
+component PagePaperMenu
+  props
+    page: string
+    templateId: string
+    disabled: bool
+    save: action
+
+  action choose(id: string)
+    if not disabled and page != "" and templateId != ""
+      save(page, id)
+
+  view
+    row
+      if templateId == ""
+        text "Paper unavailable" role="status" testId="paper-unavailable"
+      else
+        button "Paper" popovertarget="paper-menu" aria-haspopup="dialog" testId="paper-menu-button" disabled=(disabled or page == "") min-height=44 min-width=52
+        column popover="auto" id="paper-menu" testId="paper-menu" role="dialog" aria-label="Page paper" width=298 max-width="calc(100vw - 16px)" box-sizing="border-box" padding=12 gap=6 border-radius=14 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block"
+          row align-items="center"
+            text "Page paper" font-weight=600 flex-grow=1
+            button "Done" popovertarget="paper-menu" popovertargetaction="hide" testId="paper-done" min-height=44 min-width=44
+          PaperPicker(templateId=templateId, disabled=(disabled or page == ""), choose=choose)
