@@ -1,0 +1,112 @@
+use PaperToolbar from "./toolbar.contract"
+
+shape HostPage
+  platform: string
+
+shape Page
+  id: string
+  title: string
+
+shape PenSettings
+  color: string
+  width: number
+  custom: string[]
+  recents: string[]
+
+shape WritingState
+  ready: bool
+  canvasMounted: bool
+  visibleStrokeCount: number
+  error: string
+  pages: Page[]
+  active: string
+  tool: PenSettings
+  dirty: bool
+  failed: bool
+  canUndo: bool
+  canRedo: bool
+
+shape WriteReply
+  ok: bool
+  error: string
+
+component Folio
+  state showingPages = false
+  resource host = exactPage() as shape HostPage
+  resource writing = writingState(host.platform) as shape WritingState else empty()
+  mutation operation as shape WriteReply refreshes writing
+  derive blocked = pending(operation) or pending(writing) or not writing.ready
+  derive error = match operation { case some(reply) => reply.error, case none => "" }
+  derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
+
+  action togglePages
+    showingPages = not showingPages
+
+  action refreshWriting
+    refresh writing
+
+  action run(op: string, page: string)
+    if not blocked
+      send operation = write(op, page, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents)
+
+  action openPage(id: string)
+    showingPages = false
+    run("openPage", id)
+
+  action chooseColor(color: string)
+    if not blocked
+      let old = writing.tool
+      let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
+      send operation = write("saveTool", writing.active, color, old.width, old.custom, recents)
+
+  action addFavorite(color: string)
+    if not blocked
+      let old = writing.tool
+      let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
+      let custom = [color].concat(old.custom.filter(c => c != color))
+      send operation = write("saveTool", writing.active, color, old.width, custom, recents)
+
+  action chooseWidth(width: number)
+    if not blocked
+      let old = writing.tool
+      send operation = write("saveTool", writing.active, old.color, max(1, min(10, width)), old.custom, old.recents)
+
+  view
+    main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
+      if host.platform == "ios"
+        row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
+          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
+            text (activeTitle == "" ? "Pages" : activeTitle)
+          button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
+            text "New page"
+          button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
+            text "Undo"
+          button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
+            text "Redo"
+        if writing.ready
+          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+        if showingPages
+          scroll max-height=180 testId="page-list"
+            column
+              for page in writing.pages key=page.id
+                button press=openPage(page.id) disabled=(blocked or writing.failed) min-height=44 testId=`open-page-${page.id}`
+                  text page.title
+        if writing.ready
+          if writing.failed
+            row align-items="center" gap=8
+              text "Unsaved ink. Retry before switching pages." testId="unsaved-ink"
+              button press=run("retry", writing.active) disabled=blocked min-height=44 testId="retry-save"
+                text "Retry save"
+          else if writing.dirty
+            text "Saving…" testId="saving"
+        else if pending(writing)
+          text "Opening notebook…" testId="opening"
+        else
+          text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
+          button press=refreshWriting min-height=44 testId="reopen"
+            text "Try again"
+        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+        if failed(operation) or error != ""
+          text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
+      else
+        text "Folio writing requires an iPad."

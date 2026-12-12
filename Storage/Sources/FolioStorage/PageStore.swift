@@ -23,6 +23,7 @@ public struct StoredPage: Codable, Sendable {
 public struct PendingPageSave: Sendable {
     fileprivate let session: UUID
     fileprivate let page: StoredPage
+    public var revision: UInt64 { page.revision }
 }
 
 /// A single writer owns a local directory. Prepare each save in edit order,
@@ -60,7 +61,20 @@ public actor PageStore {
     }
 
     public func create(ink: Data) throws -> StoredPage {
-        let page = StoredPage(id: UUID(), revision: 0, ink: ink)
+        try create(id: UUID(), ink: ink)
+    }
+
+    /// Resume a page identity reserved by the notebook without replacing existing ink.
+    public func createIfMissing(id: UUID, ink: Data) throws -> StoredPage {
+        do {
+            return try load(id)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return try create(id: id, ink: ink)
+        }
+    }
+
+    private func create(id: UUID, ink: Data) throws -> StoredPage {
+        let page = StoredPage(id: id, revision: 0, ink: ink)
         try write(page)
         return page
     }

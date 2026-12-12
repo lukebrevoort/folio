@@ -1,0 +1,38 @@
+use ReadOnlyWriterPages, WriterPageScope from "./writer-pages.contract"
+
+shape Page
+  id: string
+  title: string
+
+component App
+  state book = "legacy"
+  state revision = 7
+  state status = "ready"
+  state active = "page-A"
+  state pages = [Page(id="page-Z", title="Notes"), Page(id="page-A", title="Notes"), Page(id="page-K", title="Draft")]
+  state requests: string[] = []
+  derive shown = WriterPageScope(notebookID="legacy", revision=7, pageIDs=["page-Z", "page-A", "page-K"], active="page-A")
+  derive live = WriterPageScope(notebookID=book, revision=revision, pageIDs=pages.map(p => p.id), active=active)
+
+  action update(change: string)
+    status = change
+    if change == "book"
+      book = "another"
+    if change == "revision"
+      revision = revision + 1
+    if change == "current"
+      active = "page-Z"
+    if change == "recovery"
+      active = ""
+    if change == "removed"
+      pages = pages.filter(p => p.id != "page-K")
+    if change == "reordered"
+      pages = pages.slice(1).concat(pages.slice(0, 1))
+
+  action openPage(id: string)
+    requests = requests.concat([id])
+
+  view
+    main width="100%" height="100%" display="flex" flex-direction="column"
+      ReadOnlyWriterPages(shown=shown, live=live, ready=(status != "offline"), inLibrary=(status == "library"), dirty=(status == "dirty"), failed=(status == "failed"), pendingWrite=(status == "pending"), openPage=openPage)
+      text requests.join(",") testId="requests"

@@ -1,0 +1,65 @@
+shape PaperChoice
+  id: string
+  label: string
+
+component PaperPicker
+  props
+    templateId: string
+    disabled: bool
+    choose: action
+
+  derive choices = [PaperChoice(id="blank", label="Blank"), PaperChoice(id="ruled", label="Ruled"), PaperChoice(id="grid", label="Grid"), PaperChoice(id="dot-grid", label="Dots")]
+  derive selected = choices.map(item => item.id).includes(templateId) ? templateId : "blank"
+
+  action select(id: string)
+    if not disabled and selected != id
+      choose(id)
+
+  view
+    row role="group" aria-label="Page paper" testId="paper-picker" gap=6 flex-wrap="wrap" justify-content="center" max-width="100%" opacity=(disabled ? 0.55 : 1)
+      for item in choices key=item.id
+        button press=select(item.id) disabled=disabled testId=`paper-${item.id}` aria-label=(item.id == "dot-grid" ? "Dot grid paper" : `${item.label} paper`) aria-pressed=(selected == item.id) width=64 min-height=70 flex-shrink=0 box-sizing="border-box" padding="6px 0" appearance="none" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=4 border-radius=12 background-color=(selected == item.id ? "light-dark(#dcece4, #324f44)" : "transparent")
+          PaperThumbnail(pattern=item.id)
+          text item.label testId=`label-${item.id}` font-size=13 font-weight=600 color="light-dark(#23372f, #eff5ee)"
+          view width=18 height=3 border-radius=2 background-color=(selected == item.id ? "light-dark(#285c50, #a8e3cb)" : "transparent")
+
+component PaperThumbnail
+  props
+    pattern: string
+
+  view
+    column aria-hidden=true width=26 height=30 position="relative" box-sizing="border-box" border="1px solid -exact-separator" border-radius=4 background-color="light-dark(#fffcf2, #262b27)"
+      if pattern == "dot-grid"
+        for y in [5, 11, 17, 23] key=y
+          for x in [5, 11, 17] key=x
+            view position="absolute" top=y left=x width=2 height=2 border-radius=1 background-color="light-dark(#637e77, #a9bfb7)"
+      if pattern == "ruled" or pattern == "grid"
+        for offset in [5, 11, 17, 23] key=offset
+          view position="absolute" top=offset left=2 width=20 height=1 background-color="light-dark(#90a8a1, #829e92)"
+      if pattern == "grid"
+        for offset in [5, 11, 17] key=offset
+          view position="absolute" left=offset top=2 height=24 width=1 background-color="light-dark(#90a8a1, #829e92)"
+
+component PagePaperMenu
+  props
+    page: string
+    session: string
+    templateId: string
+    disabled: bool
+    save: action
+
+  action choose(id: string)
+    if not disabled and page != "" and templateId != ""
+      save(page, session, id)
+
+  view
+    row
+      if templateId == ""
+        text "Paper unavailable" role="status" testId="paper-unavailable"
+      else
+        button "Paper" popovertarget="paper-menu" aria-haspopup="dialog" testId="paper-menu-button" disabled=(disabled or page == "") min-height=44 min-width=52
+        column popover="auto" id="paper-menu" testId="paper-menu" role="dialog" aria-label="Page paper" width=298 max-width="calc(100vw - 16px)" box-sizing="border-box" padding=12 gap=6 border-radius=14 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block"
+          row align-items="center"
+            text "Page paper" font-weight=600 flex-grow=1
+            button "Done" popovertarget="paper-menu" popovertargetaction="hide" testId="paper-done" min-height=44 min-width=44
+          PaperPicker(templateId=templateId, disabled=(disabled or page == ""), choose=choose)
