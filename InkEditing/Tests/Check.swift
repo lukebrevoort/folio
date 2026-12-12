@@ -39,7 +39,7 @@ struct Check {
         print("PASS reopen preserves page IDs, final revisions and archives")
         let other = try PageStore(directory: root.appendingPathComponent("other"))
         _ = try await other.createIfMissing(id: a.id, ink: a.ink)
-        var isolatedEditor = Editor(store: reopened)
+        let isolatedEditor = Editor(store: reopened)
         do {
             _ = try await isolatedEditor.open(a.id, store: other)
             fatalError("foreign page store")
@@ -56,8 +56,61 @@ struct Check {
         // Whitespace ensures an undo that merely re-encodes equivalent ink cannot pass.
         let a = try store.create(ink: Data([32]) + Fixture.write(marks))
         let b = try store.create(ink: Fixture.write([marks[1]]))
-        var editor = Editor(store: store)
+        let editor = Editor(store: store)
         var h = try editor.open(a.id, store: store)
+        let extreme = [CGPoint(x: -1e200, y: -1e200), CGPoint(x: 1e200, y: 1e200),
+                       CGPoint(x: -1e200, y: 1e200)]
+        let edge: CGFloat = 1_073_741_824
+        let bounded = [CGPoint(x: -edge, y: -edge), CGPoint(x: edge, y: edge),
+                       CGPoint(x: -edge, y: edge)]
+        let file = root.appendingPathComponent(a.id.uuidString + ".folio-page")
+        let pristine = try Data(contentsOf: file)
+        for polygon in [bounded, Array(bounded.reversed())] {
+            h = try editor.apply(.select(polygon), using: h, store: store)
+            check(editor.selected == [0, 1], "winding at world boundary")
+        }
+        let invalid: [Editor.Action] = [
+            .select(extreme), .select(Array(extreme.reversed())),
+            .select([.zero, CGPoint(x: edge + 1, y: 0), CGPoint(x: 0, y: 1)]),
+            .select([.zero, CGPoint(x: CGFloat.nan, y: 0), CGPoint(x: 0, y: 1)]),
+            .move(CGSize(width: edge, height: 0)), .move(CGSize(width: 1e200, height: 0))
+        ]
+        for action in invalid {
+            do {
+                try editor.apply(action, using: h, store: store)
+                fatalError("unsafe geometry accepted")
+            } catch InkEditError.invalidGeometry {}
+            check(editor.active == h && editor.selected == [0, 1], "refusal changed selection")
+            check(try Data(contentsOf: file) == pristine, "refusal changed stored envelope")
+        }
+        h = try editor.apply(.undo, using: h, store: store)
+        check(h.revision == 0, "geometry refusal polluted undo")
+        let malformed = try store.create(ink: Fixture.write([Mark(style: "bad", x: 1e200, y: 0)]))
+        do {
+            _ = try editor.open(malformed.id, store: store)
+            fatalError("invalid stroke bounds accepted")
+        } catch InkEditError.invalidGeometry {}
+        check(try store.load(malformed.id).ink == malformed.ink, "invalid source changed")
+        print("PASS winding-invariant edge selection, overflow refused without selection, history or file changes")
+
+        h = try editor.open(a.id, store: store)
+        let alias = editor
+        for switchPage in [false, true] {
+            let captured = try alias.apply(box, using: h, store: store)
+            if switchPage {
+                _ = try editor.open(b.id, store: store)
+            } else {
+                h = try editor.apply(.cancel, using: captured, store: store)
+            }
+            do {
+                try alias.apply(.eraseStrokes, using: captured, store: store)
+                fatalError("old reference erased ink")
+            } catch InkEditError.stale {}
+            check(try Data(contentsOf: file) == pristine, "stale erase changed A")
+            check(try store.load(b.id).revision == 0, "stale erase changed B")
+            h = try editor.open(a.id, store: store)
+        }
+        print("PASS retained editor shares invalidation on cancel and switching pages")
         for cancel in [Editor.Action.pan, .cancel, .move(.zero)] {
             let gesture = try editor.apply(box, using: h, store: store)
             h = try editor.apply(cancel, using: gesture, store: store)
@@ -129,6 +182,13 @@ struct Check {
             try editor.apply(.cut, using: h, store: store)
             fatalError("run without root to exercise real permission failure")
         } catch let error as CocoaError where error.code == .fileWriteNoPermission {}
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
+        do {
+            defer { try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path) }
+            try editor.apply(.paste(shift), using: editor.active!, store: store)
+            fatalError("paste should fail without write permission")
+        } catch let error as CocoaError where error.code == .fileWriteNoPermission {}
+        check(try store.load(b.id).revision == previous.revision, "failed cut or paste advanced revision")
         check(try store.load(b.id).ink == previous.ink, "disk rollback")
         h = try editor.apply(.undo, using: editor.active!, store: store)
         check(h.revision == previous.revision, "failed cut polluted undo")
@@ -136,7 +196,7 @@ struct Check {
         check(try store.load(b.id).ink == pasted.ink, "failed cut replaced clipboard")
         h = try editor.apply(.undo, using: h, store: store)
         check(try store.load(b.id).ink == b.ink, "recovery")
-        print("PASS actual write failure preserves archive, history and clipboard, then recovers")
+        print("PASS actual cut and paste failure preserves archive, history and clipboard, then recovers")
 
         h = try editor.open(a.id, store: store)
         h = try editor.apply(box, using: h, store: store)
@@ -187,7 +247,7 @@ func checkPencil(_ store: isolated PageStore) throws {
                           path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 42)))
     let original = PencilArchive.write([stroke])
     let a = try store.create(ink: original)
-    var editor = InkEditor<PencilArchive>(store: store)
+    let editor = InkEditor<PencilArchive>(store: store)
     var h = try editor.open(a.id, store: store)
     h = try editor.apply(.select([.zero, CGPoint(x: 20, y: 0), CGPoint(x: 20, y: 20),
                                   CGPoint(x: 0, y: 20)]), using: h, store: store)

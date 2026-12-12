@@ -11,7 +11,7 @@ protocol StrokeArchive {
 enum InkEditError: Error { case stale, invalidGeometry, invalidArchive, refused }
 
 /// One session for one library. Serialize operations on its existing PageStore.
-struct InkEditor<Archive: StrokeArchive> {
+final class InkEditor<Archive: StrokeArchive> {
     struct Handle: Equatable {
         let page: UUID
         let revision: UInt64
@@ -38,18 +38,18 @@ struct InkEditor<Archive: StrokeArchive> {
     private(set) var selected: [Int] = []
     private(set) var active: Handle?
 
-    mutating func open(_ id: UUID, store: isolated PageStore) throws -> Handle {
+    func open(_ id: UUID, store: isolated PageStore) throws -> Handle {
         guard owner === store else { throw InkEditError.stale }
         active = nil
         selected = []
         let page = try store.load(id)
-        _ = try Archive.read(page.ink)
+        _ = try Self.validated(page.ink)
         if history[id]?.revision != page.revision { history[id] = History(revision: page.revision) }
         original = page.ink
         return renew(id, page.revision)
     }
 
-    private mutating func renew(_ id: UUID, _ revision: UInt64) -> Handle {
+    private func renew(_ id: UUID, _ revision: UInt64) -> Handle {
         let handle = Handle(page: id, revision: revision)
         active = handle
         return handle
@@ -57,8 +57,20 @@ struct InkEditor<Archive: StrokeArchive> {
 
     // Only final, explicitly admitted actions enter here. Preview is never persisted.
     @discardableResult
-    mutating func apply(_ action: Action, using handle: Handle, store: isolated PageStore) throws -> Handle {
+    func apply(_ action: Action, using handle: Handle, store: isolated PageStore) throws -> Handle {
         guard owner === store, handle == active else { throw InkEditError.stale }
+        let prior = selected
+        do {
+            return try perform(action, using: handle, store: store)
+        } catch InkEditError.invalidGeometry {
+            // Geometry is checked before any save, clipboard or history publication.
+            active = handle
+            selected = prior
+            throw InkEditError.invalidGeometry
+        }
+    }
+
+    private func perform(_ action: Action, using handle: Handle, store: isolated PageStore) throws -> Handle {
         let id = handle.page
         // Invalidate even if the disk is unavailable or the gesture is cancelled.
         let next = renew(id, handle.revision)
@@ -70,7 +82,7 @@ struct InkEditor<Archive: StrokeArchive> {
         let page = try store.load(id)
         guard page.revision == handle.revision, page.ink == original,
               var stack = history[id] else { throw InkEditError.stale }
-        var strokes = try Archive.read(original)
+        var strokes = try Self.validated(original)
         guard indices.allSatisfy(strokes.indices.contains) else { throw InkEditError.invalidArchive }
 
         let bytes: Data
@@ -78,7 +90,7 @@ struct InkEditor<Archive: StrokeArchive> {
         switch action {
         case .cancel, .pan: return next
         case let .select(points):
-            guard points.count >= 3, points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+            guard points.count >= 3, points.allSatisfy({ Self.inWorld($0.x) && Self.inWorld($0.y) }) else {
                 throw InkEditError.invalidGeometry
             }
             selected = strokes.indices.filter { i in
@@ -116,7 +128,7 @@ struct InkEditor<Archive: StrokeArchive> {
             }
             bytes = try Archive.write(strokes)
             guard bytes != original else { return next }
-            guard try Archive.read(bytes).count == strokes.count else { throw InkEditError.invalidArchive }
+            guard try Self.validated(bytes).count == strokes.count else { throw InkEditError.invalidArchive }
             if stack.undo.count == 32 { stack.undo.removeFirst() }
             stack.undo.append(original)
             stack.redo.removeAll()
@@ -132,13 +144,27 @@ struct InkEditor<Archive: StrokeArchive> {
         return renew(id, save.revision)
     }
 
-    private static func moved(_ stroke: Archive.Stroke, _ delta: CGSize) throws -> Archive.Stroke {
-        guard delta.width.isFinite, delta.height.isFinite else { throw InkEditError.invalidGeometry }
-        let moved = Archive.translate(stroke, by: delta)
-        let box = Archive.bounds(moved)
-        guard box.minX.isFinite, box.maxX.isFinite, box.minY.isFinite, box.maxY.isFinite else {
+    // Match FreeformViewport.extent without coupling this adapter to the camera.
+    private static func inWorld(_ value: CGFloat) -> Bool { abs(value) <= 1_073_741_824 }
+
+    private static func validate(_ box: CGRect) throws {
+        guard box.size.width >= 0, box.size.height >= 0,
+              inWorld(box.minX), inWorld(box.minY), inWorld(box.maxX), inWorld(box.maxY) else {
             throw InkEditError.invalidGeometry
         }
+    }
+
+    private static func validated(_ bytes: Data) throws -> [Archive.Stroke] {
+        let strokes = try Archive.read(bytes)
+        for stroke in strokes { try validate(Archive.bounds(stroke)) }
+        return strokes
+    }
+
+    private static func moved(_ stroke: Archive.Stroke, _ delta: CGSize) throws -> Archive.Stroke {
+        guard inWorld(delta.width), inWorld(delta.height) else { throw InkEditError.invalidGeometry }
+        try validate(Archive.bounds(stroke).offsetBy(dx: delta.width, dy: delta.height))
+        let moved = Archive.translate(stroke, by: delta)
+        try validate(Archive.bounds(moved))
         return moved
     }
 
@@ -146,9 +172,12 @@ struct InkEditor<Archive: StrokeArchive> {
         var inside = false
         var a = polygon[polygon.count - 1]
         for b in polygon {
-            if (a.y > point.y) != (b.y > point.y),
-               point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
-                inside.toggle()
+            // Always evaluate from the lower end. Half-open edges skip horizontals
+            // and count shared vertices once. The interpolation ratio is in [0, 1].
+            let (low, high) = a.y <= b.y ? (a, b) : (b, a)
+            if low.y <= point.y, point.y < high.y {
+                let t = (point.y - low.y) / (high.y - low.y)
+                if point.x < low.x + t * (high.x - low.x) { inside.toggle() }
             }
             a = b
         }
