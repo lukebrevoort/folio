@@ -1,0 +1,204 @@
+import Foundation
+
+struct Mark: Codable, Equatable {
+    let style: String
+    var x: Double
+    var y: Double
+}
+
+enum Fixture: StrokeArchive {
+    static func read(_ bytes: Data) throws -> [Mark] { try JSONDecoder().decode([Mark].self, from: bytes) }
+    static func write(_ strokes: [Mark]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(strokes)
+    }
+    static func bounds(_ mark: Mark) -> CGRect { CGRect(x: mark.x - 1, y: mark.y - 1, width: 2, height: 2) }
+    static func translate(_ mark: Mark, by delta: CGSize) -> Mark {
+        Mark(style: mark.style, x: mark.x + delta.width, y: mark.y + delta.height)
+    }
+}
+
+typealias Editor = InkEditor<Fixture>
+func check(_ condition: Bool, _ message: String) { precondition(condition, message) }
+let box = Editor.Action.select([CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 0),
+                                CGPoint(x: 20, y: 20), CGPoint(x: 0, y: 20)])
+let shift = CGSize(width: 30, height: 4)
+
+@main
+struct Check {
+    static func main() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (a, b) = try await exercise(PageStore(directory: root), at: root)
+        let reopened = try PageStore(directory: root)
+        for page in [a, b] {
+            let disk = try await reopened.load(page.id)
+            check(disk.id == page.id && disk.ink == page.ink && disk.revision == page.revision, "reopen")
+        }
+        print("PASS reopen preserves page IDs, final revisions and archives")
+        let other = try PageStore(directory: root.appendingPathComponent("other"))
+        _ = try await other.createIfMissing(id: a.id, ink: a.ink)
+        var isolatedEditor = Editor(store: reopened)
+        do {
+            _ = try await isolatedEditor.open(a.id, store: other)
+            fatalError("foreign page store")
+        } catch InkEditError.stale {}
+        print("PASS foreign store with matching page ID refused")
+        #if canImport(PencilKit)
+        try await checkPencil(reopened)
+        #endif
+    }
+
+    static func exercise(_ store: isolated PageStore, at root: URL) throws -> (StoredPage, StoredPage) {
+        let marks = [Mark(style: "blue", x: 5, y: 6), Mark(style: "green", x: 50, y: 60),
+                     Mark(style: "red", x: 12, y: 11)]
+        // Whitespace ensures an undo that merely re-encodes equivalent ink cannot pass.
+        let a = try store.create(ink: Data([32]) + Fixture.write(marks))
+        let b = try store.create(ink: Fixture.write([marks[1]]))
+        var editor = Editor(store: store)
+        var h = try editor.open(a.id, store: store)
+        for cancel in [Editor.Action.pan, .cancel, .move(.zero)] {
+            let gesture = try editor.apply(box, using: h, store: store)
+            h = try editor.apply(cancel, using: gesture, store: store)
+            do {
+                try editor.apply(.move(shift), using: gesture, store: store)
+                fatalError("late drag")
+            } catch InkEditError.stale {}
+            h = try editor.apply(.move(shift), using: h, store: store)
+        }
+        check(try store.load(a.id).revision == 0, "cancel wrote")
+        check(try store.load(a.id).ink == a.ink, "no-op changed bytes")
+        print("PASS pan, cancel, delayed drag, empty selection and zero move write nothing")
+
+        h = try editor.apply(box, using: h, store: store)
+        check(editor.selected == [0, 2], "polygon selection")
+        h = try editor.apply(.move(shift), using: h, store: store)
+        let moved = try store.load(a.id)
+        check(moved.revision == 1 && moved.id == a.id, "one transaction")
+        check(try Fixture.read(moved.ink) == [Fixture.translate(marks[0], by: shift), marks[1],
+                                            Fixture.translate(marks[2], by: shift)], "styles and order")
+        h = try editor.apply(.undo, using: h, store: store)
+        check(try store.load(a.id).ink == a.ink, "undo original bytes")
+        h = try editor.apply(.undo, using: h, store: store)
+        check(h.revision == 2, "only one undo")
+        h = try editor.apply(.redo, using: h, store: store)
+        check(try store.load(a.id).ink == moved.ink, "redo exact bytes")
+        h = try editor.apply(.undo, using: h, store: store)
+        print("PASS two nonadjacent strokes move together, one exact undo and redo")
+
+        h = try editor.apply(box, using: h, store: store)
+        let copied = try editor.apply(.copy, using: h, store: store)
+        h = try editor.apply(.paste(shift), using: copied, store: store)
+        check(try Fixture.read(store.load(a.id).ink).count == 5, "same-page paste")
+        let old = try editor.apply(.undo, using: h, store: store)
+        h = try editor.open(b.id, store: store)
+        do {
+            try editor.apply(.eraseStrokes, using: old, store: store)
+            fatalError("cross-page")
+        } catch InkEditError.stale {}
+        h = try editor.apply(.paste(shift), using: h, store: store)
+        let pasted = try store.load(b.id)
+        check(try Fixture.read(pasted.ink) == [marks[1], Fixture.translate(marks[0], by: shift),
+                                              Fixture.translate(marks[2], by: shift)], "cross-page paste")
+        h = try editor.open(a.id, store: store)
+        do {
+            try editor.apply(.move(shift), using: old, store: store)
+            fatalError("A to B to A")
+        } catch InkEditError.stale {}
+        for action in [Editor.Action.cut, .eraseStrokes] {
+            h = try editor.apply(box, using: h, store: store)
+            h = try editor.apply(action, using: h, store: store)
+            check(try Fixture.read(store.load(a.id).ink) == [marks[1]], "only selected strokes removed")
+            h = try editor.apply(.undo, using: h, store: store)
+            check(try store.load(a.id).ink == a.ink, "removal undo")
+        }
+        check(try store.load(b.id).ink == pasted.ink, "A undo affected B")
+        h = try editor.open(b.id, store: store)
+        h = try editor.apply(.undo, using: h, store: store)
+        check(try store.load(b.id).ink == b.ink, "B undo")
+        print("PASS private copy, same/cross-page paste, cut, stroke erase, page-local undo and stale handles")
+
+        let fm = FileManager.default
+        let previous = try store.load(b.id)
+        let all = Editor.Action.select([.zero, CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100), CGPoint(x: 0, y: 100)])
+        h = try editor.apply(all, using: h, store: store)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
+        do {
+            defer { try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path) }
+            try editor.apply(.cut, using: h, store: store)
+            fatalError("run without root to exercise real permission failure")
+        } catch let error as CocoaError where error.code == .fileWriteNoPermission {}
+        check(try store.load(b.id).ink == previous.ink, "disk rollback")
+        h = try editor.apply(.undo, using: editor.active!, store: store)
+        check(h.revision == previous.revision, "failed cut polluted undo")
+        h = try editor.apply(.paste(shift), using: h, store: store)
+        check(try store.load(b.id).ink == pasted.ink, "failed cut replaced clipboard")
+        h = try editor.apply(.undo, using: h, store: store)
+        check(try store.load(b.id).ink == b.ink, "recovery")
+        print("PASS actual write failure preserves archive, history and clipboard, then recovers")
+
+        h = try editor.open(a.id, store: store)
+        h = try editor.apply(box, using: h, store: store)
+        let changed = try store.prepare(page: a.id, ink: moved.ink)
+        check(try store.commit(changed), "intervening writer")
+        do {
+            try editor.apply(.move(shift), using: h, store: store)
+            fatalError("stale revision")
+        } catch InkEditError.stale {}
+        check(try store.load(a.id).ink == moved.ink, "overwrote newer ink")
+        print("PASS intervening revision refused")
+
+        for action in [Editor.Action.copy, .paste(shift)] {
+            let record = try store.create(ink: a.ink)
+            h = try editor.open(record.id, store: store)
+            h = try editor.apply(box, using: h, store: store)
+            let damaged = try store.prepare(page: record.id, ink: Data([0xff]))
+            check(try store.commit(damaged), "seed corrupt archive")
+            do {
+                try editor.apply(action, using: h, store: store)
+                fatalError("damaged source or destination")
+            } catch InkEditError.stale {}
+            do {
+                _ = try editor.open(record.id, store: store)
+                fatalError("decoded damaged archive")
+            } catch is DecodingError {}
+            check(try store.load(record.id).ink == Data([0xff]), "rewrote damaged archive")
+        }
+        print("PASS corrupt source and target refused unchanged")
+        return try (store.load(a.id), store.load(b.id))
+    }
+}
+
+#if canImport(PencilKit)
+import PencilKit
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
+
+func checkPencil(_ store: isolated PageStore) throws {
+    let points = [CGFloat(5), 10].map { x in
+        PKStrokePoint(location: CGPoint(x: x, y: 8), timeOffset: TimeInterval(x / 60),
+                      size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: 1)
+    }
+    let stroke = PKStroke(ink: PKInk(.pen, color: .blue),
+                          path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 42)))
+    let original = PencilArchive.write([stroke])
+    let a = try store.create(ink: original)
+    var editor = InkEditor<PencilArchive>(store: store)
+    var h = try editor.open(a.id, store: store)
+    h = try editor.apply(.select([.zero, CGPoint(x: 20, y: 0), CGPoint(x: 20, y: 20),
+                                  CGPoint(x: 0, y: 20)]), using: h, store: store)
+    h = try editor.apply(.move(shift), using: h, store: store)
+    let moved = try PencilArchive.read(store.load(a.id).ink)
+    check(moved.count == 1 && moved[0].ink.inkType == .pen, "editable pen")
+    let expected = stroke.renderBounds.offsetBy(dx: shift.width, dy: shift.height)
+    check(abs(moved[0].renderBounds.midX - expected.midX) < 0.1 &&
+          abs(moved[0].renderBounds.midY - expected.midY) < 0.1, "page-space displacement")
+    try editor.apply(.undo, using: h, store: store)
+    check(try store.load(a.id).ink == original, "PencilKit archive undo")
+    print("PASS PencilKit move geometry and original archive undo")
+}
+#endif
