@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+runner=${BASH_SOURCE[0]}
+[[ $runner == */* ]] || runner="./$runner"
+root=$(cd -- "${runner%/*}/.." && pwd -P)
+# Exact can boot a Simulator even for its build-only native roster probe.
+python3 -I -B "$root/verification/simulator_host.py"
 exact=$(cd -- "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout.}" && pwd -P)
 test "$(git -C "$exact" rev-parse HEAD)" = 26396c4acb2ac22328b0f72f84af28f460e73c75
 test "$(uname -s)" = Darwin || { printf '%s\n' 'The Folio simulator requires macOS.' >&2; exit 1; }
