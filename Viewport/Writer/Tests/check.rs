@@ -125,3 +125,96 @@ fn buttons_fit_and_have_full_touch_targets() {
         }
     }
 }
+
+#[test]
+fn production_controls_use_active_page_and_fresh_ticket() {
+    use Value::{Bool, Number};
+    use exact_runner::{DataError, DataSource, page::Platform};
+    fn s(value: &str) -> Value {
+        Value::str(value)
+    }
+    use std::cell::Cell;
+    use std::rc::Rc;
+    struct Host(Rc<Cell<usize>>);
+    impl DataSource for Host {
+        fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, DataError> {
+            let i = self.0.get();
+            match name {
+                "writingState" => Ok(Value::record(vec![
+                    Bool(true),
+                    Bool(true),
+                    Number(0.),
+                    s(""),
+                    Value::list(vec![Value::record(vec![s("A"), s("Page 1")])]),
+                    s("A"),
+                    Value::record(vec![
+                        s("#23272c"),
+                        Number(3.),
+                        Value::list(vec![]),
+                        Value::list(vec![]),
+                    ]),
+                    Bool(false),
+                    Bool(false),
+                    Bool(false),
+                    Bool(false),
+                ])),
+                "zoomState" => Ok(Value::record(vec![
+                    s(&format!("ticket-{i}")),
+                    Number([1., 1.25, 1., 1.25, 1.][i]),
+                    Bool(false),
+                ])),
+                "zoomPage" => {
+                    assert_eq!(
+                        args,
+                        [
+                            s("A"),
+                            s(&format!("ticket-{i}")),
+                            s(["in", "out", "in", "fit"][i])
+                        ]
+                    );
+                    self.0.set(i + 1);
+                    Ok(Value::record(vec![Bool(true)]))
+                }
+                _ => Err(DataError::UnknownSource(name.into())),
+            }
+        }
+    }
+    let plan =
+        contract::compile_path(&std::env::current_dir().unwrap().join("app.contract")).unwrap();
+    let n = Rc::new(Cell::new(0));
+    let mut app = Platform::Ios.boot(|| {
+        Runner::boot(
+            plan,
+            Host(n.clone()),
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap()
+    });
+    for (id, level) in [
+        ("zoom-in", "125%"),
+        ("zoom-out", "100%"),
+        ("zoom-in", "125%"),
+        ("zoom-fit", "100%"),
+    ] {
+        let node = |app: &Runner<Host>, name: &str| {
+            app.kernel()
+                .node_by_key(app.kernel().find_first_by_test_id(name).expect(name))
+                .unwrap()
+                .id
+        };
+        let button = node(&app, id);
+        app.dispatch(button, Event::Press).unwrap();
+        assert_eq!(
+            app.kernel()
+                .node(node(&app, "zoom-level"))
+                .unwrap()
+                .props
+                .str(PropId::Text),
+            Some(level)
+        );
+        node(&app, "folio-ink");
+    }
+    assert_eq!(n.get(), 4);
+}

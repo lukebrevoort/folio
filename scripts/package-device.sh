@@ -17,6 +17,7 @@ mkdir -p "$stage/modules/apple" "$stage/assets"
 cp app.contract toolbar.contract app.ts app.json "$stage/"
 cp assets/folio-app-icon.png "$stage/assets/"
 cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
+bash scripts/stage-viewport.sh "$stage"
 echo "Private build directory: $out"
 printf 'folio=%s\nexact=%s\n' "$(git rev-parse HEAD)" "$pin" | tee "$out/revisions.txt"
 export HERMES_LEAN_SYS_MIRROR=https://github.com/expo/ibex2/releases/download

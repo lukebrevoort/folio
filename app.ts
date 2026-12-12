@@ -19,6 +19,25 @@ const offline = (error: string): Result<'writingState'> => ({
 const operations = new Set(['newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
 
 export const sources: Sources = {
+  async zoomState([platform], _store, _storage, native) {
+    const unavailable = { ticket: '', magnification: 1, disabled: true };
+    if (platform !== 'ios' || !native?.available) return unavailable;
+    native.watch('viewport');
+    try {
+      return await native.later({ op: 'viewport' }) as Result<'zoomState'>;
+    } catch {
+      return unavailable;
+    }
+  },
+  async zoomPage([page, ticket, command], _store, _storage, native) {
+    if (!native?.available || !page || !ticket || !['in', 'out', 'fit'].includes(command)) return { ok: false };
+    try {
+      const result = await native.later({ op: 'zoom', page, ticket, command });
+      return { ok: result.ok === true };
+    } catch {
+      return { ok: false };
+    }
+  },
   async writingState([platform], _store, _storage, native) {
     if (platform !== 'ios' || !native?.available) return offline('Writing is unavailable on this host.');
     native.watch('writing');

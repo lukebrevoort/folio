@@ -1,0 +1,25 @@
+test "Writer zoom preserves the mounted blank page" on ios
+  rotate portrait
+  clock data
+  clock until state writing.canvasMounted == true within 5000
+  clock until state viewport.disabled == false within 5000
+  expect enabled "zoom-in"
+  expect disabled "zoom-fit"
+  tap "zoom-in"
+  clock data
+  clock until state viewport.magnification == 1.25 within 5000
+  expect text "zoom-level" == "125%"
+  tap "zoom-out"
+  clock data
+  clock until state viewport.magnification == 1 within 5000
+  expect disabled "zoom-out"
+  tap "zoom-in"
+  clock data
+  clock until state viewport.magnification == 1.25 within 5000
+  tap "zoom-fit"
+  clock data
+  clock until state viewport.magnification == 1 within 5000
+  expect text "zoom-level" == "100%"
+  expect state writing.canvasMounted == true
+  expect state writing.visibleStrokeCount == 0
+  expect disabled "undo"
