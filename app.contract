@@ -25,6 +25,8 @@ shape WritingState
   failed: bool
   canUndo: bool
   canRedo: bool
+  pageSession: string
+  pageRevision: number
 
 shape WriteReply
   ok: bool

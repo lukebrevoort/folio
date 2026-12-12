@@ -30,15 +30,7 @@ fn absent(r: &Runner<()>, id: &str) {
 }
 
 fn read_only(r: &Runner<()>) {
-    for id in [
-        "plus",
-        "select",
-        "toggle-all",
-        "add",
-        "import",
-        "export",
-        "delete",
-    ] {
+    for id in ["plus", "add", "import", "export", "delete"] {
         absent(r, id);
     }
 }
@@ -109,7 +101,7 @@ fn assert_refused(change: &str, reason: &str) {
 
 #[test]
 fn different_notebook_or_revision_rejects_an_old_tile() {
-    for change in ["book", "revision"] {
+    for change in ["book", "revision", "session"] {
         assert_refused(change, "pages-stale");
     }
 }
@@ -125,5 +117,32 @@ fn changed_source_or_order_rejects_an_old_tile() {
 fn blocked_writer_rejects_an_old_tile() {
     for change in ["offline", "library", "dirty", "failed", "pending"] {
         assert_refused(change, "pages-blocked");
+    }
+}
+
+#[test]
+fn selection_is_local_and_cannot_mutate_or_open() {
+    let mut r = boot();
+    for (key, label) in [
+        ("select", "0 selected"),
+        ("tile-page-K", "1 selected"),
+        ("tile-page-A", "2 selected"),
+        ("toggle-all", "3 selected"),
+        ("toggle-all", "0 selected"),
+        ("done", "Pages"),
+    ] {
+        let button = r.kernel().find_first_by_test_id(key).expect(key);
+        r.dispatch(r.kernel().node_by_key(button).unwrap().id, Event::Press)
+            .unwrap();
+        assert_eq!(
+            text(&r, "pages-heading", PropId::Text).as_deref(),
+            Some(label)
+        );
+        assert!(
+            text(&r, "requests", PropId::Text)
+                .unwrap_or_default()
+                .is_empty()
+        );
+        read_only(&r);
     }
 }

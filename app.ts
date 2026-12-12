@@ -14,6 +14,8 @@ const offline = (error: string): Result<'writingState'> => ({
   failed: false,
   canUndo: false,
   canRedo: false,
+  pageSession: '',
+  pageRevision: 0,
 });
 
 const operations = new Set(['newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
