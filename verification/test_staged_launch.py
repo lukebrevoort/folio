@@ -29,7 +29,9 @@ time.sleep = wait
 time.monotonic = lambda: clock
 
 def observe():
-    global index
+    global index, clock
+    if index == 2:
+        clock += 10  # bootstatus returned ten seconds after the preboot pair
     i = index
     index += 1
     with open("trace","a") as f:
@@ -133,6 +135,8 @@ class Staged(unittest.TestCase):
             for row in rows:
                 if row[0] not in ("sample", "list", "create"):
                     self.assertEqual(row[2], ID)
+            if case == "spike":
+                self.assertEqual([int(row[1]) for row in rows if row[0] == "sample"], [0, 5, 15, 20])
             return p, [row[0] for row in rows]
 
     def test_healthy(self):
