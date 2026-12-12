@@ -3,19 +3,21 @@ use PagesOrganizer, PageCatalog, PageBatch, PageDestination from "./pages-organi
 component App
   state mode = "normal"
   state revision = 1
+  state current = "x2"
   state requests = 0
   state receipt = ""
   state pendingTrash: option<PageBatch> = none
 
   derive many = range(50).map(i => `sheet-${i + 100}`)
   derive ids = mode == "one" ? ["x2"] : mode == "stale" ? ["r4", "c7"] : mode == "many" ? many : mode == "empty" ? [] : mode == "reorder" ? ["c7", "x2", "r4"] : mode == "remove" ? ["c7", "r4"] : mode == "duplicate" ? ["x2", "x2"] : mode == "blank" ? ["x2", " "] : ["x2", "r4", "c7"]
-  derive catalog = PageCatalog(notebookID="book-A", membershipRevision=revision, pageIDs=ids, currentID=some("x2"), canAdd=mode != "locked", canImport=mode != "locked" and mode != "limited", canExport=mode != "locked", canTrash=mode != "locked" and mode != "limited")
+  derive catalog = PageCatalog(notebookID="book-A", membershipRevision=revision, pageIDs=ids, currentID=some(current), canAdd=mode != "locked", canImport=mode != "locked" and mode != "limited", canExport=mode != "locked", canTrash=mode != "locked" and mode != "limited")
 
   action record(value: string)
     requests = requests + 1
     receipt = value
 
   action openPage(book: string, id: string)
+    current = id
     record(`open/${book}/${id}`)
 
   action addPage(target: PageDestination)

@@ -5,6 +5,7 @@ use exact_plan::Plan;
 use exact_runner::{Event, Runner};
 fn main() {
     let bytes = std::fs::read("app.plan").unwrap();
+    check_page_accessibility(&bytes);
     let tests: serde_json::Value =
         serde_json::from_slice(&std::fs::read("tests.json").unwrap()).unwrap();
     let (mut taps, mut checks) = (0, 0);
@@ -124,4 +125,75 @@ fn main() {
         println!("passed {}", t["name"]);
     }
     println!("{taps} presses {checks} assertions");
+}
+
+// Inspect the generated kernel tree directly. A missing attribute and
+// an explicit false value represent different kinds of button.
+fn check_page_accessibility(bytes: &[u8]) {
+    let mut r = Runner::boot(
+        Plan::decode(bytes).unwrap(),
+        (),
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let tile = |r: &Runner<()>, name: &str| r.kernel().find_first_by_test_id(name).expect(name);
+    let first = tile(&r, "tile-x2");
+    let second = tile(&r, "tile-r4");
+    let watched = r.kernel().node_by_key(second).unwrap().id;
+    r.kernel_mut().watch_focus(Some(watched), false, None);
+    let check = |r: &Runner<()>, current: usize, selected: Option<bool>| {
+        assert!(!r.kernel().has_removed_focus());
+        let keys = [tile(r, "tile-x2"), tile(r, "tile-r4")];
+        assert_eq!(keys, [first, second]);
+        for (index, key) in keys.into_iter().enumerate() {
+            let node = r.kernel().node_by_key(key).unwrap();
+            let label = node.props.str(PropId::AccessibilityLabel);
+            let pressed = node.props.str(PropId::AccessibilityPressed);
+            let page = node.props.str(PropId::AccessibilityCurrent);
+            println!("{label:?} pressed={pressed:?} current={page:?}");
+            let picked = selected == Some(true) && index == 1;
+            let action = if selected.is_none() {
+                "Open"
+            } else if picked {
+                "Deselect"
+            } else {
+                "Select"
+            };
+            let suffix = if index == current {
+                ", current page"
+            } else {
+                ""
+            };
+            let expected = format!("{action} page {} of 3{suffix}", index + 1);
+            assert_eq!(label, Some(expected.as_str()));
+            assert_eq!(
+                pressed,
+                selected.map(|_| if picked { "true" } else { "false" })
+            );
+            assert_eq!(
+                page,
+                Some(if index == current && selected.is_none() {
+                    "page"
+                } else {
+                    "false"
+                })
+            );
+        }
+    };
+    check(&r, 0, None);
+    for (target, selected) in [
+        ("tile-r4", None),
+        ("select", Some(false)),
+        ("tile-r4", Some(true)),
+        ("tile-r4", Some(false)),
+        ("tile-r4", Some(true)),
+        ("done", None),
+    ] {
+        let id = r.kernel().node_by_key(tile(&r, target)).unwrap().id;
+        r.dispatch(id, Event::Press).unwrap();
+        check(&r, 1, selected);
+    }
+    println!("Passed 7 page accessibility snapshots with stable tile identities");
 }
