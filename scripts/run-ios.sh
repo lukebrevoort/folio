@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+mode=${1-}
+case "$#:$mode" in
+  0:|1:--smoke|1:--demo|1:--build-only) ;;
+  *) printf '%s\n' 'Usage: bash scripts/run-ios.sh [--smoke|--demo|--build-only]' >&2; exit 2 ;;
+esac
+
 runner=${BASH_SOURCE[0]}
 [[ $runner == */* ]] || runner="./$runner"
 root=$(cd -- "${runner%/*}/.." && pwd -P)
@@ -10,11 +16,6 @@ exact=$(cd -- "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout.}" && p
 test "$(git -C "$exact" rev-parse HEAD)" = 26396c4acb2ac22328b0f72f84af28f460e73c75
 test "$(uname -s)" = Darwin || { printf '%s\n' 'The Folio simulator requires macOS.' >&2; exit 1; }
 test "$(bun --version)" = 1.4.2 || { printf '%s\n' 'Folio requires Bun 1.4.2.' >&2; exit 1; }
-mode=${1:-}
-case "$mode" in
-  ''|--smoke|--demo|--build-only) ;;
-  *) printf '%s\n' 'Usage: bash scripts/run-ios.sh [--smoke|--demo|--build-only]' >&2; exit 2 ;;
-esac
 
 # Exact snapshots Swift sources in modules/apple. Stage only authored inputs,
 # reusing the merged PageStore implementation without another maintained copy.

@@ -36,6 +36,17 @@ class Classification(unittest.TestCase):
                        dict(used=100, total=90), dict(at=float("inf"))):
             self.assertEqual(host.classify([GOOD, replace(second, **change)], 5), "invalid-sample")
 
+    def test_pathological_numeric_fields(self):
+        for field in ("at", "load", "pressure", "cpus", "used", "total", "free_disk"):
+            for value in (True, False, float("inf"), float("-inf"), float("nan"),
+                          None, "1", [], -1, 2**64, 10**400):
+                with self.subTest(field=field, value=value):
+                    bad = replace(GOOD, **{field: value})
+                    self.assertEqual(host.classify([bad, replace(GOOD, at=5)], 5), "invalid-sample")
+        for field in ("pressure", "cpus", "used", "total", "free_disk"):
+            bad = replace(GOOD, **{field: float(getattr(GOOD, field))})
+            self.assertEqual(host.classify([bad, replace(GOOD, at=5)], 5), "invalid-sample")
+
     def test_resource_edges(self):
         for change, expected in [
             (dict(used=89, total=100), "admitted"), (dict(used=90, total=100), "swap-budget"),
@@ -51,7 +62,9 @@ PROBE = """
 import ctypes, json, os, runpy, shutil, struct, sys, time
 from types import SimpleNamespace
 cfg = json.loads(os.environ["OBS"])
-sys.platform = "darwin"
+sys.platform = cfg.get("platform", "darwin")
+if cfg.get("no_probe"):
+    raise AssertionError("invalid usage reached preflight")
 os.cpu_count = lambda: 8
 loads = iter(cfg["loads"])
 os.getloadavg = lambda: (next(loads), 0, 0)
@@ -60,23 +73,31 @@ time.monotonic = lambda: clock[0]
 def sleep(n):
     clock[0] += cfg.get("gap", n)
 time.sleep = sleep
-shutil.disk_usage = lambda path: SimpleNamespace(free=cfg.get("disk", 10 * 1024**3))
+def disk_usage(path):
+    free = cfg.get("disk", 10 * 1024**3)
+    if isinstance(path, str):
+        free = cfg.get("temp_disk", free)
+    return SimpleNamespace(free=free, total=cfg.get("capacity", 50 * 1024**3))
+shutil.disk_usage = disk_usage
 def read(key, buf, size, new, length):
     if cfg.get("missing"):
         raise OSError("private fixture path")
     if key == b"vm.swapusage":
         total, used = cfg.get("swap", [0, 0])
-        buf.raw = struct.pack("=QQQII", total, total-used, used, 16384, 0)
+        buf.raw = struct.pack("=QQQII", total, cfg.get("avail", total-used), used, 16384, 0)
     else:
         assert key == b"kern.memorystatus_vm_pressure_level"
         buf.raw = struct.pack("=I", cfg.get("pressure", 1))
+    if cfg.get("short"):
+        size._obj.value -= 1
     return 0
 ctypes.CDLL = lambda lib: SimpleNamespace(sysctlbyname=read)
 def audit(event, args):
     if event in ("subprocess.Popen", "os.system", "os.fork", "os.posix_spawn", "os.exec"):
         raise AssertionError(event)
 sys.addaudithook(audit)
-runpy.run_path(sys.argv[1], run_name="__main__")
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
@@ -138,3 +159,39 @@ class Runner(unittest.TestCase):
             self.assertEqual(p.returncode, 42, p.stderr)
             self.assertIn("build.mjs --ios --run", calls[-1])
             self.assertNotIn("HOST_BLOCKED", p.stderr)
+
+
+    def test_nonfinite_disk_never_reaches_exact(self):
+        for mode in ([], ["--smoke"], ["--demo"], ["--build-only"]):
+            for disk in (float("inf"), float("nan")):
+                with self.subTest(mode=mode, disk=disk):
+                    p, calls = self.run_cli(mode, loads=[1, 2], disk=disk)
+                    self.assertEqual((p.returncode, calls), (75, []))
+                    self.assertIn("HOST_BLOCKED", p.stderr)
+
+    def test_malformed_observations(self):
+        for cfg in [dict(temp_disk=float("nan")), dict(temp_disk=float("inf")),
+                    dict(capacity=1), dict(disk=2**65), dict(disk=True), dict(disk="100"),
+                    dict(short=True), dict(swap=[100, 101], avail=0), dict(swap=[100, 2], avail=101),
+                    dict(pressure=-1), dict(pressure=2**32), dict(swap=[2**64, 0])]:
+            with self.subTest(cfg=cfg):
+                p, calls = self.run_cli(["--smoke"], loads=[1, 2], **cfg)
+                self.assertEqual((p.returncode, calls), (75, []))
+                self.assertIn("HOST_BLOCKED", p.stderr)
+
+    def test_usage_precedes_sampling(self):
+        for loads in ([1, 2], [61.14, 44.79]):
+            for mode in (["--bad"], [""], ["--smoke", "extra"], ["--build-only", "--demo"]):
+                with self.subTest(mode=mode, loads=loads):
+                    p, calls = self.run_cli(mode, loads=loads, no_probe=True)
+                    self.assertEqual((p.returncode, calls), (2, []))
+                    self.assertTrue(p.stderr.startswith("Usage: bash scripts/run-ios.sh"))
+
+    def test_unsupported_platform_and_standalone_usage(self):
+        p, calls = self.run_cli([], loads=[], platform="linux")
+        self.assertEqual((p.returncode, calls), (75, []))
+        self.assertIn("HOST_BLOCKED unsupported-host", p.stderr)
+        p = subprocess.run([sys.executable, "-I", "-B", str(ROOT/"verification/simulator_host.py"),
+                            "extra"], capture_output=True, text=True, timeout=3)
+        self.assertEqual(p.returncode, 2)
+        self.assertTrue(p.stderr.startswith("Usage:"))

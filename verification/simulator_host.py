@@ -39,22 +39,42 @@ def sysctl(key, layout):
     return struct.unpack(layout, buf.raw)
 
 
+def uint(value, bits=64):
+    return type(value) is int and 0 <= value < 2**bits
+
+
+def reading(value):
+    # Test the range before float conversion, including for oversized integers.
+    return type(value) in (int, float) and 0 <= value < 2**64 and math.isfinite(value)
+
+
+def free_bytes(path):
+    # Validate each volume separately. min(valid, NaN) can hide the bad value.
+    disk = shutil.disk_usage(path)
+    if not uint(disk.total) or not uint(disk.free) or disk.free > disk.total:
+        raise ValueError("invalid disk capacity")
+    return disk.free
+
+
 def observe():
     at = time.monotonic()
-    total, _, used, _, _ = sysctl(b"vm.swapusage", "=QQQII")
+    total, available, used, _, _ = sysctl(b"vm.swapusage", "=QQQII")
+    if not all(uint(n) for n in (total, available, used)) or used + available != total:
+        raise ValueError("invalid swap capacity")
     pressure, = sysctl(b"kern.memorystatus_vm_pressure_level", "=I")
-    free = min(shutil.disk_usage(path).free for path in
+    free = min(free_bytes(path) for path in
                (Path(__file__).resolve().parents[1], os.environ.get("TMPDIR") or "/tmp"))
     return Sample(at, os.cpu_count(), os.getloadavg()[0], pressure, used, total, free)
 
 
 def classify(samples, now):
-    if len(samples) not in (2, 3) or not math.isfinite(now):
+    if len(samples) not in (2, 3) or not reading(now):
         return "missing-sample"
     for i, s in enumerate(samples):
-        if (not isinstance(s, Sample) or not math.isfinite(s.at) or not math.isfinite(s.load)
-                or s.load < 0 or type(s.cpus) is not int or s.cpus <= 0 or s.cpus != samples[0].cpus
-                or not 0 <= s.used <= s.total or s.free_disk < 0):
+        if (not isinstance(s, Sample) or not reading(s.at) or not reading(s.load)
+                or not uint(s.cpus, 32) or not s.cpus or s.cpus != samples[0].cpus
+                or not uint(s.pressure, 32) or not uint(s.used) or not uint(s.total)
+                or s.used > s.total or not uint(s.free_disk)):
             return "invalid-sample"
         if i and not INTERVAL <= s.at - samples[i-1].at <= INTERVAL + 2:
             return "stale-sample"
@@ -75,6 +95,9 @@ def classify(samples, now):
 
 
 def main():
+    if len(sys.argv) != 1:
+        print("Usage: python3 -I -B verification/simulator_host.py", file=sys.stderr)
+        return 2
     reason = "unsupported-host"
     if sys.platform == "darwin":
         try:
