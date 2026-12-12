@@ -90,28 +90,9 @@ final class InkEditor<Archive: StrokeArchive> {
         let page = try store.load(id)
         guard page.revision == handle.revision, page.ink == original,
               var stack = history[id] else { throw InkEditError.stale }
-        var strokes = try Self.validated(original)
-        guard indices.allSatisfy(strokes.indices.contains) else { throw InkEditError.invalidArchive }
-
         let bytes: Data
-        var copied: [Archive.Stroke]?
+        var proposedClipboard = clipboard
         switch action {
-        case .cancel, .pan: return next
-        case let .select(points):
-            guard points.count >= 3, points.allSatisfy({ Self.inWorld($0.x) && Self.inWorld($0.y) }) else {
-                throw InkEditError.invalidGeometry
-            }
-            selected = strokes.indices.filter { i in
-                let box = Archive.bounds(strokes[i])
-                return Self.contains(CGPoint(x: box.midX, y: box.midY), polygon: points)
-            }
-            return next
-        case .copy:
-            if !indices.isEmpty {
-                clipboard = indices.map { strokes[$0] }
-                selected = indices
-            }
-            return next
         case .undo:
             guard let prior = stack.undo.popLast() else { return next }
             stack.redo.append(original)
@@ -121,37 +102,12 @@ final class InkEditor<Archive: StrokeArchive> {
             stack.undo.append(original)
             bytes = future
         default:
-            switch action {
-            case let .erasePath(points, radius):
-                var eraser = try PrecisionEraser(points: points, halfWidth: radius)
-                var touched = false
-                strokes = try strokes.compactMap { stroke in
-                    guard let pieces = try eraser.remaining(in: Archive.bounds(stroke)) else { return stroke }
-                    touched = true
-                    return try Archive.clip(stroke, keeping: pieces)
-                }
-                guard touched else { return next }
-            case let .move(delta):
-                guard !indices.isEmpty, delta != .zero else { return next }
-                for i in indices { strokes[i] = try Self.moved(strokes[i], delta) }
-            case let .paste(delta):
-                guard !clipboard.isEmpty else { return next }
-                strokes += try clipboard.map { try Self.moved($0, delta) }
-            case .cut, .eraseStrokes:
-                guard !indices.isEmpty else { return next }
-                if case .cut = action { copied = indices.map { strokes[$0] } }
-                for i in indices.reversed() { strokes.remove(at: i) }
-            default: throw InkEditError.refused
+            guard let proposed = try Self.plan(action, original: original, indices: indices,
+                                              selected: &selected, clipboard: &proposedClipboard) else {
+                clipboard = proposedClipboard
+                return next
             }
-            bytes = try Archive.write(strokes)
-            let decoded = try Self.validated(bytes)
-            guard decoded.count == strokes.count else { throw InkEditError.invalidArchive }
-            if case .erasePath = action {
-                for i in strokes.indices where !Archive.preservesClip(strokes[i], decoded[i]) {
-                    throw InkEditError.invalidArchive
-                }
-            }
-            guard bytes != original else { return next }
+            bytes = proposed
             if stack.undo.count == 32 { stack.undo.removeFirst() }
             stack.undo.append(original)
             stack.redo.removeAll()
@@ -163,8 +119,67 @@ final class InkEditor<Archive: StrokeArchive> {
         stack.revision = save.revision
         history[id] = stack
         original = bytes
-        if let copied { clipboard = copied }
+        clipboard = proposedClipboard
         return renew(id, save.revision)
+    }
+
+    // Stage selection and private clipboard on copies until the owning writer succeeds.
+    static func plan(_ action: Action, original: Data, indices: [Int],
+                     selected: inout [Int], clipboard: inout [Archive.Stroke]) throws -> Data? {
+        var strokes = try Self.validated(original)
+        guard indices.allSatisfy(strokes.indices.contains) else { throw InkEditError.invalidArchive }
+
+        let bytes: Data
+        var copied: [Archive.Stroke]?
+        switch action {
+        case .cancel, .pan: return nil
+        case let .select(points):
+            guard points.count >= 3, points.allSatisfy({ Self.inWorld($0.x) && Self.inWorld($0.y) }) else {
+                throw InkEditError.invalidGeometry
+            }
+            selected = strokes.indices.filter { i in
+                let box = Archive.bounds(strokes[i])
+                return Self.contains(CGPoint(x: box.midX, y: box.midY), polygon: points)
+            }
+            return nil
+        case .copy:
+            if !indices.isEmpty {
+                clipboard = indices.map { strokes[$0] }
+                selected = indices
+            }
+            return nil
+        case .undo, .redo: throw InkEditError.refused
+        case let .erasePath(points, radius):
+            var eraser = try PrecisionEraser(points: points, halfWidth: radius)
+            var touched = false
+            strokes = try strokes.compactMap { stroke in
+                guard let pieces = try eraser.remaining(in: Archive.bounds(stroke)) else { return stroke }
+                touched = true
+                return try Archive.clip(stroke, keeping: pieces)
+            }
+            guard touched else { return nil }
+        case let .move(delta):
+            guard !indices.isEmpty, delta != .zero else { return nil }
+            for i in indices { strokes[i] = try Self.moved(strokes[i], delta) }
+        case let .paste(delta):
+            guard !clipboard.isEmpty else { return nil }
+            strokes += try clipboard.map { try Self.moved($0, delta) }
+        case .cut, .eraseStrokes:
+            guard !indices.isEmpty else { return nil }
+            if case .cut = action { copied = indices.map { strokes[$0] } }
+            for i in indices.reversed() { strokes.remove(at: i) }
+        }
+        bytes = try Archive.write(strokes)
+        let decoded = try Self.validated(bytes)
+        guard decoded.count == strokes.count else { throw InkEditError.invalidArchive }
+        if case .erasePath = action {
+            for i in strokes.indices where !Archive.preservesClip(strokes[i], decoded[i]) {
+                throw InkEditError.invalidArchive
+            }
+        }
+        guard bytes != original else { return nil }
+        if let copied { clipboard = copied }
+        return bytes
     }
 
     // Match FreeformViewport.extent without coupling this adapter to the camera.
@@ -177,7 +192,7 @@ final class InkEditor<Archive: StrokeArchive> {
         }
     }
 
-    private static func validated(_ bytes: Data) throws -> [Archive.Stroke] {
+    static func validated(_ bytes: Data) throws -> [Archive.Stroke] {
         let strokes = try Archive.read(bytes)
         for stroke in strokes { try validate(Archive.bounds(stroke)) }
         return strokes

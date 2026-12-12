@@ -229,3 +229,23 @@ private func tangentChecks(_ store: isolated PageStore, root: URL) throws {
     }
     print("PASS \(cases) four-sided decimal tangencies followed by shallow edits, undo and redo")
 }
+
+#if FOLIO_EDIT_REPLAY
+@MainActor
+func maskSessionCheck(_ root: URL) async throws {
+    let line = Line(color: "blue", samples: [], bounds: CGRect(x: 1, y: 1, width: 10, height: 5))
+    let bytes = try Lines.write([line])
+    let (owner, first) = try await EditingSession<Lines>.resume(directory: root, blank: bytes)
+    let erase = InkEditor<Lines>.Action.erasePath([CGPoint(x: 5, y: 4)], halfWidth: 1)
+    guard case .accepted(let edit) = await owner.send(.tool(erase), using: first.ticket),
+          case .refused(let blocked) = await owner.send(.tool(erase), using: edit.ticket),
+          case .accepted(let undo) = await owner.send(.tool(.undo), using: blocked.ticket),
+          case .accepted(let redo) = await owner.send(.tool(.redo), using: undo.ticket)
+    else { fatalError("precision ingress") }
+    let mask = try Lines.read(edit.page.archive)
+    check(mask.first?.mask?.count == 4 && blocked.page.revision == 1 &&
+          undo.page.archive == bytes && redo.page.archive == edit.page.archive &&
+          redo.page.revision == 3, "precision session history")
+    print("PASS session precision mask, repeat refusal and exact undo/redo")
+}
+#endif
