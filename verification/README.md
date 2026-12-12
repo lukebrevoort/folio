@@ -4,6 +4,22 @@ Start in a clean checkout of the verification tool. Use a separate, disposable c
 
 The builder demonstrates a passing baseline and a failing control. The independent reviewer runs the same entry point against the exact immutable head with synthetic data. Put the expected behavior, observed result, command, SHA, environment, and artifact references in the PR. Use screenshots and clips to inspect behavior alongside executable assertions. This workflow draws on [OpenAI’s repository-based harness practices](https://openai.com/index/harness-engineering/), [Anthropic’s independent evaluator criteria](https://www.anthropic.com/research/harness-design-long-running-apps), and [Simon Willison’s reproducible demonstrations](https://simonwillison.net/2026/Feb/10/showboat-and-rodney/).
 
+## Before a direct or manual iPad Simulator boot
+
+From the candidate root on the development Mac, run this immediately before booting.
+Stop on any nonzero exit. Repeat the check if the boot is delayed.
+
+```sh
+python3 -I -B verification/simulator_host.py
+```
+
+Exit 0 permits the next step only. Exit 75 with `HOST_BLOCKED` means record the
+run as blocked without an app verdict. This includes unsupported operating systems
+and unavailable resource readings. Exit 2 indicates invalid usage. The helper
+accepts no arguments. The Bash runner accepts zero arguments or one of
+`--smoke`, `--demo`, `--build-only` and calls the helper before staging. Other
+boot commands do not automatically run this check.
+
 ## Run Folio’s writing pilot
 
 The runner needs Python 3.10+, Bash, and Git. For the portable lane, use a clean checkout of the [pinned Exact revision](../docs/verification.md), the pinned Cargo and Bun versions, Swift with Foundation, and Chromium. Prepare Exact’s browser build dependencies in the Exact checkout, including the Rust WASM target and the locked Cargo dependencies. These commands assume the toolchain is on PATH.
