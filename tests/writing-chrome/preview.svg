@@ -9,9 +9,9 @@
     <path d="M4 3H10V11H4ZM14 3H20V11H14ZM4 15H10V21H4ZM14 15H20V21H14Z" fill="none" stroke="#204e46" stroke-width="1.8" stroke-linejoin="round"/>
   </g>
   <g id="add">
-    <rect width="119.2" height="48" rx="14" fill="#205d50"/>
-    <path transform="translate(13 13) scale(.917)" d="M5 2H14L19 7V22H5ZM14 2V7H19M9 14H15M12 11V17" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="43" y="29" fill="white" font-size="14" font-weight="600">Add Page</text>
+    <rect width="119.2" height="48" rx="14" fill="#ffffff"/>
+    <path transform="translate(13 13) scale(.917)" d="M5 2H14L19 7V22H5ZM14 2V7H19M9 14H15M12 11V17" fill="none" stroke="#204e46" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="43" y="29" fill="#204e46" font-size="14" font-weight="600">Add Page</text>
   </g>
   <g id="tools" font-size="12" text-anchor="middle" font-weight="600" fill="#19493e">
     <rect width="113" height="48" rx="14" fill="#e7efeb"/>
@@ -62,7 +62,7 @@
   <rect x="62" y="8" width="83.6" height="48" rx="14" fill="white"/>
   <use xlink:href="#pages" x="72" y="20"/><text x="103" y="37" font-size="14" fill="#415e57">4/12</text>
   <use xlink:href="#add" x="151.6" y="8"/>
-  <use xlink:href="#tools" x="8" y="72"/><use xlink:href="#colors" x="8" y="144"/>
+  <use xlink:href="#tools" x="8" y="72"/><use xlink:href="#colors" x="8" y="128"/>
   <rect y="180" width="320" height="112" fill="#fffcf2"/>
   <path d="M0 212H320M0 244H320M0 276H320" stroke="#d8e3df"/>
 </g>

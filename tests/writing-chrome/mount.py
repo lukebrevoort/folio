@@ -22,7 +22,7 @@ history = '      InkHistory(words=words, undoBlocked=undoBlocked, redoBlocked=re
 
 app = (root / "app.contract").read_text()
 app = 'use NotebookRail, ChromeCopy from "./writing-chrome.contract"\n' + app
-app = app.replace('  action togglePages', '''  derive words = ChromeCopy(library="Library", pages="Pages", add="Add Page", undo="Undo", redo="Redo", history="Ink history")
+app = app.replace('  action togglePages', '''  derive words = ChromeCopy(library="Library", pages="Pages", add="Add Page", undo="Undo", redo="Redo", history="Ink history", rtl=false, largeText=false)
   derive numberHere = writing.pages.map(p => p.id).indexOf(writing.active) + 1
   derive position = numberHere > 0 ? `${numberHere}/${writing.pages.length}` : ""
 
@@ -43,7 +43,19 @@ demo = app.replace('hasLibrary=false, homeBlocked=true', 'hasLibrary=true, homeB
 (root / "demo.contract").write_text(demo)
 (root / "blocked.contract").write_text(demo.replace("derive blocked = ", "derive blocked = true or "))
 (root / "organizer.contract").write_text(demo.replace("pagesBlocked=(blocked or writing.failed)", "pagesBlocked=(blocked or writing.failed or writing.dirty)"))
-for old, new in zip(["Library", "Pages", "Add Page", "Undo", "Redo", "Ink history"],
-                    ["Libreria", "Pagine", "Aggiungi", "Annulla", "Ripeti", "Cronologia"]):
-    demo = demo.replace(f'"{old}"', f'"{new}"')
-(root / "italian.contract").write_text(demo)
+def localized(labels):
+    result = demo
+    for old, new in zip(["Library", "Pages", "Add Page", "Undo", "Redo", "Ink history"], labels):
+        result = result.replace(f'"{old}"', f'"{new}"')
+    return result
+
+
+(root / "italian.contract").write_text(localized(
+    ["Libreria", "Pagine", "Aggiungi", "Annulla", "Ripeti", "Cronologia"]))
+(root / "german.contract").write_text(localized(
+    ["Bibliothek", "Seiten", "Seite hinzufügen", "Letzten Schritt zurücknehmen",
+     "Letzten Schritt wiederherstellen", "Verlauf"]))
+rtl = localized(["المكتبة", "الصفحات", "إضافة صفحة", "تراجع", "إعادة", "سجل الكتابة"])
+(root / "rtl.contract").write_text(rtl.replace("rtl=false", "rtl=true").replace(
+    'main testId="folio"', 'main direction="rtl" testId="folio"'))
+(root / "large.contract").write_text(demo.replace("largeText=false", "largeText=true"))

@@ -106,6 +106,30 @@ fn layout() {
                 "Ripeti",
             ],
         ),
+        (
+            "german.contract",
+            [
+                "Bibliothek",
+                "Seiten 4/12 Page 4",
+                "Seite hinzufügen",
+                "Letzten Schritt zurücknehmen",
+                "Letzten Schritt wiederherstellen",
+            ],
+        ),
+        (
+            "large.contract",
+            ["Library", "Pages 4/12 Page 4", "Add Page", "Undo", "Redo"],
+        ),
+        (
+            "rtl.contract",
+            [
+                "المكتبة",
+                "الصفحات 4/12 Page 4",
+                "إضافة صفحة",
+                "تراجع",
+                "إعادة",
+            ],
+        ),
     ] {
         let mut r = boot(
             name,
@@ -114,6 +138,12 @@ fn layout() {
                 ..Default::default()
             },
         );
+        let large = name == "large.contract";
+        let rtl = name == "rtl.contract";
+        if large {
+            r.kernel_mut().set_root_font_size(32.).unwrap();
+        }
+        let mut history_id = None;
         for (w, h) in [(320., 667.), (768., 1024.), (1194., 834.), (375., 700.)] {
             r.set_viewport(w, h).unwrap();
             let root = r.roots()[0];
@@ -125,6 +155,32 @@ fn layout() {
                     .node_by_key(r.kernel().find_first_by_test_id(id).expect(id))
                     .unwrap()
             };
+            let captioned = !large && name != "german.contract";
+            for caption in ["caption-undo", "caption-redo"] {
+                assert_eq!(
+                    r.kernel().find_first_by_test_id(caption).is_some(),
+                    captioned
+                );
+            }
+            if large {
+                assert!(node("notebook-position").frame.width > 60.);
+            }
+            for (i, start) in (if rtl {
+                ["M17", "M15", "M9"]
+            } else {
+                ["M7", "M9", "M15"]
+            })
+            .into_iter()
+            .enumerate()
+            {
+                assert!(
+                    node(&format!("chrome-arrow-{i}"))
+                        .props
+                        .str(PropId::D)
+                        .unwrap()
+                        .starts_with(start)
+                );
+            }
             let paper = node("folio-ink").frame;
             let mut frames = vec![];
             for (i, id) in CONTROLS
@@ -145,6 +201,10 @@ fn layout() {
                 let n = node(id);
                 let f = n.frame;
                 if i < 5 {
+                    assert_eq!(r.kernel().focus_lost(n.id, false, &[]), i == 4);
+                    if i == 3 {
+                        assert_eq!(*history_id.get_or_insert(n.id), n.id);
+                    }
                     assert_eq!(n.props.str(PropId::AccessibilityLabel), Some(labels[i]));
                     assert!(f.width >= 48. && f.height >= 48.);
                 }
@@ -168,13 +228,35 @@ fn layout() {
                 }
                 frames.push(f);
             }
+            if name == "demo.contract" && (w == 320. || w == 768.) {
+                let mut lines = format!("paper {}\n", paper.y);
+                for f in &frames {
+                    lines.push_str(&format!(
+                        "{:.2} {:.2} {:.2} {:.2}\n",
+                        f.x, f.y, f.width, f.height
+                    ));
+                }
+                std::fs::write(
+                    std::env::current_exe()
+                        .unwrap()
+                        .with_file_name(format!("{w}.frames")),
+                    lines,
+                )
+                .unwrap();
+            }
+            println!("{name} {w} paper {} {:?}", paper.y, &frames[..5]);
+            assert_eq!(frames[3].x > frames[4].x, rtl);
+            assert_eq!(frames[0].x > frames[2].x, rtl);
             assert!(
-                frames[3].x <= 8.
-                    && frames[3].y == frames[4].y
+                (if rtl {
+                    frames[3].x + frames[3].width >= w as f32 - 8.
+                } else {
+                    frames[3].x <= 8.
+                }) && frames[3].y == frames[4].y
                     && frames[4].y <= frames[5].y
                     && frames[3].y >= frames[2].y + frames[2].height
             );
-            println!("{name} {w} paper {} {:?}", paper.y, &frames[..5]);
+
             assert!(paper.y <= if w < 560. { 180. } else { 128. });
         }
     }
@@ -263,6 +345,9 @@ fn guarded() {
     ] {
         let mut r = boot(name, book);
         for (id, off) in CONTROLS.into_iter().zip(expected) {
+            let key = r.kernel().find_first_by_test_id(id).unwrap();
+            let view = r.kernel().node_by_key(key).unwrap().id;
+            assert_eq!(r.kernel().focus_lost(view, false, &[]), off);
             assert_eq!(disabled(&r, id), off, "{name} {id}");
             if off {
                 press(&mut r, id);
@@ -298,4 +383,37 @@ fn separate_page_guards() {
     press(&mut r, CONTROLS[2]);
     assert_eq!(r.data_ref().writes.len(), 1);
     assert_eq!(r.data_ref().writes[0][0], Value::str("newPage"));
+}
+
+#[test]
+fn mirrored_and_compact_commands() {
+    for name in ["german.contract", "large.contract", "rtl.contract"] {
+        let mut r = boot(
+            name,
+            Book {
+                undo: true,
+                ..Default::default()
+            },
+        );
+        r.set_viewport(320., 667.).unwrap();
+        press(&mut r, CONTROLS[4]);
+        assert!(r.data_ref().writes.is_empty());
+        press(&mut r, CONTROLS[3]);
+        assert_eq!(r.data_ref().writes.len(), 1);
+        assert_eq!(r.data_ref().writes[0][0], Value::str("undo"));
+
+        let mut r = boot(
+            name,
+            Book {
+                redo: true,
+                ..Default::default()
+            },
+        );
+        r.set_viewport(375., 667.).unwrap();
+        press(&mut r, CONTROLS[3]);
+        assert!(r.data_ref().writes.is_empty());
+        press(&mut r, CONTROLS[4]);
+        assert_eq!(r.data_ref().writes.len(), 1);
+        assert_eq!(r.data_ref().writes[0][0], Value::str("redo"));
+    }
 }

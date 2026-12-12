@@ -38,3 +38,4 @@ python3 tests/writing-chrome/mount.py "$scratch"
   build "$scratch/app.contract" --json --errors-only -o "$scratch/app.plan")
 test -s "$scratch/app.plan"
 EXACT_AGENT=1 EXACT_AGENT_PLATFORM=ios "$scratch/check" --nocapture
+python3 tests/writing-chrome/preview.py "$scratch" "$@"
