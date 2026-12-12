@@ -1,0 +1,17 @@
+use LibrarySearchPanel, SearchRow from "./search.contract"
+
+component App
+  state query = ""
+  state receipt = ""
+  derive rows = [SearchRow(key="one", title="Café", detail="Pinned · Page 3 · Notes", label="Open Café, Pinned · Page 3 · Notes")].filter(r => query != "none")
+
+  action edit(value: string)
+    query = value
+
+  action choose(key: string)
+    receipt = key
+
+  view
+    column height="100%"
+      LibrarySearchPanel(query=query, rows=rows, busy=(query == "busy"), edit=edit, openResult=choose)
+      text receipt testId="receipt"
