@@ -18,11 +18,104 @@ private func refuse<T>(_ action: () async throws -> T) async {
 
 @main
 struct Check {
+    static func concurrent(_ root: URL) async throws {
+        let session = try RevisionPreview(scratch: root, valid: valid)
+        try await session.seed(a, first: old, second: latest)
+        let request = try await session.preview(page: a, revision: 0)
+        async let one = attempt(session, request)
+        async let two = attempt(session, request)
+        let winners = try await [one, two].filter { $0 }
+        let after = try await session.preview(page: a, revision: 1)
+        check(winners.count == 1 && after.current.revision == 2 && after.source.ink == latest)
+        print("PASS competing restores produce one winner and one stale refusal")
+    }
+
+    static func attempt(_ session: RevisionPreview, _ preview: RevisionPreview.Preview) async throws -> Bool {
+        do {
+            _ = try await session.restore(preview, on: a)
+            return true
+        } catch RevisionPreview.Failure.stale { return false }
+    }
+
+    static func fileLimit(_ root: URL) async throws {
+        let session = try RevisionPreview(scratch: root, valid: valid)
+        let file = root.appendingPathComponent(a.uuidString + ".folio-page")
+        try await session.seed(a, first: old, second: latest)
+        let request = try await session.preview(page: a, revision: 0)
+        let invalid = Data(repeating: 0, count: 2_097_152)
+        try invalid.write(to: file)
+        do {
+            _ = try await session.preview(page: a, revision: 0)
+            fatalError("accepted invalid envelope")
+        } catch is DecodingError {} // At the cap, the decoder sees the malformed input.
+        let oversized = invalid + Data([0])
+        try oversized.write(to: file)
+        try await limited { try await session.preview(page: a, revision: 0) }
+        try await limited { try await session.restore(request, on: a) }
+        check(try Data(contentsOf: file) == oversized)
+        print("PASS exact file cap reaches decoder, cap plus one rejected before preview and restore")
+    }
+
+    static func limited<T>(_ action: () async throws -> T) async throws {
+        do {
+            _ = try await action()
+            fatalError("budget bypassed")
+        } catch RevisionPreview.Failure.limit {}
+    }
+
+    static func countLimit(_ root: URL) async throws {
+        let session = try RevisionPreview(scratch: root, valid: valid)
+        let file = root.appendingPathComponent(a.uuidString + ".folio-page")
+        try await session.seed(a, first: old, second: latest)
+        for head in 1..<32 {
+            let request = try await session.preview(page: a, revision: UInt64(head - 1))
+            let result = try await session.restore(request, on: a)
+            check(result.revision == head + 1)
+        }
+        let before = try Data(contentsOf: file)
+        let request = try await session.preview(page: a, revision: 31)
+        let estimate = try session.estimate(for: request)
+        check(estimate.minimumEntries == 1 && estimate.minimumBytes == 0)
+        try await limited { try await session.restore(request, on: a) }
+        for i in 0..<32 {
+            let kept = try await session.preview(page: a, revision: UInt64(i))
+            check(kept.source.ink == (i % 2 == 0 ? old : latest) && kept.current.revision == 32)
+        }
+        check(try Data(contentsOf: file) == before)
+        print("PASS 32 prior revisions accepted, 33 refused with all history intact")
+    }
+
+    static func byteLimit(_ root: URL) async throws {
+        let session = try RevisionPreview(scratch: root, valid: valid)
+        let file = root.appendingPathComponent(a.uuidString + ".folio-page")
+        for extra in 0...1 {
+            let id = extra == 0 ? b : a
+            let large = Data(repeating: 32, count: 1_048_576 - 2 * old.count - latest.count + extra) + latest
+            try await session.seed(id, first: old, second: large)
+            let request = try await session.preview(page: id, revision: 0)
+            let estimate = try session.estimate(for: request)
+            check(estimate.minimumEntries == 0 && estimate.minimumBytes == extra)
+            if extra == 0 {
+                check(try await session.restore(request, on: id).revision == 2)
+                check(try await session.preview(page: id, revision: 1).source.ink == large)
+            } else {
+                let before = try Data(contentsOf: file)
+                try await limited { try await session.restore(request, on: id) }
+                check(try Data(contentsOf: file) == before)
+            }
+        }
+        print("PASS 1048576 logical bytes accepted, one more refused without replacement")
+    }
+
     static func main() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let file = root.appendingPathComponent(a.uuidString + ".folio-page")
+        try await concurrent(root.appendingPathComponent("race"))
+        try await fileLimit(root.appendingPathComponent("file"))
+        try await countLimit(root.appendingPathComponent("count"))
+        try await byteLimit(root.appendingPathComponent("bytes"))
         let (prior, restored) = try await exercise(root, file)
         let committed = try Data(contentsOf: file)
         let session = try RevisionPreview(scratch: root, valid: valid)
