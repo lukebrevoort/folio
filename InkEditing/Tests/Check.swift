@@ -37,6 +37,7 @@ struct Check {
             check(disk.id == page.id && disk.ink == page.ink && disk.revision == page.revision, "reopen")
         }
         print("PASS reopen preserves page IDs, final revisions and archives")
+        try await precisionChecks(reopened, root: root)
         let other = try PageStore(directory: root.appendingPathComponent("other"))
         _ = try await other.createIfMissing(id: a.id, ink: a.ink)
         let isolatedEditor = Editor(store: reopened)
@@ -260,5 +261,21 @@ func checkPencil(_ store: isolated PageStore) throws {
     try editor.apply(.undo, using: h, store: store)
     check(try store.load(a.id).ink == original, "PencilKit archive undo")
     print("PASS PencilKit move geometry and original archive undo")
+    #if os(iOS)
+    h = try editor.open(a.id, store: store)
+    let pass = [6, 7, 8, 9, 10].map { CGPoint(x: 7, y: $0) }
+    h = try editor.apply(.erasePath(pass, halfWidth: 1), using: h, store: store)
+    let after = try store.load(a.id)
+    let clipped = try PencilArchive.read(after.ink)
+    check(clipped.count == 1, "partial stroke removed")
+    guard let mask = clipped[0].mask else { fatalError("missing mask") }
+    check(mask.contains(CGPoint(x: 5, y: 8)) && mask.contains(CGPoint(x: 10, y: 8)) &&
+          !mask.contains(CGPoint(x: 7, y: 8)), "PencilKit clip samples")
+    h = try editor.apply(.undo, using: h, store: store)
+    check(try store.load(a.id).ink == original, "original PencilKit bytes")
+    try editor.apply(.redo, using: h, store: store)
+    check(try store.load(a.id).ink == after.ink, "edited PencilKit bytes")
+    print("PASS synthetic PencilKit clip and exact history")
+    #endif
 }
 #endif

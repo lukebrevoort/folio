@@ -4,8 +4,15 @@ protocol StrokeArchive {
     associatedtype Stroke
     static func read(_ bytes: Data) throws -> [Stroke]
     static func write(_ strokes: [Stroke]) throws -> Data
+    static func clip(_ stroke: Stroke, keeping: [CGRect]) throws -> Stroke?
+    static func preservesClip(_ expected: Stroke, _ decoded: Stroke) -> Bool
     static func bounds(_ stroke: Stroke) -> CGRect
     static func translate(_ stroke: Stroke, by delta: CGSize) -> Stroke
+}
+
+extension StrokeArchive {
+    static func preservesClip(_ expected: Stroke, _ decoded: Stroke) -> Bool { false }
+    static func clip(_ stroke: Stroke, keeping: [CGRect]) throws -> Stroke? { throw InkEditError.refused }
 }
 
 enum InkEditError: Error { case stale, invalidGeometry, invalidArchive, refused }
@@ -20,6 +27,7 @@ final class InkEditor<Archive: StrokeArchive> {
 
     enum Action {
         case select([CGPoint]), move(CGSize), cancel, pan
+        case erasePath([CGPoint], halfWidth: CGFloat)
         case copy, cut, paste(CGSize), eraseStrokes, undo, redo
     }
 
@@ -114,6 +122,15 @@ final class InkEditor<Archive: StrokeArchive> {
             bytes = future
         default:
             switch action {
+            case let .erasePath(points, radius):
+                var eraser = try PrecisionEraser(points: points, halfWidth: radius)
+                var touched = false
+                strokes = try strokes.compactMap { stroke in
+                    guard let pieces = try eraser.remaining(in: Archive.bounds(stroke)) else { return stroke }
+                    touched = true
+                    return try Archive.clip(stroke, keeping: pieces)
+                }
+                guard touched else { return next }
             case let .move(delta):
                 guard !indices.isEmpty, delta != .zero else { return next }
                 for i in indices { strokes[i] = try Self.moved(strokes[i], delta) }
@@ -127,8 +144,14 @@ final class InkEditor<Archive: StrokeArchive> {
             default: throw InkEditError.refused
             }
             bytes = try Archive.write(strokes)
+            let decoded = try Self.validated(bytes)
+            guard decoded.count == strokes.count else { throw InkEditError.invalidArchive }
+            if case .erasePath = action {
+                for i in strokes.indices where !Archive.preservesClip(strokes[i], decoded[i]) {
+                    throw InkEditError.invalidArchive
+                }
+            }
             guard bytes != original else { return next }
-            guard try Self.validated(bytes).count == strokes.count else { throw InkEditError.invalidArchive }
             if stack.undo.count == 32 { stack.undo.removeFirst() }
             stack.undo.append(original)
             stack.redo.removeAll()
