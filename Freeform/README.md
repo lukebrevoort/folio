@@ -28,14 +28,27 @@ temporary directory and synthetic data. The app has no new entry point.
    Bound reads to the record length plus one byte. Refuse invalid records
    and retain their bytes. Never default over a failed load. The codec
    checks structure and ranges, not arbitrary in-range bit corruption.
-5. Instantiate one `FreeformCameraCommit` per successful open on a serial
-   background owner. Bind each request to its original owner and ticket.
-   Discard queued work on close. Drain accepted I/O before reopening.
-   Replace only that board's camera file atomically. On failure keep the
-   candidate pending outside the owner and explicitly retry or discard it.
-   A successful camera write says nothing about saved ink or power-loss
-   durability. This seam supplies no locking across processes.
-6. For export, pass one board's stroke-inclusive world rectangles after
+5. Use `CameraStore.create` only for an explicit new board. Use `reopen`
+   for existing records. Pass a trusted, existing, app-private directory
+   reserved for cameras. Run these synchronous factories off the main thread.
+   Each actor owns one UUID-derived destination and a nonblocking advisory
+   lock. Never delete or replace lock files. All writers must use this protocol.
+   The directory itself and its parents must remain stable. This does not
+   coordinate unrelated writers or cloud sync.
+6. Capture the snapshot ticket before scheduling a save. Await `retire()`
+   on close. A reopened board gets a fresh ticket. The actor checks the
+   board, ticket and previous bytes before staging. It syncs and closes one
+   reserved .camera.pending file, then renames it over the camera on the
+   same filesystem. Opening cleans only that board's pending name under
+   the lock. Pending data is never promoted on recovery.
+7. After a definite staging failure, retain the candidate outside the
+   actor and retry with the same ticket if the snapshot is still current.
+   A stale ticket cannot write. After `reopenRequired`, discard the old
+   owner and read the committed camera before deciding whether to resubmit.
+   No acknowledgement is available during uncertainty. Failed opens must
+   leave an unreadable record alone. File sync and atomic replacement do
+   not guarantee survival of sudden power loss. This is camera state only.
+8. For export, pass one board's stroke-inclusive world rectangles after
    accounting for caps, width and effects. Empty marks contribute nothing.
    The plan rounds outwards on a fixed 1, 2, 4 or 8 pixels/point grid,
    independent of the camera. Translate by the negative crop origin before

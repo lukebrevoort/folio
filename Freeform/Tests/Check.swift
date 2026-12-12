@@ -6,7 +6,9 @@ enum Check {
     static let board = UUID()
     static let size = CGSize(width: 1024, height: 768)
 
-    static func main() throws {
+    static func main() async throws {
+        let root = URL(fileURLWithPath: CommandLine.arguments[1])
+        try await interruptedWriter(root, stop: CommandLine.arguments.last == "--stop")
         var worst: CGFloat = 0
         var count = 0
         for x: CGFloat in [-1e9, -203.75, 0, 400.5, 1e9] {
@@ -31,44 +33,20 @@ enum Check {
         }
         precondition(worst < 0.00001)
         print("PASS", count, "anchor, rotation and reopen cases. Maximum view error", worst)
-        try storage()
+        try await storage()
         bounds()
         crops()
     }
 
-    static func storage() throws {
+    static func storage() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let paged = root.appendingPathComponent("folio-notebook.plist")
         let sentinel = Data([1, 2, 3, 4])
         try sentinel.write(to: paged)
         let camera = Camera(board: board, size: size, center: CGPoint(x: -11, y: 302.25))!
         let url = root.appendingPathComponent(board.uuidString + ".camera")
-        try camera.record.write(to: url, options: .atomic)
         let updated = camera.moving(from: .zero, to: CGPoint(x: 120, y: 41), scale: 2)!
-        let owner = FreeformCameraCommit(camera)
-        let ticket = owner.ticket
-        let other = Camera(board: UUID(), size: size)!
-        precondition(!owner.commit(other, ticket: ticket) { _ in preconditionFailure() })
-        let blocked = root.appendingPathComponent("blocked")
-        try sentinel.write(to: blocked)
-        do {
-            _ = try owner.commit(updated, ticket: ticket) { bytes in
-                try bytes.write(to: blocked.appendingPathComponent("stage"), options: .atomic)
-            }
-            preconditionFailure("expected file in place of directory")
-        } catch {
-            precondition(owner.saved == camera && owner.ticket == ticket)
-        }
-        let previous = try Data(contentsOf: url)
-        precondition(Camera(record: previous, board: board, size: size) == camera)
-        let accepted = try owner.commit(updated, ticket: ticket) { bytes in
-            precondition(!owner.commit(camera, ticket: ticket) { _ in preconditionFailure() })
-            try bytes.write(to: url, options: .atomic)
-        }
-        precondition(accepted && owner.saved == updated && owner.ticket != ticket)
-        precondition(!owner.commit(camera, ticket: ticket) { _ in preconditionFailure() })
-        let reopened = FreeformCameraCommit(updated)
-        precondition(!reopened.commit(camera, ticket: owner.ticket) { _ in preconditionFailure() })
+        try await checkStore(root, camera, updated)
         let saved = try Data(contentsOf: url)
         precondition(Camera(record: saved, board: board, size: size) == updated)
         precondition(Camera(record: saved, board: UUID(), size: size) == nil)

@@ -116,26 +116,3 @@ struct FreeformViewport: Equatable {
                     width: width, height: height, pixelsPerPoint: pixelsPerPoint)
     }
 }
-
-/// One owner per opened board, called serially off the UI thread. Tokens are local to that open.
-/// Failed replacement leaves the prior acknowledgement and retry token intact.
-final class FreeformCameraCommit {
-    private var writing = false
-    private(set) var saved: FreeformViewport
-    private(set) var ticket = UUID()
-
-    init(_ saved: FreeformViewport) {
-        self.saved = saved
-    }
-
-    func commit(_ next: FreeformViewport, ticket expected: UUID,
-                replace: (Data) throws -> Void) rethrows -> Bool {
-        guard !writing, expected == ticket, next.board == saved.board else { return false }
-        writing = true
-        defer { writing = false }
-        try replace(next.record)
-        saved = next
-        ticket = UUID()
-        return true
-    }
-}
