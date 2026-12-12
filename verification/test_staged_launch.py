@@ -25,8 +25,10 @@ index = 0
 def wait(delay):
     global clock
     clock += delay + (3 if cfg == "gap" and index == 3 else 0)
-time.sleep = wait
-time.monotonic = lambda: clock
+# Do not advance the sample clock for subprocess.wait polling backoff.
+from types import SimpleNamespace
+time = SimpleNamespace(sleep=wait, monotonic=lambda: clock)
+sys.modules["__main__"].time = time
 
 def observe():
     global index, clock
@@ -250,10 +252,12 @@ class Staged(unittest.TestCase):
                 self.assertEqual("install" in calls, case.startswith("after-"))
 
     def test_app_contents(self):
-        for case in ("plist", "payload", "staged-edit", "writable"):
+        for case, reason in (("plist", "source-changed"), ("payload", "source-changed"),
+                             ("staged-edit", "staged-app-changed"), ("writable", "mutable-copy")):
             with self.subTest(case=case):
                 p, calls = self.cli(case)
                 self.assertEqual(p.returncode, 75, p.stderr)
+                self.assertIn("HOST_BLOCKED " + reason, p.stderr)
                 self.assertNotIn("install", calls)
                 self.assertNotIn("launch", calls)
                 self.assertIn("CLEANUP_CONFIRMED", p.stdout)
