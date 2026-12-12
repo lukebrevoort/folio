@@ -24,3 +24,9 @@ for fixture in tests/ink/InkPagesCheck.swift tests/viewport/TurnCheck.swift test
     "$fixture" -o "$scratch/check"
   "$scratch/check"
 done
+
+# Exercise both consumers of the index commit without staging paper in the app.
+swiftc -module-cache-path "$scratch/cache" -swift-version 5 -warnings-as-errors \
+  "$sources/"{PageStore,InkNotebook,InkPages,InkNavigation,PageSwipe,PaperViewport,WriterViewport}.swift \
+  Paper/{PagePaper,Paper}.swift tests/viewport/SelectionCheck.swift -o "$scratch/selection"
+"$scratch/selection"

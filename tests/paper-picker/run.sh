@@ -11,9 +11,9 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export EXACT_APP_DIR="$scratch/paper-picker"
 mkdir "$EXACT_APP_DIR"
-cp "$root/tests/paper-picker/"{picker.contract,app.contract,app.json,app.test.contract} "$EXACT_APP_DIR/"
+cp "$root/tests/paper-picker/"{app.contract,app.json,app.test.contract} "$root/Paper/picker.contract" "$EXACT_APP_DIR/"
 mkdir -p "$EXACT_APP_DIR/modules/apple"
-cp "$root/tests/paper/modules/apple/"{Paper.swift,PaperSample.swift} "$EXACT_APP_DIR/modules/apple/"
+cp "$root/tests/paper/modules/apple/PaperSample.swift" "$root/Paper/Paper.swift" "$EXACT_APP_DIR/modules/apple/"
 
 cd "$EXACT_ROOT"
 cargo +1.100.1 build --locked -p contract --bin contract --target-dir "$EXACT_ROOT/target" --message-format=json > "$scratch/build.jsonl"

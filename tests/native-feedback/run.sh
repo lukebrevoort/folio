@@ -13,8 +13,8 @@ export FOLIO_RECEIPTS="$scratch/receipts.tsv"
 
 # Reuse the pinned runner and its actual production-member checks without editing them.
 mkdir -p "$scratch/feedback" "$scratch/tests/selection-feedback"
-cp app.json app.contract toolbar.contract "$scratch/"
 bash scripts/stage-viewport.sh "$scratch"
+cp app.json app.contract toolbar.contract "$scratch/"
 cp feedback/selection.contract "$scratch/feedback/"
 cp tests/selection-feedback/run.sh "$scratch/tests/selection-feedback/"
 cat tests/selection-feedback/check.rs tests/native-feedback/receipts.rs > "$scratch/tests/selection-feedback/check.rs"
