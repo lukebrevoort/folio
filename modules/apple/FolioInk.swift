@@ -25,7 +25,6 @@ final class FolioInkModule: ExactModule {
     fileprivate func detach(_ surface: InkSurface) {
         if self.surface === surface {
             self.surface = nil
-            viewportChanged()
             canvasChanged()
         }
     }
@@ -237,6 +236,7 @@ final class FolioInkModule: ExactModule {
     @MainActor
     fileprivate func canvasChanged() {
         DispatchQueue.main.async { [weak self] in self?.changed() }
+        viewportChanged()
     }
 
     @MainActor
