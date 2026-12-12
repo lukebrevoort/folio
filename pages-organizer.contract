@@ -5,6 +5,7 @@ shape PageCatalog
   membershipRevision: number
   pageIDs: string[]
   currentID: option<string>
+  canSelect: bool
   canAdd: bool
   canImport: bool
   canExport: bool
@@ -31,7 +32,7 @@ component PagesOrganizer
   derive ids = catalog.pageIDs
   // Remount on each observed capability change. Restoring access must
   // start a new session even if notebook membership never changed.
-  derive permissions = `${catalog.canAdd}:${catalog.canImport}:${catalog.canExport}:${catalog.canTrash}`
+  derive permissions = `${catalog.canSelect}:${catalog.canAdd}:${catalog.canImport}:${catalog.canExport}:${catalog.canTrash}`
   derive invalid = catalog.notebookID.trim() == "" or ids.filter(id => id.trim() == "" or ids.filter(other => other == id).length != 1).length > 0
 
   view
@@ -57,7 +58,7 @@ component PageGrid
   derive ordered = ids.filter(id => picked.includes(id))
   derive count = ordered.length
   derive all = count > 0 and count == ids.length
-  derive canSelect = ids.length > 0 and (catalog.canExport or catalog.canTrash)
+  derive canSelect = ids.length > 0 and catalog.canSelect
   derive active = selecting and canSelect
   derive valid = count > 0 and count == picked.length and active
   derive batch = PageBatch(notebookID=catalog.notebookID, membershipRevision=catalog.membershipRevision, pageIDs=ordered)

@@ -4,11 +4,12 @@ use PagesOrganizer, PageCatalog, PageBatch, PageDestination from "./pages-organi
 // when presenting Pages. Supply a fresh writer scope on every update.
 shape WriterPageScope
   notebookID: string
+  session: string
   revision: number
   pageIDs: string[]
   active: string
 
-fn sameWriterPages(shown: WriterPageScope, live: WriterPageScope): bool = shown.notebookID == "legacy" and shown.notebookID == live.notebookID and shown.revision >= 0 and shown.revision == live.revision and shown.active == live.active and live.active != "" and live.pageIDs.includes(live.active) and shown.pageIDs == live.pageIDs
+fn sameWriterPages(shown: WriterPageScope, live: WriterPageScope): bool = shown.notebookID == "legacy" and shown.notebookID == live.notebookID and shown.session != "" and shown.session == live.session and shown.revision >= 0 and shown.revision == live.revision and shown.active == live.active and live.active != "" and live.pageIDs.includes(live.active) and shown.pageIDs == live.pageIDs
 
 component ReadOnlyWriterPages
   props
@@ -25,7 +26,7 @@ component ReadOnlyWriterPages
   state refused = false
   derive available = ready and not inLibrary and not dirty and not failed and not pendingWrite and not sent and not refused
   derive current = sameWriterPages(shown, live)
-  derive catalog = PageCatalog(notebookID=shown.notebookID, membershipRevision=shown.revision, pageIDs=shown.pageIDs, currentID=some(shown.active), canAdd=false, canImport=false, canExport=false, canTrash=false)
+  derive catalog = PageCatalog(notebookID=shown.notebookID, membershipRevision=shown.revision, pageIDs=shown.pageIDs, currentID=some(shown.active), canSelect=true, canAdd=false, canImport=false, canExport=false, canTrash=false)
 
   action choose(book: string, page: string)
     if available and current and book == live.notebookID and live.pageIDs.includes(page)

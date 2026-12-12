@@ -71,7 +71,8 @@ final class FolioInkModule: ExactModule {
             }
             let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
             let tool = PenSettings(request: request["tool"])
-            let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+            let organizerRequest = InkNotebook.OrganizerRequest(request)
+            let pausesInk = ["newPage", "openPage", "openOrganizerPage", "undo", "redo"].contains(op ?? "")
             if pausesInk {
                 if surface?.allowsTransition == false {
                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
@@ -93,6 +94,21 @@ final class FolioInkModule: ExactModule {
                     if op == "state" {
                         reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
                                               visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
+                    } else if op == "openOrganizerPage" {
+                        guard !closed, let organizerRequest else {
+                            throw WritingRefusal("Reopen Pages and try again.")
+                        }
+                        do {
+                            try await notebook.openFromOrganizer(organizerRequest) { archive in
+                                guard !self.closed else { throw InkNotebook.OrganizerRefusal.stale }
+                                _ = try decodeDrawing(archive)
+                            }
+                        } catch is InkNotebook.OrganizerRefusal {
+                            throw WritingRefusal("The notebook changed. Reopen Pages.")
+                        }
+                        surface?.updateInput()
+                        changed()
+                        reply.send(["ok": true, "error": ""])
                     } else if let op, let id {
                         try await perform(op, pageID: id, tool: tool, notebook: notebook)
                         reply.send(["ok": true, "error": ""])

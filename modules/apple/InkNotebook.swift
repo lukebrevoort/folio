@@ -52,6 +52,49 @@ final class InkNotebook {
     private let writeIndex: (Data, URL) throws -> Void
     var active: UUID? { index.active }
 
+    // Presentation tokens are local to this loaded notebook, never persisted.
+    private let pageSession = UUID().uuidString
+    private var pageRevision = 0
+
+    struct OrganizerRequest {
+        let session: String
+        let revision: Int
+        let source: UUID
+        let target: UUID
+
+        init?(_ request: [String: Any]) {
+            guard request["op"] as? String == "openOrganizerPage",
+                  let session = request["session"] as? String,
+                  let revision = (request["revision"] as? String).flatMap(Int.init), revision >= 0,
+                  let source = (request["source"] as? String).flatMap(UUID.init(uuidString:)),
+                  let target = (request["page"] as? String).flatMap(UUID.init(uuidString:))
+            else { return nil }
+            self.session = session
+            self.revision = revision
+            self.source = source
+            self.target = target
+        }
+    }
+
+    enum OrganizerRefusal: Error { case stale }
+
+    private func requireCurrent(_ request: OrganizerRequest) throws {
+        try ensureSaved()
+        guard request.session == pageSession, request.revision == pageRevision,
+              request.source == active, contains(request.source), contains(request.target)
+        else { throw OrganizerRefusal.stale }
+    }
+
+    func openFromOrganizer(_ request: OrganizerRequest, validate: (Data) throws -> Void) async throws {
+        try requireCurrent(request)
+        let page = try await pages.open(request.target)
+        try validate(page.archive)
+        // The load can suspend and a late Pencil callback can stage new ink.
+        try requireCurrent(request)
+        try select(request.target)
+        if request.target == request.source { pageRevision += 1 }
+    }
+
     init(directory: URL, writeIndex: @escaping (Data, URL) throws -> Void = {
         try $0.write(to: $1, options: .atomic)
     }) throws {
@@ -118,6 +161,7 @@ final class InkNotebook {
         let pending = !pages.pendingPageIDs.isEmpty
         return [
             "ready": true, "canvasMounted": canvasMounted, "visibleStrokeCount": visibleStrokeCount, "error": "",
+            "pageSession": pageSession, "pageRevision": pageRevision,
             "pages": index.order.enumerated().map { ["id": $0.element.uuidString, "title": "Page \($0.offset + 1)"] },
             "active": active?.uuidString ?? "",
             "tool": index.tool.reply, "dirty": pending, "failed": pending && !saving,
@@ -129,6 +173,7 @@ final class InkNotebook {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try writeIndex(encoder.encode(next), indexURL)
+        if next.active != index.active || next.order != index.order { pageRevision += 1 }
         index = next
     }
 }

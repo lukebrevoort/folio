@@ -1,0 +1,113 @@
+--- a/app.contract
++++ b/app.contract
+@@ -1,2 +1,3 @@
++use ReadOnlyWriterPages, WriterPageScope from "./writer-pages.contract"
+ use PaperToolbar from "./toolbar.contract"
+
+@@ -15,4 +16,6 @@
+
+ shape WritingState
++  pageSession: string
++  pageRevision: number
+   ready: bool
+   canvasMounted: bool
+@@ -40,5 +43,10 @@
+   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
+
++  state shownScope = WriterPageScope(notebookID="", session="", revision=0, pageIDs=[], active="")
++  derive liveScope = WriterPageScope(notebookID="legacy", session=writing.pageSession, revision=writing.pageRevision, pageIDs=writing.pages.map(p => p.id), active=writing.active)
++
+   action togglePages
++    if not showingPages
++      shownScope = liveScope
+     showingPages = not showingPages
+
+@@ -51,6 +59,7 @@
+
+   action openPage(id: string)
+-    showingPages = false
+-    run("openPage", id)
++    if showingPages and not blocked and not writing.dirty and not writing.failed
++      showingPages = false
++      send operation = openOrganizerPage(shownScope.session, shownScope.revision, shownScope.active, id)
+
+   action chooseColor(color: string)
+@@ -76,5 +85,5 @@
+       if host.platform == "ios"
+         row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
+-          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
++          button press=togglePages aria-label="Pages" disabled=(blocked or writing.failed or writing.dirty) min-width=44 min-height=44 testId="pages"
+             text (activeTitle == "" ? "Pages" : activeTitle)
+           button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
+@@ -86,10 +95,4 @@
+         if writing.ready
+           PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+-        if showingPages
+-          scroll max-height=180 testId="page-list"
+-            column
+-              for page in writing.pages key=page.id
+-                button press=openPage(page.id) disabled=(blocked or writing.failed) min-height=44 testId=`open-page-${page.id}`
+-                  text page.title
+         if writing.ready
+           if writing.failed
+@@ -107,4 +110,8 @@
+             text "Try again"
+         folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
++        if showingPages and writing.ready
++          column testId="page-list" position="absolute" top=0 bottom=0 left=0 right=0 background-color="light-dark(#f7f6f1, #202623)" role="dialog" aria-label="Notebook pages"
++            button "Back to writing" press=togglePages testId="close-pages" min-height=48 min-width=132 align-self="flex-start"
++            ReadOnlyWriterPages(shown=shownScope, live=liveScope, ready=writing.ready, inLibrary=false, dirty=writing.dirty, failed=writing.failed, pendingWrite=blocked, openPage=openPage)
+         if failed(operation) or error != ""
+           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
+--- a/app.ts
++++ b/app.ts
+@@ -5,4 +5,5 @@
+ const offline = (error: string): Result<'writingState'> => ({
+   ready: false,
++  pageSession: '', pageRevision: 0,
+   canvasMounted: false,
+   visibleStrokeCount: 0,
+@@ -30,4 +31,16 @@
+     }
+   },
++  async openOrganizerPage([session, revision, source, page], _store, _storage, native) {
++    if (!native?.available || !session || !source || !page || !Number.isSafeInteger(revision) || revision < 0) {
++      return { ok: false, error: 'Reopen Pages and try again.' };
++    }
++    try {
++      const result = await native.later({ op: 'openOrganizerPage', session, revision: String(revision), source, page });
++      return result.ok === true ? { ok: true, error: '' }
++        : { ok: false, error: typeof result.error === 'string' ? result.error : 'Couldn’t open this page.' };
++    } catch {
++      return { ok: false, error: 'Couldn’t open this page.' };
++    }
++  },
+   async write([op, page, color, width, custom, recents], _store, _storage, native) {
+     if (!native?.available || !operations.has(op)) return { ok: false, error: 'Writing action is unavailable.' };
+--- a/scripts/package-device.sh
++++ b/scripts/package-device.sh
+@@ -15,5 +15,5 @@
+ stage="$out/source"
+ mkdir -p "$stage/modules/apple" "$stage/assets"
+-cp app.contract toolbar.contract app.ts app.json "$stage/"
++cp app.contract toolbar.contract pages-organizer.contract writer-pages.contract app.ts app.json "$stage/"
+ cp assets/folio-app-icon.png "$stage/assets/"
+ cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
+--- a/scripts/run-ios.sh
++++ b/scripts/run-ios.sh
+@@ -17,5 +17,5 @@
+ stage="$root/.exact/folio-ios"
+ mkdir -p "$stage/modules/apple" "$stage/assets"
+-cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
++cp "$root/"{app.contract,toolbar.contract,pages-organizer.contract,writer-pages.contract,app.json,app.ts} "$stage/"
+ cp "$root/assets/folio-app-icon.png" "$stage/assets/"
+ cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
+--- a/organizer/prepare.sh
++++ b/organizer/prepare.sh
+@@ -13,5 +13,5 @@
+ stage="$work/source"
+ mkdir -p "$stage/modules/apple" "$stage/assets"
+-cp app.contract app.ts toolbar.contract app.json "$stage/"
++cp app.contract app.ts toolbar.contract pages-organizer.contract writer-pages.contract app.json "$stage/"
+ cp assets/folio-app-icon.png "$stage/assets/"
+ cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"

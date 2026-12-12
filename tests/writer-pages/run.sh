@@ -28,9 +28,15 @@ while IFS= read -r dir; do deps+=(-L "dependency=$dir"); done < <(
     for (const dir of dirs) console.log(dir);
   ' < "$scratch/build.jsonl"
 )
-rustc +1.100.1 --edition 2024 --test tests/writer-pages/check.rs \
+rustc +1.100.1 --edition 2024 --test "tests/writer-pages/${1:-check}.rs" \
   "${deps[@]}" --extern "contract=$libs/libcontract.rlib" \
   --extern "exact_runner=$libs/libexact_runner.rlib" --extern "exact_kernel=$libs/libexact_kernel.rlib" \
   -o "$scratch/check"
+if [[ ${1:-} == mounted ]]; then
+  cp "$2/"{app.contract,app.ts,app.json,toolbar.contract,writer-pages.contract,pages-organizer.contract} "$scratch/"
+  cp -R "$2/modules" "$scratch/"
+  EXACT_AGENT=1 EXACT_AGENT_PLATFORM=ios "$scratch/check"
+  exit
+fi
 cp writer-pages.contract pages-organizer.contract tests/writer-pages/app.contract "$scratch/"
 "$scratch/check"
