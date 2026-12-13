@@ -220,7 +220,17 @@ fn start() -> (Runner<Notebook>, u64) {
 
 #[test]
 fn refusal_keeps_grid_and_allows_another_selection() {
-    let (mut r, first) = start();
+    let mut r = boot();
+    r.data().hold = true;
+    let launcher = |r: &Runner<Notebook>| {
+        let key = r.kernel().find_first_by_test_id("pages").unwrap();
+        r.kernel().node_by_key(key).unwrap().id
+    };
+    let initial = launcher(&r);
+    press(&mut r, "pages");
+    press(&mut r, "tile-Z");
+    let pending = launcher(&r);
+    let first = ticket(&mut r);
     reply(&mut r, first, "refuse");
     assert_eq!(r.data().opens, 0);
     assert!(has(&r, "page-grid"), "refused jump dismissed Pages");
@@ -236,6 +246,11 @@ fn refusal_keeps_grid_and_allows_another_selection() {
     reply(&mut r, retry, "K");
     assert_eq!((r.data().attempts, r.data().opens), (2, 1));
     assert!(!has(&r, "page-list"));
+    for old in [initial, pending] {
+        let _ = r.dispatch(old, Event::Press);
+        r.advance(0.).unwrap();
+        assert!(!has(&r, "page-list"), "stale launcher reopened Pages");
+    }
     press(&mut r, "pages");
     assert_eq!(prop(&r, "tile-K", PropId::AccessibilityCurrent), "page");
     assert!(!has(&r, "page-open-error"));

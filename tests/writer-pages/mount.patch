@@ -56,14 +56,17 @@
 +      send jump = openOrganizerPage(shownScope.session, shownScope.revision, shownScope.active, id)
 
    action chooseColor(color: string)
-@@ -78,5 +108,5 @@
+@@ -78,6 +108,7 @@
        if host.platform == "ios"
          row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
 -          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
-+          button press=showPages aria-label="Pages" disabled=(blocked or writing.failed or writing.dirty) min-width=44 min-height=44 testId="pages"
-             text (activeTitle == "" ? "Pages" : activeTitle)
+-            text (activeTitle == "" ? "Pages" : activeTitle)
++          for launcherKey in [`${showingPages}`] key=launcherKey
++            button press=showPages aria-label="Pages" disabled=(blocked or writing.failed or writing.dirty) min-width=44 min-height=44 testId="pages"
++              text (activeTitle == "" ? "Pages" : activeTitle)
            button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
-@@ -88,10 +118,4 @@
+             text "New page"
+@@ -88,10 +119,4 @@
          if writing.ready
            PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
 -        if showingPages
@@ -74,7 +77,7 @@
 -                  text page.title
          if writing.ready
            if writing.failed
-@@ -109,4 +133,11 @@
+@@ -109,4 +134,11 @@
              text "Try again"
          folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
 +        if showingPages
