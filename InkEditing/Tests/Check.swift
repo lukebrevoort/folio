@@ -41,6 +41,7 @@ struct Check {
             check(disk.id == page.id && disk.ink == page.ink && disk.revision == page.revision, "reopen")
         }
         print("PASS reopen preserves page IDs, final revisions and archives")
+        try await revisitHistory(reopened, at: root)
         try await precisionChecks(reopened, root: root)
         let other = try PageStore(directory: root.appendingPathComponent("other"))
         _ = try await other.createIfMissing(id: a.id, ink: a.ink)
@@ -53,6 +54,70 @@ struct Check {
         #if canImport(PencilKit)
         try await checkPencil(reopened)
         #endif
+    }
+
+    // A valid replacement can keep both the page ID and its revision. An old
+    // history must not be able to overwrite it through a newly issued handle.
+    static func revisitHistory(_ store: isolated PageStore, at root: URL) throws {
+        let seed = [Mark(style: "blue", x: 5, y: 6), Mark(style: "green", x: 50, y: 60),
+                    Mark(style: "red", x: 12, y: 11)]
+        let source = try Data([32]) + Fixture.write(seed)
+        let replacement = try Fixture.write([Mark(style: "gold", x: 8, y: 9)])
+        let neighbor = try store.create(ink: Fixture.write([seed[1]]))
+        let witness = root.appendingPathComponent(neighbor.id.uuidString + ".folio-page")
+        let pristine = try Data(contentsOf: witness)
+        let editor = Editor(store: store)
+        enum Change: CaseIterable { case none, ink, encoding, revision }
+        var leaks: [String] = []
+        for action in [Editor.Action.undo, .redo] {
+            for change in Change.allCases {
+                let page = try store.create(ink: source)
+                let file = root.appendingPathComponent(page.id.uuidString + ".folio-page")
+                var h = try editor.open(page.id, store: store)
+                h = try editor.apply(box, using: h, store: store)
+                check(editor.selected == [0, 2], "expected a live multi-stroke selection")
+                h = try editor.apply(.copy, using: h, store: store)
+                h = try editor.apply(.move(shift), using: h, store: store)
+                let moved = try store.load(page.id).ink
+                h = try editor.apply(.paste(.zero), using: h, store: store)
+                let pasted = try store.load(page.id).ink
+                let old = try editor.apply(.undo, using: h, store: store)
+                check(try store.load(page.id).ink == moved && source != moved && moved != pasted, "history seed")
+                _ = try editor.open(neighbor.id, store: store)
+                switch change {
+                case .ink, .encoding:
+                    let bytes = try Data(contentsOf: file)
+                    var record = try PropertyListSerialization.propertyList(from: bytes, format: nil) as! [String: Any]
+                    record["ink"] = change == .ink ? replacement : Data([32]) + moved
+                    try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+                        .write(to: file, options: .atomic)
+                    let replaced = try store.load(page.id)
+                    check(replaced.revision == old.revision && replaced.ink != moved, "replacement seed")
+                case .revision:
+                    let save = try store.prepare(page: page.id, ink: moved)
+                    check(try store.commit(save) && save.revision != old.revision, "revision control")
+                case .none: break
+                }
+                let before = try Data(contentsOf: file)
+                h = try editor.open(page.id, store: store)
+                do {
+                    try editor.apply(action, using: old, store: store)
+                    fatalError("retired history action accepted")
+                } catch InkEditError.stale {}
+                check(try Data(contentsOf: file) == before && editor.active == h, "stale action changed page")
+                let next = try editor.apply(action, using: h, store: store)
+                if change == .none {
+                    let expected: Data
+                    if case .undo = action { expected = source } else { expected = pasted }
+                    check(try store.load(page.id).ink == expected && next.revision > h.revision, "lost valid history")
+                } else if try Data(contentsOf: file) != before || next.revision != h.revision {
+                    leaks.append("\(change)/\(action)")
+                }
+                check(try Data(contentsOf: witness) == pristine, "revisit changed neighboring page")
+            }
+        }
+        guard leaks.isEmpty else { fatalError("obsolete history replaced ink: \(leaks)") }
+        print("PASS exact revisits keep undo and redo, replaced archives reject obsolete history")
     }
 
     static func exercise(_ store: isolated PageStore, at root: URL) throws -> (StoredPage, StoredPage) {
