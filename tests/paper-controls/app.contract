@@ -1,0 +1,45 @@
+use PagePaperMenu from "./picker.contract"
+use InkHistory, ChromeCopy from "./writing-chrome.contract"
+
+component App
+  state current = "blank"
+  state mode = "normal"
+  state large = false
+  state requests = 0
+  state last = ""
+  state cursor = 2
+  state history = ""
+  derive words = ChromeCopy(library="", pages="", add="", undo="Undo", redo="Redo", history="Ink history", rtl=false, largeText=large)
+  derive paper = mode == "missing" ? "" : mode == "unknown" ? "unknown" : current
+
+  action save(page: string, session: string, id: string)
+    requests = requests + 1
+    last = `${page}/${session}/${id}`
+    if mode != "refuse"
+      current = id
+      mode = "normal"
+
+  action undo
+    cursor = cursor - 1
+    history = `${history}U`
+
+  action redo
+    cursor = cursor + 1
+    history = `${history}R`
+
+  action scenario(value: string)
+    mode = value
+
+  action scale
+    large = not large
+
+  view
+    main display="flex" flex-direction="column" width="100%" height="100%"
+      row align-items="center" flex-wrap="wrap" padding=8 gap=8
+        PagePaperMenu(page=(mode == "no-page" ? "" : "A"), session=(mode == "no-session" ? "" : "one"), templateId=paper, disabled=(mode == "blocked"), save=save)
+        InkHistory(words=words, undoBlocked=(cursor == 0), redoBlocked=(cursor == 2), undo=undo, redo=redo)
+      text `${requests}:${last}|${cursor}:${history}` testId="receipt"
+      row flex-wrap="wrap"
+        for value in ["normal", "refuse", "blocked", "no-page", "no-session", "unknown", "missing"] key=value
+          button value testId=value press=scenario(value)
+        button "Scale" testId="scale" press=scale
