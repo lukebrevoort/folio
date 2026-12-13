@@ -2,7 +2,7 @@
 // It bypasses host scrolling, physical hit testing and accessibility services.
 use exact_kernel::{Kernel, PropId};
 use exact_plan::Plan;
-use exact_runner::{Event, Runner};
+use exact_runner::{Event, Runner, Value};
 fn main() {
     let bytes = std::fs::read("app.plan").unwrap();
     check_page_accessibility(&bytes);
@@ -139,14 +139,9 @@ fn check_page_accessibility(bytes: &[u8]) {
     )
     .unwrap();
     let tile = |r: &Runner<()>, name: &str| r.kernel().find_first_by_test_id(name).expect(name);
-    let first = tile(&r, "tile-x2");
-    let second = tile(&r, "tile-r4");
-    let watched = r.kernel().node_by_key(second).unwrap().id;
-    r.kernel_mut().watch_focus(Some(watched), false, None);
+    let tiles = |r: &Runner<()>| [tile(r, "tile-x2"), tile(r, "tile-r4")];
     let check = |r: &Runner<()>, current: usize, selected: Option<bool>| {
-        assert!(!r.kernel().has_removed_focus());
-        let keys = [tile(r, "tile-x2"), tile(r, "tile-r4")];
-        assert_eq!(keys, [first, second]);
+        let keys = tiles(r);
         for (index, key) in keys.into_iter().enumerate() {
             let node = r.kernel().node_by_key(key).unwrap();
             let label = node.props.str(PropId::AccessibilityLabel);
@@ -191,9 +186,32 @@ fn check_page_accessibility(bytes: &[u8]) {
         ("tile-r4", Some(true)),
         ("done", None),
     ] {
+        let before = tiles(&r);
+        let watched = r.kernel().node_by_key(before[1]).unwrap().id;
+        r.kernel_mut().watch_focus(Some(watched), false, None);
         let id = r.kernel().node_by_key(tile(&r, target)).unwrap().id;
         r.dispatch(id, Event::Press).unwrap();
+        let after = tiles(&r);
+        let commands = r.take_commands();
+        if matches!(target, "select" | "done") {
+            // Old taps must retire when the button changes meaning. The host
+            // should move focus to the reciprocal control without scrolling.
+            for (old, new) in before.into_iter().zip(after) {
+                assert_ne!(old, new);
+                assert!(r.kernel().node_by_key(old).is_none());
+            }
+            let next = if target == "select" { "done" } else { "select" };
+            let name = format!("pages-{next}");
+            assert_eq!(r.kernel().find_by_id(&name), [tile(&r, next)]);
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].name, "focus");
+            assert_eq!(commands[0].args, [Value::str(&name), Value::Bool(true)]);
+        } else {
+            assert_eq!(before, after);
+            assert!(!r.kernel().has_removed_focus());
+            assert!(commands.is_empty());
+        }
         check(&r, 1, selected);
     }
-    println!("Passed 7 page accessibility snapshots with stable tile identities");
+    println!("Passed 7 page accessibility snapshots with stable same-mode tiles and focus handoff");
 }

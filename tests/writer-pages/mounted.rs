@@ -430,3 +430,85 @@ fn unsaved_ink_keeps_the_grid_but_blocks_navigation() {
     press(&mut r, "close-pages");
     assert!(has(&r, "retry-save"));
 }
+
+#[test]
+fn delayed_selection_never_opens_a_page_after_done() {
+    let mut r = boot();
+    r.data().hold = true;
+    press(&mut r, "pages");
+    let button = |r: &Runner<Notebook>, name: &str| {
+        let key = r.kernel().find_first_by_test_id(name).expect(name);
+        r.kernel().node_by_key(key).unwrap().id
+    };
+    let containers = ["page-list", "page-scroll", "page-grid"].map(|id| (id, button(&r, id)));
+    let mut retired = Vec::new();
+    let mut last_selection = None;
+    for turn in 0..32 {
+        let select = button(&r, "select");
+        press(&mut r, "select");
+        if let Some(previous) = last_selection {
+            for stale in previous {
+                let _ = r.dispatch(stale, Event::Press);
+                r.advance(0.).unwrap();
+            }
+        }
+        assert_eq!(prop(&r, "pages-heading", PropId::Text), "0 selected");
+        let tile = ["tile-Z", "tile-A", "tile-K"][turn % 3];
+        let selecting = button(&r, tile);
+        press(&mut r, tile);
+        assert_eq!(prop(&r, "pages-heading", PropId::Text), "1 selected");
+        assert_eq!(button(&r, tile), selecting);
+        retired.push(selecting);
+        last_selection = Some([selecting, button(&r, "toggle-all"), button(&r, "done")]);
+        press(&mut r, "done");
+        let _ = r.dispatch(select, Event::Press);
+        r.advance(0.).unwrap();
+        assert_eq!(prop(&r, "pages-heading", PropId::Text), "Pages");
+        for &stale in &retired {
+            let _ = r.dispatch(stale, Event::Press);
+            r.advance(0.).unwrap();
+            assert_eq!(r.data().attempts, 0, "selection press escaped after Done");
+            assert!(r.take_requests().is_empty());
+        }
+        for (id, node) in containers {
+            assert_eq!(button(&r, id), node);
+        }
+        assert_eq!(prop(&r, "tile-A", PropId::AccessibilityCurrent), "page");
+    }
+
+    // The same visible page must still be reachable through its new control.
+    press(&mut r, "tile-Z");
+    let first = ticket(&mut r);
+    reply(&mut r, first, "refuse");
+    assert!(has(&r, "page-open-error"));
+    press(&mut r, "tile-K");
+    let retry = ticket(&mut r);
+    reply(&mut r, retry, "K");
+    assert_eq!((r.data().attempts, r.data().opens), (2, 1));
+    assert!(!has(&r, "page-list"));
+    press(&mut r, "pages");
+    assert_eq!(prop(&r, "tile-K", PropId::AccessibilityCurrent), "page");
+}
+
+#[test]
+fn delayed_browse_press_cannot_select_or_cross_a_mode_round_trip() {
+    let mut r = boot();
+    r.data().hold = true;
+    press(&mut r, "pages");
+    let key = r.kernel().find_first_by_test_id("tile-Z").unwrap();
+    let browse = r.kernel().node_by_key(key).unwrap().id;
+    press(&mut r, "select");
+    let _ = r.dispatch(browse, Event::Press);
+    r.advance(0.).unwrap();
+    assert_eq!(prop(&r, "pages-heading", PropId::Text), "0 selected");
+    press(&mut r, "done");
+    let _ = r.dispatch(browse, Event::Press);
+    r.advance(0.).unwrap();
+    assert_eq!(r.data().attempts, 0);
+    assert!(r.take_requests().is_empty());
+    press(&mut r, "tile-Z");
+    let fresh = ticket(&mut r);
+    reply(&mut r, fresh, "Z");
+    assert_eq!((r.data().attempts, r.data().opens), (1, 1));
+    assert!(!has(&r, "page-list"));
+}
