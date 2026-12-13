@@ -23,6 +23,31 @@ export EXACT_ROOT="$exact_root" EXACT_APP_DIR="$fixture"
 test -s "$fixture/app.plan"
 
 cd -- "$fixture"
+if [[ ${1:-} == portable ]]; then
+  # Use the pinned compiler build's own runner and kernel dependencies.
+  (cd "$exact_root" && cargo +1.100.1 build --locked -p contract --bin contract --message-format=json) > build.jsonl
+  bun -e '
+    const dirs = new Set(), libs = new Map();
+    for await (const line of console) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line);
+      if (event.reason !== "compiler-artifact") continue;
+      for (const path of event.filenames) {
+        dirs.add(path.slice(0, path.lastIndexOf("/")));
+        if (path.endsWith(".rlib")) libs.set(event.target.name, path);
+      }
+    }
+    for (const dir of dirs) console.log("-Ldependency=" + dir);
+    for (const name of ["exact_plan", "exact_kernel", "exact_runner"]) {
+      if (!libs.has(name)) throw Error(name);
+      console.log("--extern=" + name + "=" + libs.get(name));
+    }
+  ' < build.jsonl > args
+  rustc +1.100.1 --edition 2024 "$root/tests/pen-toolbar/layout.rs" @args -o layout
+  ./layout
+  exit 0
+fi
+
 bun -e '
   const { run } = await import(`${process.env.EXACT_ROOT}/scripts/app-cli.mjs`);
   process.exit(await run({ dir: process.cwd(), name: "pen-toolbar", exact2: process.env.EXACT_ROOT, args: ["test", process.argv[1]] }));
