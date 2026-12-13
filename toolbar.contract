@@ -97,7 +97,7 @@ component PaperToolbar
           PenColorButton(hex=favorite, selected=color, label=penInkLabel(hues, favorite), target=`${idPrefix}-favorite-${favorite.slice(1)}`, disabled=disabled, onPick=selectColor(favorite, false))
         button press=togglePalette disabled=disabled id=paletteTrigger testId=paletteTrigger aria-label=`Color palette, ${penInkLabel(hues, color)}` aria-haspopup="dialog" aria-controls=paletteID aria-expanded=paletteOpen width=48 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color="light-dark(#f2f0e9, #323733)"
           row align-items="center" justify-content="center" gap=3
-            view width=16 height=16 border-radius=8 background-color=color border="1px solid -exact-separator"
+            view width=16 height=16 border-radius=8 background-color=color border="1px solid light-dark(#68766c, #a6b8aa)"
             text "⌄" font-size=14 color="light-dark(#4d594f, #b8c5bb)"
       row role="group" aria-label="Pen widths" gap=0 align-items="center" flex-shrink=0
         for preset in widths key=preset.name
@@ -113,7 +113,7 @@ component PaperToolbar
           button "Done" popovertarget=paletteID popovertargetaction="hide" testId=`${idPrefix}-palette-close` min-width=44 min-height=44
         if editingColor
           row gap=8 align-items="center"
-            view width=28 height=28 border-radius=6 background-color=(validDraft == "" ? "transparent" : validDraft) border="1px solid -exact-separator" testId=`${idPrefix}-custom-swatch`
+            view width=28 height=28 border-radius=6 background-color=(validDraft == "" ? "transparent" : validDraft) border="1px solid light-dark(#68766c, #a6b8aa)" testId=`${idPrefix}-custom-swatch`
             input type="text" value=draft input=editHex id=hexID testId=hexID placeholder="#783BB3" aria-label="Hex color" aria-invalid=(validDraft == "") autocapitalize="none" autocorrect="off" spellcheck=false min-height=44 flex=1 min-width=0
           if validDraft == ""
             text "Enter a 3- or 6-digit hex color." role="status" font-size=13 color="light-dark(#a73542, #ff9da5)" testId=`${idPrefix}-hex-error`
@@ -158,4 +158,4 @@ component PenColorButton
     onPick: action
   view
     button press=onPick disabled=disabled aria-label=label aria-pressed=(selected == hex) testId=target width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(selected == hex ? "light-dark(#e7eee7, #364e3d)" : "transparent")
-      view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid -exact-separator")
+      view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid light-dark(#68766c, #a6b8aa)")
