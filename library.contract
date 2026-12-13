@@ -85,7 +85,11 @@ component NotebookLibrary
         row gap=12 align-items="center"
           text heading testId="library-title" flex=1 min-width=0 font-size=30 font-weight=700 color="light-dark(#23372f, #eff5ee)" overflow-wrap="anywhere"
           if current != none or folderID == none
-            button "+" press=toggleCreate testId="library-add" aria-label="Create notebook or folder" aria-expanded=creating width=48 height=48 font-size=26 appearance="none" border-radius=24 background-color="#285c50" color="#ffffff"
+            button press=toggleCreate testId="library-add" aria-label="Create notebook or folder" aria-expanded=creating width=(childrenHere.length == 0 ? 96 : 48) height=48 appearance="none" border-radius=24 background-color="#285c50" color="#ffffff"
+              if childrenHere.length == 0
+                text "Create" testId="library-create-label" font-size=17 font-weight=600 color="#ffffff" text-align="center"
+              else
+                text "+" font-size=26 color="#ffffff" text-align="center"
         if current == none and folderID != none
           text "This folder is no longer available." role="status" testId="library-unavailable"
         else
@@ -99,9 +103,9 @@ component NotebookLibrary
                 text "Continue Writing" testId="continue-label" font-size=15 font-weight=600 color="light-dark(#285348, #c1e5d4)"
                 text `${book.title} · Page ${resumeNumber(positions, book)}` testId="continue-target" flex-grow=1 min-width=0 overflow-wrap="anywhere" font-size=16 color="light-dark(#23372f, #eff5ee)"
           if childrenHere.length == 0
-            column testId="library-empty" padding=20 gap=8 align-items="center"
-              text (folderID == none ? "Your library is empty" : "This folder is empty") font-size=20 font-weight=600 text-align="center"
-              text "Create a notebook to start writing." text-align="center"
+            column testId="library-empty" padding=20 gap=8 border-radius=16 background-color="light-dark(#e1ede6, #30463c)"
+              text (folderID == none ? "Your library is empty" : "This folder is empty") testId="library-empty-title" color="light-dark(#23372f, #eff5ee)" font-size=20 font-weight=600 text-align="center"
+              text (creating ? "Choose Notebook or Folder." : "Choose Create to add a notebook or folder.") testId="library-empty-hint" font-size=16 color="light-dark(#285348, #c1e5d4)" text-align="center"
           else
             view display="grid" grid-template-columns="repeat(auto-fill, minmax(260px, 1fr))" gap=12 align-items="start" testId="library-items"
               for item in childrenHere key=item.id
