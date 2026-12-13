@@ -40,6 +40,14 @@ private enum Lines: StrokeArchive {
     }
 }
 
+private func line(_ y: CGFloat, _ color: String) -> Line {
+    Line(color: color, samples: [
+        Sample(point: CGPoint(x: 0, y: y), width: 2, pressure: 0.25, time: 0),
+        Sample(point: CGPoint(x: 50, y: y), width: 4, pressure: 0.8, time: 0.5),
+        Sample(point: CGPoint(x: 100, y: y), width: 3, pressure: 0.35, time: 1)
+    ], bounds: CGRect(x: -2, y: y - 2, width: 104, height: 4))
+}
+
 func precisionChecks(_ store: isolated PageStore, root: URL) throws {
     try tangentChecks(store, root: root)
     typealias Editor = InkEditor<Lines>
@@ -68,13 +76,6 @@ func precisionChecks(_ store: isolated PageStore, root: URL) throws {
         fatalError("ignored gesture work limit")
     } catch InkEditError.invalidGeometry {}
     print("PASS 4608 independent area probes across overlapping dabs, repeated samples and reversal")
-    func line(_ y: CGFloat, _ color: String) -> Line {
-        Line(color: color, samples: [
-            Sample(point: CGPoint(x: 0, y: y), width: 2, pressure: 0.25, time: 0),
-            Sample(point: CGPoint(x: 50, y: y), width: 4, pressure: 0.8, time: 0.5),
-            Sample(point: CGPoint(x: 100, y: y), width: 3, pressure: 0.35, time: 1)
-        ], bounds: CGRect(x: -2, y: y - 2, width: 104, height: 4))
-    }
     let original = [line(-20, "red"), line(0, "blue"), line(20, "green")]
     let a = try store.create(ink: Data([32]) + Lines.write(original))
     let b = try store.create(ink: Lines.write([original[1]]))
@@ -233,19 +234,55 @@ private func tangentChecks(_ store: isolated PageStore, root: URL) throws {
 #if FOLIO_EDIT_REPLAY
 @MainActor
 func maskSessionCheck(_ root: URL) async throws {
-    let line = Line(color: "blue", samples: [], bounds: CGRect(x: 1, y: 1, width: 10, height: 5))
-    let bytes = try Lines.write([line])
-    let (owner, first) = try await EditingSession<Lines>.resume(directory: root, blank: bytes)
-    let erase = InkEditor<Lines>.Action.erasePath([CGPoint(x: 5, y: 4)], halfWidth: 1)
-    guard case .accepted(let edit) = await owner.send(.tool(erase), using: first.ticket),
-          case .refused(let blocked) = await owner.send(.tool(erase), using: edit.ticket),
-          case .accepted(let undo) = await owner.send(.tool(.undo), using: blocked.ticket),
-          case .accepted(let redo) = await owner.send(.tool(.redo), using: undo.ticket)
-    else { fatalError("precision ingress") }
-    let mask = try Lines.read(edit.page.archive)
-    check(mask.first?.mask?.count == 4 && blocked.page.revision == 1 &&
-          undo.page.archive == bytes && redo.page.archive == edit.page.archive &&
-          redo.page.revision == 3, "precision session history")
-    print("PASS session precision mask, repeat refusal and exact undo/redo")
+    typealias Session = EditingSession<Lines>
+    let target = line(0, "blue")
+    let neighbor = line(8, "green")
+    let bytes = try Lines.write([target, neighbor])
+    let blank = try Lines.write([])
+    let pageID: UUID
+    let clipped: Data
+
+    // Release each exclusive owner before resuming from disk.
+    do {
+        let (owner, first) = try await Session.resume(directory: root, blank: bytes)
+        pageID = first.ticket.page
+        let erase = Session.Editor.Action.erasePath([CGPoint(x: 50, y: 0)], halfWidth: 1)
+        guard case .accepted(let edit) = await owner.send(.tool(erase), using: first.ticket),
+              case .refused(let blocked) = await owner.send(.tool(erase), using: edit.ticket),
+              case .accepted(let undo) = await owner.send(.tool(.undo), using: blocked.ticket),
+              case .accepted(let redo) = await owner.send(.tool(.redo), using: undo.ticket)
+        else { fatalError("precision ingress") }
+        clipped = edit.page.archive
+        check(blocked.page.revision == 1 && blocked.page.archive == clipped &&
+              undo.page.archive == bytes && redo.page.archive == clipped &&
+              redo.page.revision == 3, "precision session history")
+        print("PASS session precision mask, repeat refusal and exact undo/redo")
+    }
+
+    do {
+        let (owner, reopened) = try await Session.resume(directory: root, blank: blank)
+        check(reopened.ticket.page == pageID && reopened.page.revision == 3 &&
+              reopened.page.archive == clipped, "precision redo lost on reopen")
+        let strokes = try Lines.read(reopened.page.archive)
+        guard let cut = strokes.first, cut.mask?.count == 4 else { fatalError("missing precision mask") }
+        var unmasked = cut
+        unmasked.mask = nil
+        check(unmasked == target && strokes == [cut, neighbor], "changed samples, style or neighbor")
+        check(target.samples.map { cut.visible($0.point) } == [true, false, true], "wrong erased sample")
+
+        let path = [CGPoint(x: -3, y: -3), CGPoint(x: 103, y: -3),
+                    CGPoint(x: 103, y: 3), CGPoint(x: -3, y: 3)]
+        guard case .accepted(let lasso) = await owner.send(.tool(.select(path)), using: reopened.ticket),
+              lasso.selected == [0],
+              case .accepted(let erased) = await owner.send(.tool(.eraseStrokes), using: lasso.ticket),
+              case .accepted(let undo) = await owner.send(.tool(.undo), using: erased.ticket)
+        else { fatalError("reopened masked stroke is not editable") }
+        check(try erased.page.archive == Lines.write([neighbor]), "whole erase changed neighbor")
+        check(undo.page.archive == clipped, "undo lost precision mask")
+    }
+    let (_, saved) = try await Session.resume(directory: root, blank: blank)
+    check(saved.ticket.page == pageID && saved.page.revision == 5 &&
+          saved.page.archive == clipped, "undo of whole erase lost on reopen")
+    print("PASS precision mask and samples survive reopen, lasso erase, undo and second reopen")
 }
 #endif
