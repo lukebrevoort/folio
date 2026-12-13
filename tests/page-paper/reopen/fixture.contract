@@ -1,0 +1,34 @@
+use PagePaperMenu from "./picker.contract"
+
+shape PaperState
+  page: string
+  session: string
+  templateId: string
+
+shape PaperReply
+  ok: bool
+
+component App
+  resource paper = paperState() as shape PaperState else empty()
+  mutation change as shape PaperReply refreshes paper
+  derive waiting = pending(change) or pending(paper)
+
+  action save(page: string, session: string, id: string)
+    if not waiting
+      send change = savePaper(page, session, id)
+
+  view
+    main display="flex"
+      flex-direction="column"
+      width="100%"
+      height="100%"
+      background-color="light-dark(#fffcf2, #262b27)"
+      testId=`owner-${paper.page}-${paper.session}`
+      row align-items="center" padding=8
+        PagePaperMenu(
+          page=paper.page,
+          session=paper.session,
+          templateId=paper.templateId,
+          disabled=waiting,
+          save=save
+        )
