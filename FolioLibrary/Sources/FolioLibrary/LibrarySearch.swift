@@ -40,6 +40,11 @@ public struct LibrarySearch: Sendable {
                      locale: Locale(identifier: "en_US_POSIX"))
     }
 
+    // Use the same word boundaries for ranking titles and queries. Keep display text intact.
+    private static func words(_ text: String) -> [Substring] {
+        fold(text).split(whereSeparator: \.isWhitespace)
+    }
+
     /// Supply pins in user order and recent pages newest first. Unknown references are ignored.
     public init(snapshot: LibrarySnapshot, titles: [Page: String] = [:],
                 pinned: [Page] = [], recent: [Page] = []) {
@@ -49,11 +54,11 @@ public struct LibrarySearch: Sendable {
         var offsets: [Page: Int] = [:]
         var rows: [Entry] = []
         let prefix = generation + "/"
-        func add(_ target: Destination, _ title: String, _ detail: String, _ searchable: String) {
+        func add(_ target: Destination, _ title: String, _ detail: String, extraTerms: String = "") {
             let row = Row(key: prefix + String(rows.count), title: title, detail: detail,
                           label: "Open \(title), \(detail)")
-            rows.append(Entry(row: row, destination: target, title: Self.fold(title),
-                              terms: Self.fold(searchable)))
+            let rankedTitle = Self.words(title).joined(separator: " ")
+            rows.append(Entry(row: row, destination: target, title: rankedTitle, terms: rankedTitle + extraTerms))
         }
 
         for item in snapshot.items {
@@ -67,9 +72,10 @@ public struct LibrarySearch: Sendable {
             let folder = item.kind == .folder
             let kind = folder ? "Folder" : "Notebook"
             add(folder ? .folder(item.id) : .notebook(item.id), item.title,
-                path.isEmpty ? kind : "\(kind) · \(path)", item.title)
+                path.isEmpty ? kind : "\(kind) · \(path)")
             guard !folder else { continue }
             let book = path.isEmpty ? item.title : "\(path) / \(item.title)"
+            let notebookTerms = " " + Self.fold(item.title)
             for (index, id) in item.pageIDs.enumerated() {
                 let page = Page(notebook: item.id, id: id)
                 let number = "Page \(index + 1)"
@@ -78,7 +84,8 @@ public struct LibrarySearch: Sendable {
                 let status = pins.contains(page) ? "Pinned · " : recents.contains(page) ? "Recent · " : ""
                 let location = custom.isEmpty ? book : "\(number) · \(book)"
                 offsets[page] = rows.count
-                add(.page(page), title, status + location, title + " " + number + " " + item.title)
+                let extra = custom.isEmpty ? notebookTerms : " " + number.lowercased() + notebookTerms
+                add(.page(page), title, status + location, extraTerms: extra)
             }
         }
         entries = rows
@@ -89,7 +96,7 @@ public struct LibrarySearch: Sendable {
     /// Exact titles first, then prefixes, then all-term matches. Catalog order breaks ties.
     public func results(_ query: String, limit: Int = 30) -> [Row] {
         guard limit > 0 else { return [] }
-        let terms = Self.fold(query).split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let terms = Self.words(query).map(String.init)
         guard !terms.isEmpty else { return shortcuts.prefix(limit).map { entries[$0].row } }
         let phrase = terms.joined(separator: " ")
         var exact: [Row] = [], prefixes: [Row] = [], other: [Row] = []
@@ -97,9 +104,14 @@ public struct LibrarySearch: Sendable {
             if entry.title == phrase {
                 exact.append(entry.row)
                 if exact.count == limit { return exact }
-            } else if entry.title.hasPrefix(phrase) {
-                if prefixes.count < limit { prefixes.append(entry.row) }
-            } else if other.count < limit && terms.allSatisfy({ entry.terms.contains($0) }) {
+                continue
+            }
+            // A later exact match can still displace a prefix, but no lower rank can.
+            let remaining = limit - exact.count - prefixes.count
+            guard remaining > 0 else { continue }
+            if entry.title.hasPrefix(phrase) {
+                prefixes.append(entry.row)
+            } else if other.count < remaining && terms.allSatisfy({ entry.terms.contains($0) }) {
                 other.append(entry.row)
             }
         }
