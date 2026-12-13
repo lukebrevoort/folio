@@ -154,7 +154,69 @@ private func multiStrokeReopen(_ root: URL) async throws {
 }
 
 @MainActor
+private func replacementCallbacks(_ root: URL) async throws {
+    let original = try Fixture.write([Mark(style: "blue", x: 5, y: 6)])
+    let delayed = try Fixture.write([Mark(style: "yellow", x: 12, y: 13)])
+    let outside = Mark(style: "green", x: 50, y: 50)
+    // A noncanonical archive distinguishes exact undo from re-encoding the same marks.
+    let replacement = try Data([32]) + Fixture.write([outside, Mark(style: "red", x: 9, y: 8)])
+    let (a, b) = try await seed(root, original)
+    func bytes(_ id: UUID) throws -> Data {
+        try Data(contentsOf: root.appendingPathComponent("folio-pages/" + id.uuidString + ".folio-page"))
+    }
+    let before = try bytes(a)
+    let neighbor = try bytes(b)
+    let (owner, first) = try await Session.resume(directory: root, blank: Fixture.write([]))
+    var frame = first
+    func send(_ command: Session.Command) async {
+        guard case .accepted(let next) = await owner.send(command, using: frame.ticket)
+        else { fatalError("replacement command failed: \(command)") }
+        frame = next
+    }
+    func replay(_ command: Session.Command, using old: Session.Ticket) async {
+        for _ in 0..<16 {
+            guard case .dropped = await owner.send(command, using: old)
+            else { fatalError("late replacement callback admitted: \(command)") }
+        }
+    }
+    func saved(_ ink: Data, revision: UInt64) throws {
+        let disk = try PropertyListDecoder().decode(StoredPage.self, from: bytes(a))
+        check(disk.id == a && disk.revision == revision && disk.ink == ink, "wrong saved replacement")
+        check(frame.page.archive == ink && !frame.page.pending, "wrong visible replacement")
+        check(try bytes(b) == neighbor, "replacement touched B")
+    }
+
+    await send(.beginStroke)
+    let abandoned = frame.ticket
+    await send(.abandonStroke)
+    await send(.open(b))
+    check(frame.ticket.page == b, "did not visit B")
+    await send(.open(a))
+    await send(.tool(box))
+    check(frame.selected == [0], "missing original selection")
+    let selected = frame.ticket
+    await send(.beginStroke)
+    check(frame.drawing && frame.selected.isEmpty, "drawing inherited a selection")
+    check(frame.ticket.page == a && frame.ticket.revision == abandoned.revision, "expected same revision")
+    await replay(.finishStroke(delayed), using: abandoned)
+    check(try bytes(a) == before, "late finish changed A")
+    await send(.finishStroke(replacement))
+    try saved(replacement, revision: 1)
+
+    await send(.tool(box))
+    check(frame.selected == [1], "replacement selection did not move")
+    await replay(.tool(.eraseStrokes), using: selected)
+    try saved(replacement, revision: 1)
+    await send(.tool(.eraseStrokes))
+    try saved(Fixture.write([outside]), revision: 2)
+    await send(.tool(.undo))
+    try saved(replacement, revision: 3)
+    print("PASS delayed finish after A/B/A, stale erase on replacement, exact undo and neighbor isolation")
+}
+
+@MainActor
 func sessionChecks(_ root: URL) async throws {
+    try await replacementCallbacks(root.appendingPathComponent("replacement"))
     try await multiStrokeReopen(root.appendingPathComponent("multi-stroke"))
     try await deniedRead(root.appendingPathComponent("denied"))
     try await repairedPage(root.appendingPathComponent("repaired"))
