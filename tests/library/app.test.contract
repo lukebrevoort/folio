@@ -243,3 +243,13 @@ test "compact empty folder and root name the existing Create menu" on linux, ios
   tap "library-add"
   tap "library-new-book"
   expect text "request" == "book:root"
+
+test "narrow Library keeps first and last notebook actions inside the grid" on linux, ios
+  size 256x768
+  tap "many"
+  expect layout "library-more-10000000-0000-4000-8000-000000000110" right <= layout "library-items" right
+  expect layout "library-more-10000000-0000-4000-8000-000000000134" right <= layout "library-items" right
+  expect layout "library-more-10000000-0000-4000-8000-000000000134" width >= 44
+  tap "clear"
+  expect tree missing "library-items"
+  expect tree has "library-empty"
