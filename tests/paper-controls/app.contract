@@ -35,7 +35,8 @@ component App
 
   view
     main display="flex" flex-direction="column" width="100%" height="100%"
-      row align-items="center" flex-wrap="wrap" padding=8 gap=8
+      // The writer surface behind the translucent Paper trigger.
+      row align-items="center" flex-wrap="wrap" padding=8 gap=8 background-color="light-dark(#fffcf2, #262b27)"
         PagePaperMenu(page=(mode == "no-page" ? "" : "A"), session=(mode == "no-session" ? "" : "one"), templateId=paper, disabled=(mode == "blocked"), save=save)
         InkHistory(words=words, undoBlocked=(cursor == 0), redoBlocked=(cursor == 2), undo=undo, redo=redo)
       text `${requests}:${last}|${cursor}:${history}` testId="receipt"

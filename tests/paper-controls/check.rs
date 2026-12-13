@@ -4,6 +4,8 @@ use exact_kernel::{Frame, Invocation, Kernel, NodeRef, Offer, PropId};
 use exact_plan::Plan;
 use exact_runner::{Event, Runner};
 
+mod contrast;
+
 const CONTROLS: [&str; 3] = ["paper-menu-button", "ink-step-back", "ink-step-forward"];
 
 fn node<'a>(k: &'a Kernel, id: &str) -> NodeRef<'a> {
@@ -237,6 +239,8 @@ fn dialog(r: &mut Runner<()>, w: f32, font: f32) {
         focusable(choice);
         let f = inside(choice, picker);
         inside(label, f);
+        let underline = inside(choice.child_nodes().next_back().unwrap(), f);
+        assert!(underline.width >= 18. && underline.height >= 3.);
         assert!((label.text_style().font_size - (font * 0.8125).min(40.)).abs() < EPS);
         let i = choices.len();
         if i % columns != 0 {
@@ -252,6 +256,7 @@ fn dialog(r: &mut Runner<()>, w: f32, font: f32) {
         }
         choices.push(f);
     }
+    contrast::check(k);
     if w == 320. {
         println!(
             "dialog root={font}, block={width}x{height}, Done width={}, label width={}, option {}x{}, columns={columns}",
@@ -319,6 +324,7 @@ fn main() {
                 controls(r.kernel(), "Blank", [true, false, true], w),
                 frames
             );
+            contrast::check(r.kernel());
             press(&mut r, "normal");
         }
         let frames = CONTROLS.map(|id| node(r.kernel(), id).frame);
@@ -351,6 +357,7 @@ fn main() {
         );
         assert_eq!(keys, CONTROLS.map(|id| node(k, id).key));
         assert_eq!(controls(k, paper, disabled, 320.), stable, "{event}");
+        contrast::check(k);
     };
 
     // Exact callback arguments, owner refusal, accepted choices and no duplicate writes.
