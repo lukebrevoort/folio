@@ -23,6 +23,8 @@ shape PageDestination
 component PagesOrganizer
   props
     catalog: PageCatalog
+    busy: bool
+    openAttempt: number
     openPage: action
     addPage: action
     importPages: action
@@ -40,11 +42,13 @@ component PagesOrganizer
       text "Pages are unavailable. Refresh this notebook." role="status" testId="invalid-pages"
     else
       for session in [`${catalog.notebookID}:${catalog.membershipRevision}:${permissions}`] key=session
-        PageGrid(catalog=catalog, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=requestTrashConfirmation)
+        PageGrid(catalog=catalog, busy=busy, openAttempt=openAttempt, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=requestTrashConfirmation)
 
 component PageGrid
   props
     catalog: PageCatalog
+    busy: bool
+    openAttempt: number
     openPage: action
     addPage: action
     importPages: action
@@ -71,7 +75,7 @@ component PageGrid
     picked = []
 
   action begin
-    if canSelect
+    if canSelect and not busy
       adding = false
       picked = []
       selecting = true
@@ -81,7 +85,7 @@ component PageGrid
       picked = all ? [] : ids
 
   action tapPage(id: string)
-    if ids.includes(id)
+    if not busy and ids.includes(id)
       if active
         picked = ordered.includes(id) ? ordered.filter(p => p != id) : ordered.concat([id])
       else
@@ -122,7 +126,7 @@ component PageGrid
             button "Done" press=finish testId="done" aria-label="End page selection" min-width=64 min-height=48
           else
             if canSelect
-              button "Select" press=begin testId="select" aria-label="Select pages" min-width=74 min-height=48
+              button "Select" press=begin disabled=busy testId="select" aria-label="Select pages" min-width=74 min-height=48
             if catalog.canAdd or catalog.canImport
               button "+" press=toggleAdd testId="plus" aria-label="Add pages" aria-expanded=adding width=48 height=48 appearance="none" font-size=26 border-radius=24 color="#ffffff" background-color="#285c50"
         if active
@@ -147,8 +151,9 @@ component PageGrid
       else
         scroll flex=1 min-height=0 testId="page-scroll"
           view display="grid" grid-template-columns="repeat(auto-fill, minmax(124px, 1fr))" gap=12 padding=16 width="100%" box-sizing="border-box" testId="page-grid"
-            for id, index in ids key=id
-              button press=tapPage(id) testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? some(ordered.includes(id)) : none) aria-current=(not active and catalog.currentID == some(id) ? "page" : "false") appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
+            // Retire old presses without remounting the grid or its scroll view.
+            for id, index in ids key=`${openAttempt}:${busy}:${id}`
+              button press=tapPage(id) disabled=busy testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? some(ordered.includes(id)) : none) aria-current=(not active and catalog.currentID == some(id) ? "page" : "false") appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
                 column width=80 height=100 align-items="center" justify-content="center" gap=8 background-color="light-dark(#fffefa, #303b36)" border="1px solid -exact-separator" border-radius=5
                   if active
                     text (ordered.includes(id) ? "✓" : "○") testId=`mark-${id}` font-size=23 color="light-dark(#285348, #c1e5d4)"

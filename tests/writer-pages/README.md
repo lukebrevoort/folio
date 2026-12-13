@@ -11,7 +11,7 @@ With the pinned Exact checkout in EXACT_ROOT run these from the repository root.
 
 ### Refused page jumps
 
-The scratch mount owns the pending jump. Keep the original grid visible and inert during a jump. On refusal show the error inside Pages and allow another tap if the displayed scope is still current. A successful reply dismisses the sheet only after the refreshed writer reports the selected page, unchanged session and order, and exactly one revision advance. A change to the session or catalog requires reopening Pages.
+The scratch mount owns the pending jump. Keep the original grid visible and inert during a jump. On refusal show the error inside Pages and allow another tap if the displayed scope is still current. Retire old tile presses without replacing the grid or scroll container. If a save failed, keep switching blocked and direct the user back to Retry save. A successful reply dismisses the sheet only after the refreshed writer reports the selected page, unchanged session and order, and exactly one revision advance. A change to the session or catalog requires reopening Pages.
 
 To exercise just the portable mounted tests on an already prepared Linux checkout, run from the repository root with the pinned Exact checkout in `EXACT_ROOT`.
 

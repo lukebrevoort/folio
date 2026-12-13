@@ -22,6 +22,7 @@ component ReadOnlyWriterPages
     pendingWrite: bool
     openPage: action
 
+  state openAttempt = 0
   state refused = false
   derive available = ready and not inLibrary and not dirty and not failed and not refused
   derive current = sameWriterPages(shown, live)
@@ -32,6 +33,7 @@ component ReadOnlyWriterPages
 
   action choose(book: string, page: string)
     if available and not pendingWrite and current and book == live.notebookID and live.pageIDs.includes(page)
+      openAttempt = openAttempt + 1
       openPage(page)
 
   // #30 requires typed callbacks. Never forward a management intent.
@@ -42,12 +44,12 @@ component ReadOnlyWriterPages
     refused = true
 
   view
-    if not available
+    if not available and (openAttempt == 0 or not ready or inLibrary or refused)
       text "Page switching is unavailable." role="status" testId="pages-blocked"
     else if not current and not settling
       text "The notebook changed. Reopen Pages." role="status" testId="pages-stale"
     else
       if pendingWrite
         text "Opening page…" role="status" testId="pages-sent"
-      column flex=1 min-height=0 width="100%" inert=pendingWrite
-        PagesOrganizer(catalog=catalog, openPage=choose, addPage=refuseDestination, importPages=refuseDestination, exportPages=refuseBatch, requestTrashConfirmation=refuseBatch)
+      column flex=1 min-height=0 width="100%" inert=(pendingWrite or not available)
+        PagesOrganizer(catalog=catalog, busy=(pendingWrite or not available), openAttempt=openAttempt, openPage=choose, addPage=refuseDestination, importPages=refuseDestination, exportPages=refuseBatch, requestTrashConfirmation=refuseBatch)

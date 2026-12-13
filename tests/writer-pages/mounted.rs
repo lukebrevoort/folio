@@ -10,6 +10,7 @@ struct Notebook {
     hold: bool,
     hold_refresh: bool,
     replaced: bool,
+    unsaved: bool,
 }
 
 impl DataSource for Notebook {
@@ -37,8 +38,8 @@ impl DataSource for Notebook {
                         Value::list(vec![]),
                         Value::list(vec![]),
                     ]),
-                    Bool(false),
-                    Bool(false),
+                    Bool(self.unsaved),
+                    Bool(self.unsaved),
                     Bool(false),
                     Bool(false),
                     s(if self.replaced { "next" } else { "session" }),
@@ -90,6 +91,10 @@ impl DataSource for Notebook {
         assert_eq!(source, "openOrganizerPage");
         let (ok, reason) = match bytes.as_slice() {
             b"refuse" => (false, "Index refused."),
+            b"unsaved" => {
+                self.unsaved = true;
+                (false, "Retry the unsaved ink before leaving this page.")
+            }
             b"empty" => (false, ""),
             b"offline" => return Err(DataError::Unavailable("offline".into())),
             b"wrong" => {
@@ -242,11 +247,12 @@ fn repeated_refusals_and_late_answers_cannot_steal_the_retry() {
     let mut old = Vec::new();
     for i in 0..32 {
         assert!(has(&r, "page-grid"), "dismissed before acknowledgement");
-        for id in ["tile-K", "tile-Z", "close-pages", "pages"] {
+        for id in ["tile-K", "tile-Z", "select", "close-pages", "pages"] {
             press(&mut r, id);
         }
         assert!(r.take_requests().is_empty());
         assert_eq!(r.data().attempts, i + 1);
+        assert!(!has(&r, "done"), "pending jump entered multi-select");
         for &stale in &old {
             for body in ["Z", "refuse"] {
                 assert!(
@@ -328,4 +334,82 @@ fn current_page_still_needs_a_new_revision() {
         reply(&mut r, request, outcome);
         assert_eq!(has(&r, "page-list"), outcome == "unchanged");
     }
+}
+
+#[test]
+fn queued_before_refusal_is_not_retried_automatically() {
+    let mut r = boot();
+    r.data().hold = true;
+    press(&mut r, "pages");
+    let containers = ["page-list", "page-scroll", "page-grid"].map(|name| {
+        let key = r.kernel().find_first_by_test_id(name).expect(name);
+        (name, r.kernel().node_by_key(key).unwrap().id)
+    });
+    let id = r
+        .kernel()
+        .node_by_key(r.kernel().find_first_by_test_id("tile-Z").unwrap())
+        .unwrap()
+        .id;
+    r.dispatch(id, Event::Press).unwrap();
+    let first = ticket(&mut r);
+    let pending_tile = r
+        .kernel()
+        .node_by_key(r.kernel().find_first_by_test_id("tile-K").unwrap())
+        .unwrap()
+        .id;
+    reply(&mut r, first, "refuse");
+    for (name, prior) in containers {
+        let key = r.kernel().find_first_by_test_id(name).expect(name);
+        assert_eq!(r.kernel().node_by_key(key).unwrap().id, prior);
+    }
+    let _ = r.dispatch(id, Event::Press);
+    let _ = r.dispatch(pending_tile, Event::Press);
+    assert_eq!(
+        r.data().attempts,
+        1,
+        "old tile replay sent an implicit retry"
+    );
+    press(&mut r, "tile-Z");
+    assert_eq!(r.data().attempts, 2);
+}
+
+#[test]
+fn unavailable_after_specific_refusal() {
+    let (mut r, first) = start();
+    reply(&mut r, first, "refuse");
+    press(&mut r, "tile-Z");
+    let retry = ticket(&mut r);
+    reply(&mut r, retry, "offline");
+    assert!(!prop(&r, "page-open-error", PropId::Text).contains("Index refused."));
+}
+
+#[test]
+fn duplicate_after_acknowledgement_and_reopen() {
+    let mut r = boot();
+    r.data().hold = true;
+    press(&mut r, "pages");
+    let id = r
+        .kernel()
+        .node_by_key(r.kernel().find_first_by_test_id("tile-Z").unwrap())
+        .unwrap()
+        .id;
+    r.dispatch(id, Event::Press).unwrap();
+    let first = ticket(&mut r);
+    reply(&mut r, first, "Z");
+    press(&mut r, "pages");
+    let _ = r.dispatch(id, Event::Press);
+    assert_eq!(r.data().attempts, 1);
+}
+
+#[test]
+fn unsaved_ink_keeps_the_grid_but_blocks_navigation() {
+    let (mut r, first) = start();
+    reply(&mut r, first, "unsaved");
+    assert!(has(&r, "page-grid"));
+    assert!(prop(&r, "page-open-error", PropId::Text).contains("Retry save"));
+    press(&mut r, "tile-K");
+    assert!(r.take_requests().is_empty());
+    assert_eq!(r.data().attempts, 1);
+    press(&mut r, "close-pages");
+    assert!(has(&r, "retry-save"));
 }

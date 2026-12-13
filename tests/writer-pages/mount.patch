@@ -4,7 +4,7 @@
 +use ReadOnlyWriterPages, WriterPageScope, sameWriterPages from "./writer-pages.contract"
  use PaperToolbar from "./toolbar.contract"
 
-@@ -38,10 +39,34 @@
+@@ -38,10 +39,36 @@
    resource writing = writingState(host.platform) as shape WritingState else empty()
    mutation operation as shape WriteReply refreshes writing
 -  derive blocked = pending(operation) or pending(writing) or not writing.ready
@@ -20,10 +20,12 @@
 +  derive liveScope = WriterPageScope(notebookID="legacy", session=writing.pageSession, revision=writing.pageRevision, pageIDs=writing.pages.map(p => p.id), active=writing.active)
 +
 +  derive acknowledged = not failed(jump) and match jump { case some(reply) => reply.ok and reply.error == "", case none => false }
-+  derive reason = match jump { case some(reply) => reply.error.trim(), case none => "" }
++  derive reason = failed(jump) ? "" : match jump { case some(reply) => reply.error.trim(), case none => "" }
 +  derive confirmed = target != "" and acknowledged and not waiting and not failed(writing) and writing.ready and liveScope.session == shownScope.session and liveScope.revision == shownScope.revision + 1 and liveScope.pageIDs == shownScope.pageIDs and liveScope.active == target
 +  derive retryable = sameWriterPages(shownScope, liveScope) and writing.ready and not writing.dirty and not writing.failed and not failed(writing)
 +
++  derive recovery = writing.failed ? "Unsaved ink. Go back to writing and choose Retry save." : writing.dirty ? "Saving ink. Wait for the save to finish, then try again." : not writing.ready or failed(writing) ? "Couldn’t refresh the notebook. Go back to writing and reopen Pages." : "The notebook changed. Reopen Pages to try again."
++  derive jumpError = retryable ? `${reason == "" ? "Couldn’t open the page." : reason} Tap a page to try again.` : recovery
 +  // A jump and the refreshed writer may settle in different commits.
 +  task dismissPages when confirmed key=target
 +    change(finishJump)
@@ -41,7 +43,7 @@
 +      showingPages = not showingPages
 
    action refreshWriting
-@@ -53,6 +78,7 @@
+@@ -53,6 +80,7 @@
 
    action openPage(id: string)
 -    showingPages = false
@@ -51,14 +53,14 @@
 +      send jump = openOrganizerPage(shownScope.session, shownScope.revision, shownScope.active, id)
 
    action chooseColor(color: string)
-@@ -78,5 +104,5 @@
+@@ -78,5 +106,5 @@
        if host.platform == "ios"
          row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
 -          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
 +          button press=togglePages aria-label="Pages" disabled=(blocked or writing.failed or writing.dirty) min-width=44 min-height=44 testId="pages"
              text (activeTitle == "" ? "Pages" : activeTitle)
            button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
-@@ -88,10 +114,4 @@
+@@ -88,10 +116,4 @@
          if writing.ready
            PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
 -        if showingPages
@@ -69,14 +71,14 @@
 -                  text page.title
          if writing.ready
            if writing.failed
-@@ -109,4 +129,10 @@
+@@ -109,4 +131,10 @@
              text "Try again"
          folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
 +        if showingPages
 +          column testId="page-list" position="absolute" top=0 bottom=0 left=0 right=0 background-color="light-dark(#f7f6f1, #202623)" role="dialog" aria-label="Notebook pages"
 +            button "Back to writing" press=togglePages disabled=waiting testId="close-pages" min-height=48 min-width=132 align-self="flex-start"
 +            if target != "" and not waiting and not confirmed
-+              text (retryable ? `${reason == "" ? "Couldn’t open the page." : reason} Tap a page to try again.` : "The notebook changed. Reopen Pages to try again.") role="alert" testId="page-open-error"
++              text jumpError role="alert" testId="page-open-error"
 +            ReadOnlyWriterPages(shown=shownScope, live=liveScope, ready=(writing.ready and not failed(writing)), inLibrary=false, dirty=writing.dirty, failed=writing.failed, pendingWrite=writerBusy, openPage=openPage)
          if failed(operation) or error != ""
            text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
