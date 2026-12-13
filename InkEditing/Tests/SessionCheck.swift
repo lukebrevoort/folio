@@ -120,6 +120,9 @@ private func multiStrokeReopen(_ root: URL) async throws {
         else { fatalError("same-revision move replayed after copy") }
         await send(.tool(.move(shift)))
         check(frame.page.archive == moved && frame.page.revision == 1, "multi-stroke move")
+        await send(.tool(.select([CGPoint(x: 30, y: 5), CGPoint(x: 48, y: 5),
+                                  CGPoint(x: 48, y: 25), CGPoint(x: 30, y: 25)])))
+        check(frame.selected == [0, 2], "missing moved selection before page switch")
         let source = frame.ticket
         await send(.open(b))
         check(frame.selected.isEmpty && !frame.page.canUndo, "source state leaked to destination")
