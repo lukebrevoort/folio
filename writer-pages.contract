@@ -22,15 +22,16 @@ component ReadOnlyWriterPages
     pendingWrite: bool
     openPage: action
 
-  state sent = false
   state refused = false
-  derive available = ready and not inLibrary and not dirty and not failed and not pendingWrite and not sent and not refused
+  derive available = ready and not inLibrary and not dirty and not failed and not refused
   derive current = sameWriterPages(shown, live)
+  // A writer refresh may arrive before the reply. Keep this catalog visible
+  // but inert until the owner settles the jump. Never show a replaced session.
+  derive settling = pendingWrite and shown.notebookID == live.notebookID and shown.session == live.session and shown.pageIDs == live.pageIDs
   derive catalog = PageCatalog(notebookID=shown.notebookID, membershipRevision=shown.revision, pageIDs=shown.pageIDs, currentID=some(shown.active), canSelect=true, canAdd=false, canImport=false, canExport=false, canTrash=false)
 
   action choose(book: string, page: string)
-    if available and current and book == live.notebookID and live.pageIDs.includes(page)
-      sent = true
+    if available and not pendingWrite and current and book == live.notebookID and live.pageIDs.includes(page)
       openPage(page)
 
   // #30 requires typed callbacks. Never forward a management intent.
@@ -41,11 +42,12 @@ component ReadOnlyWriterPages
     refused = true
 
   view
-    if sent
-      text "Opening page…" role="status" testId="pages-sent"
-    else if not available
+    if not available
       text "Page switching is unavailable." role="status" testId="pages-blocked"
-    else if not current
+    else if not current and not settling
       text "The notebook changed. Reopen Pages." role="status" testId="pages-stale"
     else
-      PagesOrganizer(catalog=catalog, openPage=choose, addPage=refuseDestination, importPages=refuseDestination, exportPages=refuseBatch, requestTrashConfirmation=refuseBatch)
+      if pendingWrite
+        text "Opening page…" role="status" testId="pages-sent"
+      column flex=1 min-height=0 width="100%" inert=pendingWrite
+        PagesOrganizer(catalog=catalog, openPage=choose, addPage=refuseDestination, importPages=refuseDestination, exportPages=refuseBatch, requestTrashConfirmation=refuseBatch)

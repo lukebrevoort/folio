@@ -1,10 +1,15 @@
 // Exercise Folio's actual root and coordinator hook with synthetic host replies.
-use exact_kernel::Kernel;
-use exact_runner::{DataError, DataSource, Event, Runner, Value};
+use exact_kernel::{Kernel, PropId};
+use exact_runner::{Answer, DataError, DataSource, Event, Outcome, Request, Runner, Store, Value};
 
 #[derive(Default)]
 struct Notebook {
+    attempts: usize,
     opens: usize,
+    active: Option<&'static str>,
+    hold: bool,
+    hold_refresh: bool,
+    replaced: bool,
 }
 
 impl DataSource for Notebook {
@@ -23,8 +28,9 @@ impl DataSource for Notebook {
                     Value::list(vec![
                         Value::record(vec![s("Z"), s("Page 1")]),
                         Value::record(vec![s("A"), s("Page 2")]),
+                        Value::record(vec![s("K"), s("Page 3")]),
                     ]),
-                    s(if self.opens == 0 { "A" } else { "Z" }),
+                    s(self.active.unwrap_or("A")),
                     Value::record(vec![
                         s("#23272c"),
                         Number(3.35),
@@ -35,39 +41,150 @@ impl DataSource for Notebook {
                     Bool(false),
                     Bool(false),
                     Bool(false),
-                    s("session"),
+                    s(if self.replaced { "next" } else { "session" }),
                     Number(5. + self.opens as f64),
                 ]))
             }
             "openOrganizerPage" => {
                 assert_eq!(args, &[s("session"), Number(5.), s("A"), s("Z")]);
+                self.attempts += 1;
+                self.active = Some("Z");
                 self.opens += 1;
                 Ok(Value::record(vec![Bool(true), s("")]))
             }
             _ => panic!("unexpected {source}"),
         }
     }
+
+    // Hold replies in the portable runner. No network or file operations occur.
+    fn answer(&mut self, _: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        if self.hold && source == "openOrganizerPage" {
+            assert_eq!(
+                &args[..3],
+                &[Value::str("session"), Value::Number(5.), Value::str("A")]
+            );
+            self.attempts += 1;
+            return Ok(Answer::Later(Request::storage(vec![])));
+        }
+        if self.hold_refresh && source == "writingState" {
+            self.hold_refresh = false;
+            return Ok(Answer::Later(Request::storage(vec![])));
+        }
+        self.query(source, args).map(Answer::Now)
+    }
+
+    fn parse(
+        &mut self,
+        _: &mut Store,
+        source: &str,
+        args: &[Value],
+        outcome: Outcome,
+    ) -> Result<Answer, DataError> {
+        let Outcome::Storage(bytes) = outcome else {
+            panic!("unexpected outcome")
+        };
+        if source == "writingState" {
+            assert_eq!(bytes, b"refresh");
+            return self.query(source, args).map(Answer::Now);
+        }
+        assert_eq!(source, "openOrganizerPage");
+        let (ok, reason) = match bytes.as_slice() {
+            b"refuse" => (false, "Index refused."),
+            b"empty" => (false, ""),
+            b"offline" => return Err(DataError::Unavailable("offline".into())),
+            b"wrong" => {
+                self.active = Some("K");
+                self.opens += 1;
+                (true, "")
+            }
+            b"unchanged" => (true, ""),
+            b"other-session" => {
+                self.active = Some("Z");
+                self.opens += 1;
+                self.replaced = true;
+                (true, "")
+            }
+            b"not-acknowledged" => {
+                self.active = Some("Z");
+                self.opens += 1;
+                (false, "Request expired.")
+            }
+            b"already-applied" => (true, ""),
+            b"Z" | b"K" | b"A" => {
+                let target = match bytes.as_slice() {
+                    b"K" => "K",
+                    b"A" => "A",
+                    _ => "Z",
+                };
+                assert_eq!(args[3], Value::str(target));
+                self.active = Some(target);
+                self.opens += 1;
+                (true, "")
+            }
+            _ => panic!("unexpected response"),
+        };
+        Ok(Answer::Now(Value::record(vec![
+            Value::Bool(ok),
+            Value::str(reason),
+        ])))
+    }
 }
 
-#[test]
-fn mounted_writer() {
+fn boot() -> Runner<Notebook> {
     let path = std::env::current_exe()
         .unwrap()
         .with_file_name("app.contract");
-    let mut r = Runner::boot(
+    Runner::boot(
         contract::compile_path(&path).unwrap(),
         Notebook::default(),
         Kernel::with_monospace(),
         Default::default(),
         "/",
     )
-    .unwrap();
-    let press = |r: &mut Runner<Notebook>, id: &str| {
-        let key = r.kernel().find_first_by_test_id(id).expect(id);
-        r.dispatch(r.kernel().node_by_key(key).unwrap().id, Event::Press)
-            .unwrap();
-        assert!(r.kernel().find_first_by_test_id("folio-ink").is_some());
-    };
+    .unwrap()
+}
+
+fn press(r: &mut Runner<Notebook>, id: &str) {
+    let key = r.kernel().find_first_by_test_id(id).expect(id);
+    r.dispatch(r.kernel().node_by_key(key).unwrap().id, Event::Press)
+        .unwrap();
+    r.advance(0.).unwrap();
+    assert!(has(r, "folio-ink"));
+}
+
+fn has(r: &Runner<Notebook>, id: &str) -> bool {
+    r.kernel().find_first_by_test_id(id).is_some()
+}
+
+fn prop(r: &Runner<Notebook>, id: &str, prop: PropId) -> String {
+    let key = r.kernel().find_first_by_test_id(id).expect(id);
+    r.kernel()
+        .node_by_key(key)
+        .unwrap()
+        .props
+        .str(prop)
+        .unwrap()
+        .to_owned()
+}
+
+fn ticket(r: &mut Runner<Notebook>) -> u64 {
+    let requests = r.take_requests();
+    assert_eq!(requests.len(), 1);
+    requests[0].ticket
+}
+
+fn reply(r: &mut Runner<Notebook>, ticket: u64, body: &str) {
+    assert!(
+        r.fulfill(ticket, Outcome::Storage(body.as_bytes().to_vec()))
+            .unwrap()
+            .is_some()
+    );
+    r.advance(0.).unwrap();
+}
+
+#[test]
+fn mounted_writer() {
+    let mut r = boot();
     for id in [
         "pages",
         "select",
@@ -84,13 +201,131 @@ fn mounted_writer() {
     assert_eq!(r.data().opens, 1);
     assert!(r.kernel().find_first_by_test_id("page-grid").is_none());
     press(&mut r, "pages");
-    let key = r.kernel().find_first_by_test_id("tile-Z").unwrap();
-    assert_eq!(
-        r.kernel()
-            .node_by_key(key)
-            .unwrap()
-            .props
-            .str(exact_kernel::PropId::AccessibilityCurrent),
-        Some("page")
+    assert_eq!(prop(&r, "tile-Z", PropId::AccessibilityCurrent), "page");
+}
+
+fn start() -> (Runner<Notebook>, u64) {
+    let mut r = boot();
+    r.data().hold = true;
+    press(&mut r, "pages");
+    press(&mut r, "tile-Z");
+    let first = ticket(&mut r);
+    (r, first)
+}
+
+#[test]
+fn refusal_keeps_grid_and_allows_another_selection() {
+    let (mut r, first) = start();
+    reply(&mut r, first, "refuse");
+    assert_eq!(r.data().opens, 0);
+    assert!(has(&r, "page-grid"), "refused jump dismissed Pages");
+    assert_eq!(prop(&r, "tile-A", PropId::AccessibilityCurrent), "page");
+    let error = prop(&r, "page-open-error", PropId::Text);
+    assert!(
+        error.contains("Index refused.") && error.contains("try again"),
+        "{error}"
     );
+    press(&mut r, "tile-K");
+    let retry = ticket(&mut r);
+    assert!(!has(&r, "page-open-error"));
+    reply(&mut r, retry, "K");
+    assert_eq!((r.data().attempts, r.data().opens), (2, 1));
+    assert!(!has(&r, "page-list"));
+    press(&mut r, "pages");
+    assert_eq!(prop(&r, "tile-K", PropId::AccessibilityCurrent), "page");
+    assert!(!has(&r, "page-open-error"));
+}
+
+#[test]
+fn repeated_refusals_and_late_answers_cannot_steal_the_retry() {
+    let (mut r, mut current) = start();
+    let mut old = Vec::new();
+    for i in 0..32 {
+        assert!(has(&r, "page-grid"), "dismissed before acknowledgement");
+        for id in ["tile-K", "tile-Z", "close-pages", "pages"] {
+            press(&mut r, id);
+        }
+        assert!(r.take_requests().is_empty());
+        assert_eq!(r.data().attempts, i + 1);
+        for &stale in &old {
+            for body in ["Z", "refuse"] {
+                assert!(
+                    r.fulfill(stale, Outcome::Storage(body.as_bytes().to_vec()))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+        assert!(has(&r, "page-grid"));
+        assert!(!has(&r, "page-open-error"));
+        assert_eq!(r.data().opens, 0);
+        reply(&mut r, current, ["refuse", "empty", "offline"][i % 3]);
+        assert!(has(&r, "page-grid"));
+        assert!(prop(&r, "page-open-error", PropId::Text).contains("try again"));
+        assert_eq!(prop(&r, "tile-A", PropId::AccessibilityCurrent), "page");
+        old.push(current);
+        press(&mut r, "tile-Z");
+        current = ticket(&mut r);
+    }
+    r.data().hold_refresh = true;
+    reply(&mut r, current, "Z");
+    let refresh = ticket(&mut r);
+    assert!(
+        has(&r, "page-grid"),
+        "closed before current page was confirmed"
+    );
+    press(&mut r, "tile-K");
+    assert!(r.take_requests().is_empty());
+    reply(&mut r, refresh, "refresh");
+    assert!(!has(&r, "page-list"));
+    assert_eq!((r.data().attempts, r.data().opens), (33, 1));
+    for stale in old {
+        assert!(
+            r.fulfill(stale, Outcome::Storage(b"refuse".to_vec()))
+                .unwrap()
+                .is_none()
+        );
+    }
+    press(&mut r, "pages");
+    assert_eq!(prop(&r, "tile-Z", PropId::AccessibilityCurrent), "page");
+    assert!(!has(&r, "page-open-error"));
+}
+
+#[test]
+fn success_must_match_the_requested_page_and_advance_revision() {
+    for outcome in ["unchanged", "wrong", "other-session", "not-acknowledged"] {
+        let (mut r, first) = start();
+        reply(&mut r, first, outcome);
+        assert!(has(&r, "page-list"), "{outcome}");
+        assert!(has(&r, "page-open-error"), "{outcome}");
+    }
+}
+
+#[test]
+fn the_writer_refresh_alone_is_not_an_acknowledgement() {
+    let (mut r, first) = start();
+    r.data().active = Some("Z");
+    r.data().opens = 1;
+    r.act("refreshWriting", vec![]).unwrap();
+    r.advance(0.).unwrap();
+    assert!(
+        has(&r, "page-grid"),
+        "early refresh removed the pending grid"
+    );
+    assert!(!has(&r, "page-open-error"));
+    reply(&mut r, first, "already-applied");
+    assert!(!has(&r, "page-list"));
+}
+
+#[test]
+fn current_page_still_needs_a_new_revision() {
+    for outcome in ["unchanged", "A"] {
+        let mut r = boot();
+        r.data().hold = true;
+        press(&mut r, "pages");
+        press(&mut r, "tile-A");
+        let request = ticket(&mut r);
+        reply(&mut r, request, outcome);
+        assert_eq!(has(&r, "page-list"), outcome == "unchanged");
+    }
 }

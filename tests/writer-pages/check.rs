@@ -67,7 +67,7 @@ fn one_open_from_each_tile_even_if_event_is_replayed() {
             .unwrap();
         let tile = r.kernel().node_by_key(key).unwrap().id;
         r.dispatch(tile, Event::Press).unwrap();
-        absent(&r, "page-grid");
+        assert!(r.kernel().find_first_by_test_id("page-grid").is_some());
         assert!(r.kernel().find_first_by_test_id("pages-sent").is_some());
         let _ = r.dispatch(tile, Event::Press);
         assert_eq!(text(&r, "requests", PropId::Text).as_deref(), Some(id));
@@ -87,7 +87,10 @@ fn assert_refused(change: &str, reason: &str) {
         r.kernel().find_first_by_test_id(reason).is_some(),
         "{change}"
     );
-    absent(&r, "page-grid");
+    assert_eq!(
+        r.kernel().find_first_by_test_id("page-grid").is_some(),
+        change == "pending"
+    );
     let _ = r.dispatch(tile, Event::Press);
     assert!(
         text(&r, "requests", PropId::Text)
@@ -95,7 +98,10 @@ fn assert_refused(change: &str, reason: &str) {
             .is_empty(),
         "{change}"
     );
-    absent(&r, "pages-sent");
+    assert_eq!(
+        r.kernel().find_first_by_test_id("pages-sent").is_some(),
+        change == "pending"
+    );
     read_only(&r);
 }
 
@@ -115,7 +121,8 @@ fn changed_source_or_order_rejects_an_old_tile() {
 
 #[test]
 fn blocked_writer_rejects_an_old_tile() {
-    for change in ["offline", "library", "dirty", "failed", "pending"] {
+    assert_refused("pending", "pages-sent");
+    for change in ["offline", "library", "dirty", "failed"] {
         assert_refused(change, "pages-blocked");
     }
 }

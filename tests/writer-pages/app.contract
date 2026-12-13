@@ -37,5 +37,5 @@ component App
 
   view
     main width="100%" height="100%" display="flex" flex-direction="column"
-      ReadOnlyWriterPages(shown=shown, live=live, ready=(status != "offline"), inLibrary=(status == "library"), dirty=(status == "dirty"), failed=(status == "failed"), pendingWrite=(status == "pending"), openPage=openPage)
+      ReadOnlyWriterPages(shown=shown, live=live, ready=(status != "offline"), inLibrary=(status == "library"), dirty=(status == "dirty"), failed=(status == "failed"), pendingWrite=(status == "pending" or requests.length > 0), openPage=openPage)
       text requests.join(",") testId="requests"
