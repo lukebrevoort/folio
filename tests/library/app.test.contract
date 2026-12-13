@@ -253,3 +253,21 @@ test "narrow Library keeps first and last notebook actions inside the grid" on l
   tap "clear"
   expect tree missing "library-items"
   expect tree has "library-empty"
+
+test "a wrapped notebook title keeps adjacent book and folder targets aligned" on linux, ios
+  size 1194x834
+  expect text "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" == "Observations from the coastal field station"
+  expect layout "library-open-936592E4-4ECE-4B97-880F-2466DDC6D789" bottom == layout "library-open-FD9C867F-FAE3-4AEB-977F-05541DDAE457" bottom within 0.5
+  expect layout "library-open-FE87C081-99CA-422F-A310-BD9974D56278" bottom == layout "library-open-FD9C867F-FAE3-4AEB-977F-05541DDAE457" bottom within 0.5
+  expect layout "library-more-936592E4-4ECE-4B97-880F-2466DDC6D789" top == layout "library-open-936592E4-4ECE-4B97-880F-2466DDC6D789" top within 0.5
+  tap "library-more-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect layout "library-more-936592E4-4ECE-4B97-880F-2466DDC6D789" top == layout "library-open-936592E4-4ECE-4B97-880F-2466DDC6D789" top within 0.5
+  tap "library-more-936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect tree missing "opened"
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  expect text "library-title" == "Studio"
+  tap "library-back"
+  tap "library-open-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect text "opened" == "FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect text "selected" == "AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"
+  expect text "dispatch-count" == "1"
