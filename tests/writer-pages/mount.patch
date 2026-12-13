@@ -4,18 +4,21 @@
 +use ReadOnlyWriterPages, WriterPageScope, sameWriterPages from "./writer-pages.contract"
  use PaperToolbar from "./toolbar.contract"
 
-@@ -38,10 +39,36 @@
+@@ -38,10 +39,37 @@
    resource writing = writingState(host.platform) as shape WritingState else empty()
    mutation operation as shape WriteReply refreshes writing
 -  derive blocked = pending(operation) or pending(writing) or not writing.ready
 +  mutation jump as shape WriteReply refreshes writing
 +  state target = ""
++  state jumpAttempt = 0
 +  derive waiting = pending(jump) or pending(writing)
 +  derive writerBusy = pending(operation) or waiting or not writing.ready
 +  derive blocked = showingPages or writerBusy
    derive error = match operation { case some(reply) => reply.error, case none => "" }
    derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
 
+-  action togglePages
+-    showingPages = not showingPages
 +  state shownScope = WriterPageScope(notebookID="", session="", revision=0, pageIDs=[], active="")
 +  derive liveScope = WriterPageScope(notebookID="legacy", session=writing.pageSession, revision=writing.pageRevision, pageIDs=writing.pages.map(p => p.id), active=writing.active)
 +
@@ -28,39 +31,39 @@
 +  derive jumpError = retryable ? `${reason == "" ? "Couldn’t open the page." : reason} Tap a page to try again.` : recovery
 +  // A jump and the refreshed writer may settle in different commits.
 +  task dismissPages when confirmed key=target
-+    change(finishJump)
++    change(closePages)
 +
-+  action finishJump
-+    showingPages = false
-+
-   action togglePages
--    showingPages = not showingPages
++  action closePages
 +    if not waiting
-+      if not showingPages
-+        shownScope = liveScope
-+        target = ""
-+        jump = none
-+      showingPages = not showingPages
++      showingPages = false
++
++  action showPages
++    if not blocked and not writing.failed and not writing.dirty
++      shownScope = liveScope
++      target = ""
++      jump = none
++      showingPages = true
 
    action refreshWriting
-@@ -53,6 +80,7 @@
+@@ -53,6 +81,8 @@
 
    action openPage(id: string)
 -    showingPages = false
 -    run("openPage", id)
 +    if showingPages and not writerBusy and retryable and shownScope.pageIDs.includes(id)
++      jumpAttempt = jumpAttempt + 1
 +      target = id
 +      send jump = openOrganizerPage(shownScope.session, shownScope.revision, shownScope.active, id)
 
    action chooseColor(color: string)
-@@ -78,5 +106,5 @@
+@@ -78,5 +108,5 @@
        if host.platform == "ios"
          row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
 -          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
-+          button press=togglePages aria-label="Pages" disabled=(blocked or writing.failed or writing.dirty) min-width=44 min-height=44 testId="pages"
++          button press=showPages aria-label="Pages" disabled=(blocked or writing.failed or writing.dirty) min-width=44 min-height=44 testId="pages"
              text (activeTitle == "" ? "Pages" : activeTitle)
            button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
-@@ -88,10 +116,4 @@
+@@ -88,10 +118,4 @@
          if writing.ready
            PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
 -        if showingPages
@@ -71,12 +74,13 @@
 -                  text page.title
          if writing.ready
            if writing.failed
-@@ -109,4 +131,10 @@
+@@ -109,4 +133,11 @@
              text "Try again"
          folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
 +        if showingPages
 +          column testId="page-list" position="absolute" top=0 bottom=0 left=0 right=0 background-color="light-dark(#f7f6f1, #202623)" role="dialog" aria-label="Notebook pages"
-+            button "Back to writing" press=togglePages disabled=waiting testId="close-pages" min-height=48 min-width=132 align-self="flex-start"
++            for closeKey in [`${jumpAttempt}:${waiting}`] key=closeKey
++              button "Back to writing" press=closePages disabled=waiting testId="close-pages" min-height=48 min-width=132 align-self="flex-start"
 +            if target != "" and not waiting and not confirmed
 +              text jumpError role="alert" testId="page-open-error"
 +            ReadOnlyWriterPages(shown=shownScope, live=liveScope, ready=(writing.ready and not failed(writing)), inLibrary=false, dirty=writing.dirty, failed=writing.failed, pendingWrite=writerBusy, openPage=openPage)

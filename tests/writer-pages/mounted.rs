@@ -345,25 +345,27 @@ fn queued_before_refusal_is_not_retried_automatically() {
         let key = r.kernel().find_first_by_test_id(name).expect(name);
         (name, r.kernel().node_by_key(key).unwrap().id)
     });
-    let id = r
-        .kernel()
-        .node_by_key(r.kernel().find_first_by_test_id("tile-Z").unwrap())
-        .unwrap()
-        .id;
-    r.dispatch(id, Event::Press).unwrap();
+    let controls = |r: &Runner<Notebook>| {
+        ["pages", "close-pages", "select", "tile-Z", "tile-K"].map(|name| {
+            let key = r.kernel().find_first_by_test_id(name).expect(name);
+            r.kernel().node_by_key(key).unwrap().id
+        })
+    };
+    let before = controls(&r);
+    press(&mut r, "tile-Z");
     let first = ticket(&mut r);
-    let pending_tile = r
-        .kernel()
-        .node_by_key(r.kernel().find_first_by_test_id("tile-K").unwrap())
-        .unwrap()
-        .id;
+    let pending = controls(&r);
     reply(&mut r, first, "refuse");
     for (name, prior) in containers {
         let key = r.kernel().find_first_by_test_id(name).expect(name);
         assert_eq!(r.kernel().node_by_key(key).unwrap().id, prior);
     }
-    let _ = r.dispatch(id, Event::Press);
-    let _ = r.dispatch(pending_tile, Event::Press);
+    for id in before.into_iter().chain(pending) {
+        let _ = r.dispatch(id, Event::Press);
+        r.advance(0.).unwrap();
+        assert!(has(&r, "page-grid"), "queued press closed the sheet");
+        assert!(!has(&r, "done"), "queued press entered multi-selection");
+    }
     assert_eq!(
         r.data().attempts,
         1,
