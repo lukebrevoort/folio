@@ -92,7 +92,67 @@ private func seed(_ root: URL, _ bytes: Data) async throws -> (UUID, UUID) {
 }
 
 @MainActor
+private func multiStrokeReopen(_ root: URL) async throws {
+    let blue = Mark(style: "blue", x: 5, y: 6)
+    let green = Mark(style: "green", x: 50, y: 50)
+    let red = Mark(style: "red", x: 15, y: 16)
+    let blank = try Fixture.write([])
+    let (a, b) = try await seed(root, Fixture.write([blue, green, red]))
+    let moved = try Fixture.write([Mark(style: "blue", x: 35, y: 10), green,
+                                   Mark(style: "red", x: 45, y: 20)])
+    let pasted = try Fixture.write([blue, red])
+    let erased = try Fixture.write([red])
+
+    // Keep the writer and all callbacks inside this scope so resume must reload from disk.
+    func edit() async throws -> Session.Ticket {
+        let (owner, first) = try await Session.resume(directory: root, blank: blank)
+        var frame = first
+        func send(_ command: Session.Command) async {
+            guard case .accepted(let next) = await owner.send(command, using: frame.ticket)
+            else { fatalError("unexpected refusal: \(command)") }
+            frame = next
+        }
+        await send(.tool(box))
+        check(frame.selected == [0, 2], "lasso selected the intervening stroke")
+        let stale = frame.ticket
+        await send(.tool(.copy))
+        guard case .dropped = await owner.send(.tool(.move(shift)), using: stale)
+        else { fatalError("same-revision move replayed after copy") }
+        await send(.tool(.move(shift)))
+        check(frame.page.archive == moved && frame.page.revision == 1, "multi-stroke move")
+        let source = frame.ticket
+        await send(.open(b))
+        check(frame.selected.isEmpty && !frame.page.canUndo, "source state leaked to destination")
+        await send(.tool(.paste(.zero)))
+        check(frame.page.archive == pasted && frame.page.revision == 1, "private copy order or position")
+        await send(.tool(.select([.zero, CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10), CGPoint(x: 0, y: 10)])))
+        guard case .dropped = await owner.send(.tool(.eraseStrokes), using: source)
+        else { fatalError("source ticket erased on destination") }
+        await send(.tool(.eraseStrokes))
+        check(frame.page.archive == erased && frame.page.revision == 2, "destination erase")
+        await send(.tool(.undo))
+        check(frame.page.archive == pasted && frame.page.revision == 3, "undo destination erase")
+        await send(.tool(.redo))
+        check(frame.page.archive == erased && frame.page.revision == 4, "redo destination erase")
+        return frame.ticket
+    }
+
+    let retired = try await edit()
+    let (owner, active) = try await Session.resume(directory: root, blank: blank)
+    check(active.ticket.page == b && active.page.revision == 4 && active.page.archive == erased,
+          "wrong active page or destination ink after reopen")
+    guard case .dropped = await owner.send(.tool(.paste(.zero)), using: retired),
+          case .accepted(let clean) = await owner.send(.tool(.paste(.zero)), using: active.ticket),
+          clean.page.archive == erased, clean.page.revision == 4, !clean.page.canUndo,
+          case .accepted(let source) = await owner.send(.open(a), using: clean.ticket),
+          source.ticket.page == a, source.page.revision == 1, source.page.archive == moved
+    else { fatalError("retired session state leaked or source ink changed after reopen") }
+    print("PASS multi-stroke move, private paste, isolated erase history and fresh session reopen")
+}
+
+@MainActor
 func sessionChecks(_ root: URL) async throws {
+    try await multiStrokeReopen(root.appendingPathComponent("multi-stroke"))
     try await deniedRead(root.appendingPathComponent("denied"))
     try await repairedPage(root.appendingPathComponent("repaired"))
     let blue = Mark(style: "blue", x: 5, y: 6)
