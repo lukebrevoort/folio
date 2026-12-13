@@ -35,6 +35,7 @@ final class InkEditor<Archive: StrokeArchive> {
         var undo: [Data] = []
         var redo: [Data] = []
         var revision: UInt64
+        var ink: Data
     }
 
     private let owner: PageStore
@@ -52,7 +53,11 @@ final class InkEditor<Archive: StrokeArchive> {
         selected = []
         let page = try store.load(id)
         _ = try Self.validated(page.ink)
-        if history[id]?.revision != page.revision { history[id] = History(revision: page.revision) }
+        // A replacement may reuse the page ID and revision. Both stacks
+        // belong to the exact archive at the last successful edit.
+        if let stack = history[id], stack.revision != page.revision || stack.ink != page.ink {
+            history[id] = nil
+        }
         original = page.ink
         return renew(id, page.revision)
     }
@@ -88,8 +93,8 @@ final class InkEditor<Archive: StrokeArchive> {
         if case .cancel = action { return next }
 
         let page = try store.load(id)
-        guard page.revision == handle.revision, page.ink == original,
-              var stack = history[id] else { throw InkEditError.stale }
+        guard page.revision == handle.revision, page.ink == original else { throw InkEditError.stale }
+        var stack = history[id] ?? History(revision: page.revision, ink: original)
         let bytes: Data
         var proposedClipboard = clipboard
         switch action {
@@ -117,6 +122,7 @@ final class InkEditor<Archive: StrokeArchive> {
         let save = try store.prepare(page: id, ink: bytes)
         guard try store.commit(save) else { throw InkEditError.refused }
         stack.revision = save.revision
+        stack.ink = bytes
         history[id] = stack
         original = bytes
         clipboard = proposedClipboard
