@@ -107,7 +107,7 @@ component NotebookLibrary
               text (folderID == none ? "Your library is empty" : "This folder is empty") testId="library-empty-title" color="light-dark(#23372f, #eff5ee)" font-size=20 font-weight=600 text-align="center"
               text (creating ? "Choose Notebook or Folder." : "Choose Create to add a notebook or folder.") testId="library-empty-hint" font-size=16 color="light-dark(#285348, #c1e5d4)" text-align="center"
           else
-            view display="grid" grid-template-columns="repeat(auto-fill, minmax(260px, 1fr))" gap=12 align-items="start" testId="library-items"
+            view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(260px, 100%), 1fr))" gap=12 align-items="start" testId="library-items"
               for item in childrenHere key=item.id
                 column min-width=0 border-radius=16 background-color="light-dark(#ffffff, #2c3531)" padding=8 box-sizing="border-box"
                   row align-items="center"
