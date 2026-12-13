@@ -107,11 +107,11 @@ component NotebookLibrary
               text (folderID == none ? "Your library is empty" : "This folder is empty") testId="library-empty-title" color="light-dark(#23372f, #eff5ee)" font-size=20 font-weight=600 text-align="center"
               text (creating ? "Choose Notebook or Folder." : "Choose Create to add a notebook or folder.") testId="library-empty-hint" font-size=16 color="light-dark(#285348, #c1e5d4)" text-align="center"
           else
-            view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(260px, 100%), 1fr))" gap=12 align-items="start" testId="library-items"
+            view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(260px, 100%), 1fr))" gap=12 align-items="stretch" testId="library-items"
               for item in childrenHere key=item.id
                 column min-width=0 border-radius=16 background-color="light-dark(#ffffff, #2c3531)" padding=8 box-sizing="border-box"
-                  row align-items="center"
-                    button press=enter(item) aria-label=(item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 min-width=0 min-height=76 display="flex" flex-direction="row" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
+                  row flex-grow=1 align-items="flex-start"
+                    button press=enter(item) aria-label=(item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
                       if item.kind == "folder"
                         column width=38 flex-shrink=0
                           view width=18 height=5 border-radius=2 background-color="#b88844"
