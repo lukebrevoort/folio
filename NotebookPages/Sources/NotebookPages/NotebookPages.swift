@@ -31,6 +31,11 @@ public actor NotebookPages {
 
     public func snapshot() async -> LibrarySnapshot { await library.snapshot() }
 
+    public func place(_ request: LibraryPlacement, in path: [UUID],
+                      expecting displayed: LibrarySnapshot) async throws -> LibraryOutcome {
+        try await library.place(request, in: path, expecting: displayed)
+    }
+
     @discardableResult
     public func apply(_ action: LibraryAction) async throws -> LibraryOutcome {
         if case .appendPage = action { throw PageCreationError.attachmentRequiresCreation }

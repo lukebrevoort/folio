@@ -36,7 +36,7 @@ The source anchors below describe the current [integrated writing candidate](htt
 | `open_page` | Page selection action at host dispatch, before the work enters `FolioInkModule.later`'s queue. Include the requested page. | Bind the requested page and the loaded revision through `InkPages.open`. End when that page's canvas is mounted and input is enabled. |
 | `new_page` | New Page action at host dispatch. Include the previously selected page. | Bind the new page identity published by `InkNotebook.create` at revision zero. End when the new canvas is mounted and input is enabled. |
 | `stroke_save` | Timestamp the PencilKit callback that leads to a changed captured archive. Carry that timestamp and page through `InkSurface.capture` and `FolioInkModule.edited`. | Bind the exact `InkPages.Edit` to its `PendingPageSave` revision in `InkPages.persist`. End only after `PageStore.commit(save)` returns true for that ticket. |
-| `reopen` | First in-process timestamp after a full relaunch against a prepared on-disk fixture. Include the page and revision recorded independently before quitting. | Bind the recovered page and revision. End when the matching canvas is mounted and input is enabled and the restored editable archive matches the expected fixture. |
+| `reopen` | First in-process timestamp after a full relaunch against the independently read latest save. Include the page and revision recorded independently before quitting. | Bind the recovered page and revision. End when the matching canvas is mounted and input is enabled and the restored editable archive matches the expected fixture. |
 | `first_visible_ink` | First video frame showing physical Pencil contact. Include the page. | End at the first frame visibly showing the corresponding ink on that page. Only physical video samples and explicitly synthetic fixtures are accepted. |
 
 For launch, open, create, and reopen, evaluate readiness on the main actor after the native view has the selected page's decoded drawing installed. Require the current window attachment, visibility, nonzero bounds, matching requested and selected page, and `canvas.isUserInteractionEnabled` after the input lock clears. In the current code, `canvasMounted` covers the view attachment check and `updateInput()` applies the lock state. An Exact bridge reply alone can precede those conditions. Observe both on the same clock as the start. Keep later bridge-only start times out of the full page-action series.
@@ -55,3 +55,33 @@ All latency events share `id` within the session and carry `at_ns`.
 - `event: "memory"` carries `at_ns`, integer `bytes`, and `phase` of `baseline`, `active`, or `settled`. Take one baseline at idle, sample during the specified workload, and take a final active sample at the end of the workload. Take one settled sample after the recorded quiet interval. Keep the sampler and accounting basis constant. Sampled peak is the largest recorded footprint from baseline through settle. Retained delta is settled bytes minus baseline bytes. An incomplete window contributes no memory sample to either percentile.
 
 The reporter emits classification, per-metric outcome counts, sample size `n`, median, nearest-rank p95, trial outcomes, and the full raw capture. Only completed, correctly matched trials enter the distributions. A completed record with the wrong page, revision, or signal counts as a failure. Use raw durations and sample counts when interpreting a small series. Exit 0 means the reporter parsed the trace and produced a report. Exit 2 means the trace was structurally invalid.
+
+## Paired reopen evidence
+
+A schema 1 reopen can parse successfully but lack evidence. Inspect the trial status and
+`summary.reopen`. An otherwise completed reopen without the chain below becomes
+`not_measured`, with a reason and no duration. Its raw observations remain available
+for diagnosis. The count appears in `counts.not_measured` and contributes nothing to
+`n`, median or p95. The original synthetic fixture illustrates this legacy case.
+Existing failures, unfinished trials and unrelated metrics retain their classifications.
+
+For a measured pair, order the two process sessions consecutively in the same capture.
+Use a unique process-instance ID for each session. Keep each clock local.
+
+1. In the first process, serialize the edits to the page. Every save trial for that
+   page must complete, with strictly increasing timestamps and acknowledged revisions.
+   On the latest completed `stroke_save` end include `archive_sha256`, the lowercase
+   SHA-256 of the exact ink bytes in the ticket whose atomic commit returned true.
+2. After the final event, independently read the stored record from disk without using
+   the writer cache. Record a session field `disk_read` with exactly `at_ns` (writer
+   clock), `page`, `revision` and `archive_sha256` of its stored ink bytes.
+3. Confirm process exit externally. Start a fresh process in the same container and set
+   its session field `previous_process_exited` to the exited writer session ID.
+   The first three events must be the ordered reopen begin, target and end. Include
+   `archive_sha256` on that end from the recovered bytes actually decoded for the
+   editable canvas. Never hash a re-encoding or copy the expected digest into an observation.
+
+See `test_reopen.py` for an invented pair and negative controls. The reporter checks
+consistency. It cannot attest process exit, probe placement, file provenance or physical
+input. Keep synthetic results out of device reports, review native provenance independently
+and retain rejected attempts alongside sample counts. Exit 0 still indicates parsing only.

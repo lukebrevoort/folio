@@ -1,0 +1,74 @@
+shape PaperChoice
+  id: string
+  label: string
+
+component PaperPicker
+  props
+    templateId: string
+    disabled: bool
+    choose: action
+
+  derive choices = [PaperChoice(id="blank", label="Blank"), PaperChoice(id="ruled", label="Ruled"), PaperChoice(id="grid", label="Grid"), PaperChoice(id="dot-grid", label="Dots")]
+  derive selected = choices.map(item => item.id).includes(templateId) ? templateId : "blank"
+
+  action select(id: string)
+    if not disabled and selected != id
+      choose(id)
+
+  view
+    row role="group" aria-label="Page paper" testId="paper-picker" gap=6 flex-wrap="wrap" justify-content="center" max-width="100%"
+      for start in [0, 2] key=start
+        row gap=6 flex-shrink=0 max-width="100%" flex-wrap="wrap" justify-content="center"
+          for item in choices.slice(start, start + 2) key=item.id
+            button press=select(item.id) disabled=disabled testId=`paper-${item.id}` aria-label=(item.id == "dot-grid" ? "Dot grid paper" : `${item.label} paper`) aria-pressed=(selected == item.id) min-width="clamp(64px, 3.5rem, 134px)" max-width="100%" min-height=70 flex-shrink=0 box-sizing="border-box" padding="6px 0" appearance="none" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=4 border-radius=12 opacity=(disabled ? 0.82 : 1) background-color=(selected == item.id ? "light-dark(#285c50, #a8e3cb)" : "transparent")
+              PaperThumbnail(pattern=item.id)
+              text item.label testId=`label-${item.id}` max-width="100%" overflow-wrap="anywhere" text-align="center" font-size="min(0.8125rem, 40px)" font-weight=600 color=(selected == item.id ? "light-dark(#fffcf2, #262b27)" : "light-dark(#23372f, #eff5ee)")
+              view width=18 height=3 border-radius=2 background-color=(selected == item.id ? "light-dark(#dcece4, #324f44)" : "transparent")
+
+component PaperThumbnail
+  props
+    pattern: string
+
+  view
+    column aria-hidden=true width=26 height=30 position="relative" box-sizing="border-box" border="1px solid -exact-separator" border-radius=4 background-color="light-dark(#fffcf2, #262b27)"
+      if pattern == "dot-grid"
+        for y in [5, 11, 17, 23] key=y
+          for x in [5, 11, 17] key=x
+            view position="absolute" top=y left=x width=2 height=2 border-radius=1 background-color="light-dark(#637e77, #a9bfb7)"
+      if pattern == "ruled" or pattern == "grid"
+        for offset in [5, 11, 17, 23] key=offset
+          view position="absolute" top=offset left=2 width=20 height=1 background-color="light-dark(#637e77, #829e92)"
+      if pattern == "grid"
+        for offset in [5, 11, 17] key=offset
+          view position="absolute" left=offset top=2 height=24 width=1 background-color="light-dark(#637e77, #829e92)"
+
+component PagePaperMenu
+  props
+    page: string
+    session: string
+    templateId: string
+    disabled: bool
+    save: action
+
+  derive blocked = disabled or page == "" or session == ""
+  derive caption = templateId == "ruled" ? "Ruled" : templateId == "grid" ? "Grid" : templateId == "dot-grid" ? "Dots" : "Blank"
+
+  action choose(id: string)
+    if not blocked and templateId != ""
+      save(page, session, id)
+
+  view
+    row
+      if templateId == ""
+        text "Paper unavailable" role="status" testId="paper-unavailable" max-width=176 font-size="0.8125rem" overflow-wrap="anywhere"
+      else
+        button popovertarget="paper-menu" aria-haspopup="dialog" testId="paper-menu-button" aria-label=(templateId == "dot-grid" ? "Paper, Dot grid" : `Paper, ${caption}`) disabled=blocked appearance="none" display="flex" flex-direction="row" align-items="center" justify-content="center" box-sizing="border-box" min-height=48 flex-shrink=0 padding="6px 8px" gap=4 border-radius=14 background-color="light-dark(#e7efeb, #2e403a)" opacity=(blocked ? 0.82 : 1)
+          PaperThumbnail(pattern=templateId)
+          text caption testId="paper-menu-current" min-width="3rem" max-width="min(5rem, 70vw)" overflow-wrap="anywhere" text-align="center" font-size="0.875rem" font-weight=600 color="light-dark(#19493e, #cff5e8)"
+          svg viewBox="0 0 16 16" width=16 height=16 aria-hidden=true
+            path d="M3 6L8 11L13 6" fill="none" stroke="light-dark(#19493e, #cff5e8)" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
+        column popover="auto" id="paper-menu" testId="paper-menu" role="dialog" aria-label="Page paper" width=298 max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6 border-radius=14 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block"
+          row align-items="center" flex-wrap="wrap" justify-content="flex-end" gap=4
+            text "Page paper" font-weight=600 flex-grow=1
+            button "Done" popovertarget="paper-menu" popovertargetaction="hide" testId="paper-done" min-height=44 min-width=44 flex-shrink=0
+          PaperPicker(templateId=templateId, disabled=blocked, choose=choose)

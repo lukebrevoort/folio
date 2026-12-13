@@ -48,6 +48,11 @@ final class InkNotebook {
 
     let pages: InkPages
     private let indexURL: URL
+    // Paper metadata shares the notebook writer and its selection lifetime.
+    var paperDirectory: URL { indexURL.deletingLastPathComponent() }
+    private(set) var paperSession = UUID()
+    func renewPaperSession() { paperSession = UUID() }
+
     private var index: Index
     private let writeIndex: (Data, URL) throws -> Void
     var active: UUID? { index.active }
@@ -129,6 +134,7 @@ final class InkNotebook {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try writeIndex(encoder.encode(next), indexURL)
+        if next.active != index.active { renewPaperSession() }
         index = next
     }
 }

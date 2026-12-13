@@ -1,0 +1,21 @@
+bun install v1.4.2 (744846f84)
+
+Checked 84 installs across 118 packages (no changes) [13.00ms]
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+Folio diagnostics: []
+fe2335ec239642cb56701d267837073aef8003618751364ad4638077275ae27b  /tmp/build/folio.plan
+Malformed Contract exit status: 1
+[{"col":10,"end_col":10,"file":"/source/app.contract","id":"syntax-expected-name","line":1,"message":"expected a name, found end of line","related":[],"severity":"error"},{"col":1,"end_col":1,"file":"/source/app.contract","id":"analyze-no-component","line":1,"message":"a file needs a component","related":[],"severity":"error"}]
+Parsed native test: ink.test.contract
+Parsed native test: mount.test.contract
+bun test v1.4.2 (744846f84)
+
+tests/bridge.test.mjs:
+(pass) unsupported hosts report unavailable and never call the module [2.33ms]
+(pass) native state is observed and unsaved or undo state is preserved [0.19ms]
+(pass) page-scoped commands and tool changes reach native with only their expected fields [0.31ms]
+(pass) native refusal and transport failure cannot become successful saves [0.25ms]
+
+ 4 pass
+ 0 fail
+Ran 4 tests across 1 file. [22.00ms]
