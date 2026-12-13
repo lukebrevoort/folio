@@ -23,9 +23,16 @@ host reporting it below the trigger. It checks the title, visible Done text,
 trailing alignment, focus eligibility, option bounds and full content.
 The 16 pt root keeps four choices on one row. Adjacent pairs wrap together
 into two columns at the larger tested sizes. Captions scale from 13 to 40 pt
-to leave room inside the widest 134 pt button. The heading and Done share a
+and the four standard buttons grow to 134 pt wide. The heading and Done share a
 line through 32 pt. At 33 pt the dialog fits but the old Done label clipped,
 so the replay checks both the caption and its button independently.
+
+At 53 pt the replay also rotates between 568 × 320, 320 × 568 and both
+834 × 1194 orientations in each reading direction. It repeats this with
+longer names substituted only in the temporary fixture. The trigger and
+options must contain their captions. The popup must fit the viewport and
+register as a scroller when its content exceeds the available height.
+Removing the height limit or vertical scrolling must fail at 568 × 320.
 
 The closed caption, miniature guides and accessible name follow the accepted
 choice. The label for Dots is “Paper, Dot grid”. An unknown ID displays Blank

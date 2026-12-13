@@ -43,5 +43,10 @@ bun -e '
   }
 ' < build.jsonl > args
 "$(cat compiler)" build "$EXACT_APP_DIR/app.contract" --json --errors-only -o app.plan
+# Stress longer names in the temporary fixture only, with the same layout.
+sed -e 's/"Blank"/"Unlined paper"/g' -e 's/"Ruled"/"Wide ruled"/g' \
+    -e 's/"Grid"/"Quadrille"/g' -e 's/"Dots"/"Dot grid"/g' \
+    "$root/Paper/picker.contract" > "$EXACT_APP_DIR/picker.contract"
+"$(cat compiler)" build "$EXACT_APP_DIR/app.contract" --json --errors-only -o expanded.plan
 rustc +1.100.1 --edition 2024 "$root/tests/paper-controls/check.rs" @args -o check
 ./check
