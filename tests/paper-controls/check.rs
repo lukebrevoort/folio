@@ -282,8 +282,119 @@ fn unavailable(k: &Kernel, w: f32) {
     row(k, f, [true, false, true], w);
 }
 
+// The regular dialog test assumes the host has room below the trigger.
+// At maximum type, rotate a short viewport and inspect the scrollable contents.
+fn resized_dialog(plan: &Plan, first: &str) {
+    use exact_kernel::Direction;
+    use exact_runner::time::{Launch, launching_with};
+
+    let caption = |label: NodeRef<'_>, parent| {
+        let text = inside(label, parent);
+        assert!(
+            text.height <= 2.5 * label.text_style().font_size,
+            "unexpected line break for {:?}: {text:?}",
+            label.props.str(PropId::TestId)
+        );
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let launch = Launch {
+            direction: Some(direction),
+            ..Launch::NONE
+        };
+        let mut r = launching_with(launch, || {
+            Runner::boot(
+                plan.clone(),
+                (),
+                Kernel::with_monospace(),
+                Default::default(),
+                "/",
+            )
+            .unwrap()
+        });
+        r.set_root_font_size(53.).unwrap();
+        for (w, h) in [
+            (568., 320.),
+            (320., 568.),
+            (834., 1194.),
+            (1194., 834.),
+            (568., 320.),
+        ] {
+            r.set_viewport(w.into(), h.into()).unwrap();
+            let root = r.roots()[0];
+            r.kernel_mut()
+                .compute_layout(root, Offer::definite(w, h))
+                .unwrap();
+            let k = r.kernel();
+            let button = node(k, CONTROLS[0]);
+            inside(
+                button,
+                Frame {
+                    width: w,
+                    height: h,
+                    ..Frame::default()
+                },
+            );
+            let current = node(k, "paper-menu-current");
+            assert_eq!(current.props.str(PropId::Text), Some(first));
+            caption(current, button.frame);
+            let menu = node(k, "paper-menu").id;
+            let (width, height) = k.host_block_size(menu).unwrap();
+            assert!(
+                width <= w - 16. + EPS && height <= h - 16. + EPS,
+                "popup {width}x{height} outside {w}x{h} inset"
+            );
+            let bounds = [0., 0., width.into(), height.into()];
+            r.top_layer_frames(&[(menu, bounds, None)], None);
+            let k = r.kernel();
+            let panel = k.node(menu).unwrap();
+            let scroll = k.scrollers().contains(&panel.key);
+            println!(
+                "{direction:?} {first} {w}x{h}: popup {width}x{height} content {:?} scroll={scroll}",
+                panel.content
+            );
+            assert!(panel.content.0 <= width + EPS, "horizontal overflow");
+            assert!(
+                panel.content.1 <= height + EPS || scroll,
+                "unreachable paper choices"
+            );
+            let content = Frame {
+                width,
+                height: panel.content.1.max(height),
+                ..Frame::default()
+            };
+            let header = inside(panel.child_nodes().next().unwrap(), content);
+            let done = node(k, "paper-done");
+            inside(done, header);
+            inside(done.child_nodes().next().unwrap(), done.frame);
+            let picker = inside(node(k, "paper-picker"), content);
+            assert!(header.y + header.height <= picker.y + EPS);
+            assert_eq!(node(k, "label-blank").props.str(PropId::Text), Some(first));
+            let mut choices: Vec<Frame> = Vec::new();
+            for id in ["blank", "ruled", "grid", "dot-grid"] {
+                let choice = node(k, &format!("paper-{id}"));
+                let f = inside(choice, picker);
+                assert!(f.width >= 44. && f.height >= 44.);
+                caption(node(k, &format!("label-{id}")), f);
+                for other in &choices {
+                    assert!(
+                        other.x + other.width <= f.x + EPS
+                            || f.x + f.width <= other.x + EPS
+                            || other.y + other.height <= f.y + EPS,
+                        "overlap {id}"
+                    );
+                }
+                choices.push(f);
+            }
+            r.top_layer_frames(&[], None);
+        }
+    }
+}
+
 fn main() {
     let plan = Plan::decode(&std::fs::read("app.plan").unwrap()).unwrap();
+    resized_dialog(&plan, "Blank");
+    let expanded = Plan::decode(&std::fs::read("expanded.plan").unwrap()).unwrap();
+    resized_dialog(&expanded, "Unlined paper");
     let mut r = Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
     let history = [CONTROLS[1], CONTROLS[2]].map(|id| node(r.kernel(), id).key);
     // Each array marks the disabled controls in Paper, Undo, Redo order.
