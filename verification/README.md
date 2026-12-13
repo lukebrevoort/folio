@@ -118,10 +118,10 @@ The reviewer flags record who performed the independent pass. The runner checks 
 | --- | --- |
 | Implementation | The builder records the candidate SHA, positive and negative checks, and the gaps. |
 | Independent review | A separate reviewer verifies that exact SHA in a separate checkout, reproduces the checks, and records evidence. A changed head starts a new review. |
-| Awaiting Approval | Every check required for the selected decision has passed on the candidate SHA and independent review is recorded. Ask Luke for one explicit decision on that SHA and target. |
-| Done | For a merge decision, GitHub records the approved candidate merged with its evidence and gaps. The runner stops its rollout tracking at Awaiting Approval. |
+| Awaiting Approval | The runner's readiness label: every check required by the selected plan has passed on the candidate SHA and independent review is recorded. For an eligible Folio merge, follow [the repository merge policy](../AGENTS.md): merge and notify Luke. A release decision still requires separate approval. |
+| Done | For a merge decision, GitHub records the verified candidate merged with its evidence and gaps. The runner stops its rollout tracking at Awaiting Approval. |
 
-The pilot requires portable and mounted Simulator checks for the default `merge` decision. `--target internal-release` also requires real Pencil/iPad, signing, and matching TestFlight install evidence. Collect distribution evidence only within a separately authorized internal-release run. Record Luke’s internal-release decision separately from his merge decision. Status notices communicate progress and carry no approval.
+The pilot requires portable and mounted Simulator checks for the default `merge` decision. `--target internal-release` also requires real Pencil/iPad, signing, and matching TestFlight install evidence. Collect distribution evidence only within a separately authorized internal-release run. Record Luke’s internal-release decision separately. A verification status notice does not authorize signing, distribution, or a release.
 
 | Exit | Meaning |
 | --- | --- |
