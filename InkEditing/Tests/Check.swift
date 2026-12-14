@@ -41,6 +41,7 @@ struct Check {
             check(disk.id == page.id && disk.ink == page.ink && disk.revision == page.revision, "reopen")
         }
         print("PASS reopen preserves page IDs, final revisions and archives")
+        try await crossPagePasteHistory(reopened, at: root)
         try await lassoGeometry(reopened, at: root)
         try await revisitHistory(reopened, at: root)
         try await precisionChecks(reopened, root: root)
@@ -55,6 +56,63 @@ struct Check {
         #if canImport(PencilKit)
         try await checkPencil(reopened)
         #endif
+    }
+
+    static func crossPagePasteHistory(_ store: isolated PageStore, at root: URL) throws {
+        let source = try store.create(ink: Fixture.write([
+            Mark(style: "blue", x: 5, y: 6), Mark(style: "green", x: 50, y: 60),
+            Mark(style: "red", x: 12, y: 11)
+        ]))
+        let anchor = Mark(style: "anchor", x: 9, y: 7)
+        let destination = try store.create(ink: Data([32]) + Fixture.write([anchor]))
+        func file(_ page: StoredPage) throws -> Data {
+            try Data(contentsOf: root.appendingPathComponent(page.id.uuidString + ".folio-page"))
+        }
+        let original = try file(source)
+        let editor = Editor(store: store)
+        var h = try editor.open(source.id, store: store)
+        h = try editor.apply(box, using: h, store: store)
+        check(editor.selected == [0, 2], "source lasso")
+        let copied = try editor.apply(.copy, using: h, store: store)
+        check(try file(source) == original && editor.selected == [0, 2], "copy changed source")
+
+        // Leave a real selection at risk, including on the same-revision return to A.
+        func rejectLateErase(_ store: isolated PageStore, _ live: Editor.Handle, _ indices: [Int]) throws {
+            let before = try file(destination)
+            check(editor.selected == indices, "missing live selection")
+            do {
+                try editor.apply(.eraseStrokes, using: copied, store: store)
+                fatalError("retired source selection erased ink")
+            } catch InkEditError.stale {}
+            guard try editor.active == live && editor.selected == indices &&
+                  file(source) == original && file(destination) == before else {
+                fatalError("late erase changed a selection or page")
+            }
+        }
+
+        h = try editor.open(destination.id, store: store)
+        h = try editor.apply(box, using: h, store: store)
+        try rejectLateErase(store, h, [0])
+        h = try editor.apply(.paste(shift), using: h, store: store)
+        let pasted = try store.load(destination.id)
+        let expected = [anchor, Mark(style: "blue", x: 35, y: 10), Mark(style: "red", x: 42, y: 15)]
+        check(try Fixture.read(pasted.ink) == expected && file(source) == original, "wrong private paste")
+        h = try editor.apply(.undo, using: h, store: store)
+        let undone = try store.load(destination.id)
+        check(try undone.ink == destination.ink && file(source) == original, "cross-page paste undo")
+        h = try editor.apply(.redo, using: h, store: store)
+        let redone = try store.load(destination.id)
+        guard try h.page == destination.id && h.revision == redone.revision &&
+              redone.ink == pasted.ink && redone.revision > undone.revision &&
+              undone.revision > pasted.revision && file(source) == original else {
+            fatalError("cross-page paste redo did not restore exact ink")
+        }
+        let saved = try file(destination)
+        h = try editor.open(source.id, store: store)
+        h = try editor.apply(box, using: h, store: store)
+        try rejectLateErase(store, h, [0, 2])
+        check(try file(destination) == saved, "return to source changed destination")
+        print("PASS cross-page paste undo and redo, unchanged source and stale selection refusal on both pages")
     }
 
     static func lassoGeometry(_ store: isolated PageStore, at root: URL) throws {
