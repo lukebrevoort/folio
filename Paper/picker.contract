@@ -55,12 +55,13 @@ component PagePaperMenu
 
   action choose(id: string)
     if not blocked and templateId != ""
+      focus("paper-done")
       save(page, session, id)
 
   view
     row
       if templateId == ""
-        text "Paper unavailable" role="status" testId="paper-unavailable" max-width=176 font-size="0.8125rem" overflow-wrap="anywhere"
+        text "Paper unavailable" role="status" testId="paper-unavailable" max-width="11rem" font-size="0.8125rem" overflow-wrap="anywhere"
       else
         button popovertarget="paper-menu" aria-haspopup="dialog" testId="paper-menu-button" aria-label=(templateId == "dot-grid" ? "Paper, Dot grid" : `Paper, ${caption}`) disabled=blocked appearance="none" display="flex" flex-direction="row" align-items="center" justify-content="center" box-sizing="border-box" min-height=48 flex-shrink=0 padding="6px 8px" gap=4 border-radius=14 background-color="light-dark(#e7efeb, #2e403a)" opacity=(blocked ? 0.82 : 1)
           PaperThumbnail(pattern=templateId)
@@ -70,5 +71,5 @@ component PagePaperMenu
         column popover="auto" id="paper-menu" testId="paper-menu" role="dialog" aria-label="Page paper" width=298 max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6 border-radius=14 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block"
           row align-items="center" flex-wrap="wrap" justify-content="flex-end" gap=4
             text "Page paper" font-weight=600 flex-grow=1
-            button "Done" popovertarget="paper-menu" popovertargetaction="hide" testId="paper-done" min-height=44 min-width=44 flex-shrink=0
+            button "Done" popovertarget="paper-menu" popovertargetaction="hide" id="paper-done" testId="paper-done" min-height=44 min-width=44 flex-shrink=0
           PaperPicker(templateId=templateId, disabled=blocked, choose=choose)

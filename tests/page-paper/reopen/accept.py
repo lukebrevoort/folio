@@ -79,15 +79,22 @@ class Visit:
             if selected:
                 assert trigger.get_attribute("aria-label") == "Paper, " + name
 
-    def hold(self, owner, confirmed, choice):
-        self.get("paper-" + choice).tap()
+    def hold(self, owner, confirmed, choice, *, keyboard=False):
+        target = self.get("paper-" + choice)
+        if keyboard:
+            target.press("Space")
+        else:
+            target.tap()
         request = self.call("take")
         expected = dict(page=owner["page"], session=owner["session"], templateId=choice)
         assert request == expected, ("incorrect save identity", request, expected)
         self.check(owner, confirmed, pending=True)
-        # A real second tap while pending must not enqueue a duplicate.
-        box = self.get("paper-" + choice).bounding_box()
-        self.page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        if keyboard:
+            expect(self.get("paper-done")).to_be_focused()
+        else:
+            # A real second tap while pending must not enqueue a duplicate.
+            box = target.bounding_box()
+            self.page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         log("held", request=request, visible=confirmed)
         return request
 
@@ -108,6 +115,15 @@ class Visit:
         assert self.call("idle"), "duplicate save"
         log("resolved", outcome=outcome, owner=state, visible=template)
         return state
+
+    def keyboard_return(self):
+        expect(self.get("paper-done")).to_be_focused()
+        self.page.keyboard.press("Escape")
+        expect(self.get("paper-menu")).to_be_hidden()
+        expect(self.get("paper-menu-button")).to_be_focused()
+        self.page.keyboard.press("Enter")
+        expect(self.get("paper-menu")).to_be_visible()
+        assert self.call("idle"), "reopening sent a save"
 
     def capture(self, name):
         self.page.evaluate("() => document.fonts.ready")
@@ -183,9 +199,11 @@ def exercise(pw, root):
             expect(visit.get("paper-menu")).to_be_hidden()
             visit.check(owner, current)
             assert visit.call("idle"), "same selection or dismissal wrote"
-            visit.hold(owner, current, choice)
+            visit.hold(owner, current, choice, keyboard=choice == "grid")
             assert inventory(root) == before, "early write"
             saved = visit.resolve("accepted", owner, choice)
+            if choice == "grid":
+                visit.keyboard_return()
             assert a.is_file() and a.read_bytes() == record(A, choice), "wrong A bytes"
             assert inventory(root, skip=a) == neighbors, "neighbor changed"
             # Both captures begin by opening the menu from its resting state.
@@ -211,8 +229,9 @@ def exercise(pw, root):
     before = inventory(root)
     with cold(pw, root, A, "dot-grid", PORTRAIT) as (visit, owner):
         (root / "pending").mkdir()
-        visit.hold(owner, "dot-grid", "grid")
+        visit.hold(owner, "dot-grid", "grid", keyboard=True)
         visit.resolve("refused", owner, "dot-grid")
+        visit.keyboard_return()
         visit.capture("A-refused")
         (root / "pending").rmdir()
         assert inventory(root) == before, "refusal wrote"
@@ -242,7 +261,15 @@ def exercise(pw, root):
                       ("truncated", record(A, "grid")[:-1])):
         a.write_bytes(bad)
         snapshot = inventory(root)
-        with cold(pw, root, A, "", PORTRAIT) as (visit, _):
+        display = {"case": (320, 568, "light", 42), "truncated": (375, 667, "dark", 53)}.get(case, PORTRAIT)
+        with cold(pw, root, A, "", display) as (visit, _):
+            # Even at the largest size each of the two words fits on one line.
+            lines, overflow = visit.get("paper-unavailable").evaluate("""e => {
+                const range = new Range();
+                range.selectNodeContents(e);
+                return [range.getClientRects().length, e.scrollWidth > e.clientWidth];
+            }""")
+            assert 1 <= lines <= 2 and not overflow, ("split or clipped status", display, lines)
             if case == "foreign":
                 visit.capture("A-unavailable")
         assert inventory(root) == snapshot, "invalid metadata rewritten"
