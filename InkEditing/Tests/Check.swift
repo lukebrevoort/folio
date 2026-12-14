@@ -41,6 +41,7 @@ struct Check {
             check(disk.id == page.id && disk.ink == page.ink && disk.revision == page.revision, "reopen")
         }
         print("PASS reopen preserves page IDs, final revisions and archives")
+        try await lassoGeometry(reopened, at: root)
         try await revisitHistory(reopened, at: root)
         try await precisionChecks(reopened, root: root)
         let other = try PageStore(directory: root.appendingPathComponent("other"))
@@ -54,6 +55,61 @@ struct Check {
         #if canImport(PencilKit)
         try await checkPencil(reopened)
         #endif
+    }
+
+    static func lassoGeometry(_ store: isolated PageStore, at root: URL) throws {
+        let marks = [Mark(style: "first", x: 12, y: 16), Mark(style: "outside", x: 25, y: 30),
+                     Mark(style: "last", x: 4, y: 2)]
+        let page = try store.create(ink: Fixture.write(marks))
+        let file = root.appendingPathComponent(page.id.uuidString + ".folio-page")
+        let original = try Data(contentsOf: file)
+        let editor = Editor(store: store)
+        var handle = try editor.open(page.id, store: store)
+        let a = CGPoint.zero, b = CGPoint(x: 20, y: 0)
+        let c = CGPoint(x: 20, y: 20), d = CGPoint(x: 0, y: 20)
+        let square = [a, b, c, d]
+        let limit: CGFloat = 1_073_741_824
+        let collapsed = [[a, b], [a, a, a], [a, b, a, b],
+                         [a, CGPoint(x: 1, y: 1), c],
+                         [CGPoint(x: -limit, y: limit), a, CGPoint(x: limit, y: -limit)],
+                         [a, b, c, b, a], [a, b, c, b, CGPoint(x: 10, y: 0)],
+                         square + square]
+        handle = try editor.apply(.select(square), using: handle, store: store)
+        check(editor.selected == [0, 2], "missing ordered lasso control")
+        for path in collapsed {
+            for trace in [path, Array(path.reversed())] {
+                do {
+                    try editor.apply(.select(trace), using: handle, store: store)
+                    fatalError("collapsed lasso accepted")
+                } catch InkEditError.invalidGeometry {}
+                check(editor.active == handle && editor.selected == [0, 2], "collapsed lasso lost selection")
+            }
+        }
+
+        let tiny = CGFloat.leastNonzeroMagnitude
+        let valid: [([CGPoint], [Int])] = [
+            ([a, b, b, c, d, a], [0, 2]), // repeated samples
+            ([a, c, d, b], [0, 2]), // bow tie, signed area zero
+            ([a, b, CGPoint(x: 20, y: 2), CGPoint(x: 0, y: 2)], []), // bottom edge excluded
+            (square, [0, 2]),
+            ([a, CGPoint(x: tiny, y: 0), CGPoint(x: 0, y: tiny)], []),
+            (square, [0, 2]),
+            ([CGPoint(x: limit, y: limit), CGPoint(x: limit.nextDown, y: limit),
+              CGPoint(x: limit, y: limit.nextDown)], []),
+            // These triangles disappear if the products or differences round first.
+            ([a, CGPoint(x: limit, y: limit - 1), CGPoint(x: limit - 1, y: limit - 2)], []),
+            ([CGPoint(x: -limit, y: -limit), CGPoint(x: limit, y: limit), CGPoint(x: 0, y: tiny)], []),
+            ([CGPoint(x: 4, y: 2), CGPoint(x: 5, y: 2), CGPoint(x: 4, y: CGFloat(2).nextUp)], [2])
+        ]
+        for (path, expected) in valid {
+            for trace in [path, Array(path.reversed())] {
+                let prior = handle
+                handle = try editor.apply(.select(trace), using: prior, store: store)
+                check(handle != prior && editor.selected == expected, "valid lasso changed")
+            }
+        }
+        check(try handle.revision == 0 && Data(contentsOf: file) == original, "lasso changed disk")
+        print("PASS collapsed lassos retain ordered selection, valid empty and skinny loops still apply")
     }
 
     // A valid replacement can keep both the page ID and its revision. An old

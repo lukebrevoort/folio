@@ -140,7 +140,8 @@ final class InkEditor<Archive: StrokeArchive> {
         switch action {
         case .cancel, .pan: return nil
         case let .select(points):
-            guard points.count >= 3, points.allSatisfy({ Self.inWorld($0.x) && Self.inWorld($0.y) }) else {
+            guard points.count >= 3, points.allSatisfy({ Self.inWorld($0.x) && Self.inWorld($0.y) }),
+                  Self.hasInterior(points) else {
                 throw InkEditError.invalidGeometry
             }
             selected = strokes.indices.filter { i in
@@ -210,6 +211,70 @@ final class InkEditor<Archive: StrokeArchive> {
         let moved = Archive.translate(stroke, by: delta)
         try validate(Archive.bounds(moved))
         return moved
+    }
+
+    // A closed path encloses an even-odd region exactly when some part of an
+    // edge is traversed an odd number of times. On each line, parity changes only
+    // at endpoints. Count ends on that line together, even on opposite rays.
+    // This also handles a return stroke sampled at different points.
+    private static func hasInterior(_ points: [CGPoint]) -> Bool {
+        var incident: [CGPoint: [CGPoint]] = [:]
+        var a = points[points.count - 1]
+        for b in points where a != b {
+            incident[a, default: []].append(b)
+            incident[b, default: []].append(a)
+            a = b
+        }
+        for (p, var ends) in incident {
+            // Every visit adds two ends. At a repeated vertex, sort the
+            // undirected lines into one half-plane so equal lines pair off.
+            if ends.count > 2 {
+                func flip(_ q: CGPoint) -> Bool { q.y < p.y || (q.y == p.y && q.x < p.x) }
+                ends.sort { u, v in
+                    let turn = orientation(p, u, v)
+                    return flip(u) == flip(v) ? turn > 0 : turn < 0
+                }
+            }
+            for i in stride(from: 0, to: ends.count, by: 2) {
+                if orientation(p, ends[i], ends[i + 1]) != 0 { return true }
+            }
+        }
+        return false
+    }
+
+    // Sign of the triangle determinant. Neither an area tolerance nor rounded
+    // coordinate differences can distinguish every thin loop from a line.
+    private static func orientation(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Int {
+        if b == c || (a.x == b.x && a.x == c.x) || (a.y == b.y && a.y == c.y) { return 0 }
+
+        // A binary64 significand has 53 bits. Keep the common factor 2^-104
+        // implicit and accumulate the six exact products in exponent order.
+        var terms: [(power: Int, value: Int128)] = []
+        func add(_ x: CGFloat, _ y: CGFloat, _ sign: Int128) {
+            guard x != 0, y != 0 else { return }
+            let product = Int128(x.significand * 0x1p52) * Int128(y.significand * 0x1p52)
+            terms.append((x.exponent + y.exponent, (x.sign == y.sign ? sign : -sign) * product))
+        }
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            add(p.x, q.y, 1)
+            add(p.y, q.x, -1)
+        }
+        terms.sort { $0.power > $1.power }
+        var total: Int128 = 0
+        var power = 0
+        for term in terms {
+            if total != 0 {
+                let shift = power - term.power
+                // All remaining products together are smaller than 6 * 2^106.
+                // Stop before shifting if they cannot change the sign.
+                let bits = Int128.bitWidth - total.magnitude.leadingZeroBitCount
+                if bits + shift > 109 { break }
+                total <<= shift
+            }
+            total += term.value
+            power = term.power
+        }
+        return Int(total.signum())
     }
 
     private static func contains(_ point: CGPoint, polygon: [CGPoint]) -> Bool {
