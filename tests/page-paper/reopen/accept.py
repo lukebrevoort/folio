@@ -180,6 +180,102 @@ PORTRAIT = (834, 1194, "light", 16)
 LANDSCAPE = (1194, 834, "dark", 32)
 
 
+def interrupted(pw, root, display, outcome):
+    """Never auto-open a dismissed menu until the keyboard assertion has run."""
+    a = root / (A + ".folio-paper")
+    a.write_bytes(record(A, "ruled"))
+    neighbors = inventory(root, skip=a)
+    with cold(pw, root, A, "ruled", display) as (visit, owner):
+        page = visit.page
+        trigger = visit.get("paper-menu-button")
+        menu = visit.get("paper-menu")
+        done = visit.get("paper-done")
+        posts = []
+
+        def count_save(request):
+            if request.method == "POST" and request.url.endswith("/save"):
+                posts.append(request.post_data_json)
+
+        page.on("request", count_save)
+        for mode in ("escape", "tap", "across", "done", "leave", "outside", "expired"):
+            done.tap()
+            expect(menu).to_be_hidden()
+            trigger.press("Enter")
+            expect(menu).to_be_visible()
+            before = inventory(root)
+            current = owner["templateId"]
+            choice = "grid" if current == "ruled" else "ruled"
+            posts.clear()
+            request = visit.hold(owner, current, choice, keyboard=True)
+            if mode in ("tap", "across"):
+                # Locator.tap() waits for enablement. Start on the locked swatch itself.
+                blank = visit.get("paper-blank")
+                box = blank.bounding_box()
+                point = dict(x=box["x"] + box["width"] / 2, y=box["y"] + box["height"] / 2)
+                if mode == "tap":
+                    page.touchscreen.tap(point["x"], point["y"])
+                else:
+                    finger = page.context.new_cdp_session(page)
+                    finger.send("Input.dispatchTouchEvent", dict(type="touchStart", touchPoints=[point]))
+                expect(done).to_be_focused()
+            else:
+                if mode == "outside":
+                    # The last few pixels below an enlarged popup must still dismiss it.
+                    bounds = menu.bounding_box()
+                    bottom = display[1] - 1
+                    assert bounds["y"] + bounds["height"] < bottom
+                    page.touchscreen.tap(display[0] / 2, bottom)
+                elif mode == "done":
+                    done.tap()
+                else:
+                    page.keyboard.press("Escape")
+                expect(menu).to_be_hidden()
+                if mode == "leave":
+                    page.touchscreen.tap(2, display[1] - 2)
+            assert inventory(root) == before, "early save"
+            expected = "expired" if mode == "expired" else outcome
+            if expected == "expired":
+                visit.call("activate", B)
+                visit.call("activate", A)
+            elif expected == "refused":
+                (root / "pending").mkdir()
+            result, owner = visit.call("process")
+            if expected == "refused":
+                (root / "pending").rmdir()
+            assert result == expected, (mode, result, expected)
+            confirmed = choice if result == "accepted" else current
+            visit.call("reply")
+            visit.get(f"owner-{A}-{owner['session']}").wait_for()
+            expect(trigger).to_be_enabled()
+            expect(visit.get("paper-menu-current")).to_have_text(LABEL[confirmed])
+            if mode == "across":
+                finger.send("Input.dispatchTouchEvent", dict(type="touchEnd", touchPoints=[]))
+                finger.detach()
+            if mode in ("tap", "across"):
+                visit.keyboard_return()
+            elif mode in ("leave", "outside", "expired"):
+                expect(menu).to_be_hidden()
+                # Let queued focus changes run before testing the negative.
+                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                expect(trigger).not_to_be_focused()
+                trigger.tap()
+            else:
+                expect(menu).to_be_hidden()
+                expect(trigger).to_be_focused()
+                page.keyboard.press("Enter")
+            expect(menu).to_be_visible()
+            visit.check(owner, confirmed)
+            assert posts == [request] and visit.call("idle"), ("extra save", posts)
+            assert a.read_bytes() == record(A, confirmed)
+            if result != "accepted":
+                assert inventory(root) == before
+            assert inventory(root, skip=a) == neighbors
+            log("interrupted", mode=mode, result=result, confirmed=confirmed, posts=len(posts))
+        visit.hold(owner, confirmed, "blank")
+        visit.resolve("accepted", owner, "blank")
+        assert a.read_bytes() == record(A, "blank") and inventory(root, skip=a) == neighbors
+
+
 def exercise(pw, root):
     a = root / (A + ".folio-paper")
     b = root / (B + ".folio-paper")
@@ -275,6 +371,8 @@ def exercise(pw, root):
         assert inventory(root) == snapshot, "invalid metadata rewritten"
         log("unavailable", reason=case, unchanged=True)
     assert inventory(root, skip=a) == neighbors
+    interrupted(pw, root, (320, 568, "light", 42), "accepted")
+    interrupted(pw, root, (320, 568, "dark", 53), "refused")
     log("pass", scope="Exact picker and synthetic file host only")
 
 
