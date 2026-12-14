@@ -48,6 +48,8 @@ class Inventory(unittest.TestCase):
     def review(self):
         result = run_cli(self.directory, self.manifest)
         self.assertIs(result["native_verified"], False)
+        self.assertIs(result["homebase_verified"], False)
+        self.assertIs(result["simulator_scheduling_allowed"], False)
         self.assertEqual(result["apple"], inv.APPLE)
         return result
 

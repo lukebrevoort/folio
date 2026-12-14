@@ -80,3 +80,18 @@ existing host preflight and a disposable synthetic store, then check actual
 drawing, save, relaunch and editable recovery. See the parent verification
 README. Native results belong in separate evidence. This renderer always
 emits native_verified false and flags any changed or missing Apple declaration.
+
+## Offline source receipt exercise
+
+From a Git checkout containing public merge `2b8a590` and its first parent, run
+`python3 -I -B verification/portable_receipt/test_receiver.py`. It checks the
+merge tree, two changed paths and raw blob digests against fixed Paper #89 pins.
+The run ID and receiver are simulated. The origin input represents an observation
+outside the receipt. A cloud origin fails even with a Homebase label and exact
+bytes. Only the comparison can return `synthetic-match`. Both the comparison and
+Linux inventory keep Homebase verification and Simulator scheduling false.
+
+For an actual decision, obtain a fresh job ID and candidate pins independently,
+then require an authorized receiver to verify its own clean checkout and bytes
+and return evidence bound to that job through a trusted channel. This exercise
+cannot authenticate a receiver, grant access or replace the host approval process.
