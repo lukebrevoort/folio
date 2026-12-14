@@ -106,6 +106,36 @@ def inspect(directory, name, row, expected):
     return result
 
 
+def synthetic_receiver(expected, origin, files, raw):
+    """Compare a test receipt to independent job pins. Never attest a machine."""
+    def verdict(reason):
+        return {"comparison": reason, "homebase_verified": False,
+                "simulator_scheduling_allowed": False}
+
+    if origin != "Homebase":
+        return verdict("wrong origin")
+    try:
+        receipt = decode(raw)
+    except (ValueError, TypeError):
+        return verdict("malformed")
+    fields = {"commit", "tree", "run", "sha256"}
+    if (not isinstance(receipt, dict) or set(expected) != fields or
+            set(receipt) != fields | {"receiver", "synthetic"} or receipt["synthetic"] is not True):
+        return verdict("invalid fields")
+    if receipt["receiver"] != "Homebase":
+        return verdict("wrong receiver")
+    for key in ("commit", "tree", "run", "sha256"):
+        if receipt[key] != expected[key]:
+            return verdict("wrong " + key)
+    if (not all(isinstance(expected[k], str) and re.fullmatch("[0-9a-f]{40}", expected[k])
+                for k in ("commit", "tree")) or
+            not isinstance(expected["run"], str) or not expected["run"].strip()):
+        return verdict("invalid pins")
+    if not files or {k: hashlib.sha256(v).hexdigest() for k, v in files.items()} != expected["sha256"]:
+        return verdict("source mismatch")
+    return verdict("synthetic-match")
+
+
 def render(directory, expected):
     issues = []
     try:
@@ -126,7 +156,8 @@ def render(directory, expected):
         rows = {}
     portable = {name: inspect(directory, name, rows.get(name), expected) for name in FILES}
     return {"purpose": "human review only", "expected": expected, "issues": issues,
-            "portable": portable, "apple": APPLE, "native_verified": False}
+            "portable": portable, "apple": APPLE, "native_verified": False,
+            "homebase_verified": False, "simulator_scheduling_allowed": False}
 
 
 def main():
