@@ -9,7 +9,13 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export EXACT_APP_DIR="$scratch/library"
 mkdir "$EXACT_APP_DIR"
-cp "$root/library.contract" "$root/tests/library/"{app.contract,app.json,app.test.contract} "$EXACT_APP_DIR/"
+case "${2:-app}" in
+  app|resume) fixture="${2:-app}" ;;
+  *) echo "Choose app or resume for the Library fixture." >&2; exit 2 ;;
+esac
+cp "$root/library.contract" "$root/tests/library/app.json" "$EXACT_APP_DIR/"
+cp "$root/tests/library/$fixture.contract" "$EXACT_APP_DIR/app.contract"
+cp "$root/tests/library/$fixture.test.contract" "$EXACT_APP_DIR/app.test.contract"
 cd "$EXACT_ROOT"
 compiler=(cargo +1.100.1 run --quiet --locked -p contract --bin contract --)
 "${compiler[@]}" build "$EXACT_APP_DIR/app.contract" --json --errors-only -o "$scratch/library.plan"
@@ -19,7 +25,7 @@ test -s "$scratch/tests.json"
 case "${1:-ios}" in
   parse) exit 0 ;;
   ios|linux) ;;
-  *) echo "Usage: bash tests/library/run.sh [ios|linux|parse]" >&2; exit 2 ;;
+  *) echo "Usage: bash tests/library/run.sh [ios|linux|parse] [app|resume]" >&2; exit 2 ;;
 esac
 cd "$EXACT_APP_DIR"
 bun -e '
