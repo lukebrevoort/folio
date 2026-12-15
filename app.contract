@@ -183,6 +183,8 @@ component Folio
             column background-color="light-dark(#f7f6f1, #202623)" flex-shrink=0
               row width="100%" max-width=980 margin="0 auto" padding="20px 20px 0" box-sizing="border-box" gap=10 align-items="center" flex-wrap="wrap" justify-content="flex-end"
                 if writing.canCreate
+                  if writing.items.filter(item => item.parentID == writing.folderID).length == 0
+                    text (writing.folderID == none ? "Choose New notebook to start writing." : "Choose New notebook to write in this folder.") testId="start-hint" flex=1 min-width=220 font-size=17 font-weight=500 color="light-dark(#285348, #c1e5d4)" overflow-wrap="anywhere"
                   button "New folder" testId="new-folder" press=present(writing.scope.visit, "folder") disabled=blocked appearance="none" min-height=48 min-width=124 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="light-dark(#285348, #c1e5d4)" background-color="light-dark(#e1ede6, #30463c)"
                   button "New notebook" testId="new-notebook" press=present(writing.scope.visit, "notebook") disabled=blocked appearance="none" min-height=48 min-width=150 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="#ffffff" background-color="#285c50"
                 else
@@ -193,15 +195,20 @@ component Folio
             button "‹ Library" press=run("library", writing.active, "") disabled=(busy or showingPages) min-width=44 min-height=44 testId="back-library"
             button press=togglePages disabled=busy min-width=44 min-height=44 testId="pages" aria-label=(showingPages ? "Done" : `Pages, ${activeTitle}`)
               text (showingPages ? "Done" : activeTitle == "" ? "Pages" : activeTitle)
-            row role="status" testId="save-status" align-items="center" justify-content="center" gap=6 flex=1 min-height=44
+            row role="status" testId="save-status" align-items="center" justify-content="center" gap=8 flex=1 min-width=190 min-height=44 flex-wrap="wrap"
               if writing.recovery and not writing.failed
                 text "Reopen Folio to check the last page change." testId="recovery"
               else if writing.failed
-                text "Unsaved ink. Retry before switching pages." testId="unsaved-ink" font-size="0.875rem"
-                button press=run("retry", writing.active, "") disabled=(waiting or not writing.canvasMounted) min-height=44 testId="retry-save"
+                text "Ink not saved. Stay on this page." testId="unsaved-ink" font-size=16 font-weight=600 color="light-dark(#a73542, #ffacb6)"
+                button press=run("retry", writing.active, "") disabled=(waiting or not writing.canvasMounted) min-height=44 testId="retry-save" appearance="none" border-radius=22 padding="8px 16px" background-color="light-dark(#285c50, #c1e5d4)" color="light-dark(#ffffff, #20382e)" font-weight=600
                   text "Retry save"
               else if writing.dirty
-                text "Saving…" testId="saving"
+                text "Saving ink…" testId="saving" color="light-dark(#486257, #c1e5d4)"
+              else if not waiting and writing.canvasMounted and not showingPages and writing.scope.page == writing.active and writing.scope.edit == "" and error == "" and not failed(operation)
+                if writing.scope.revision != "" and writing.scope.revision != "0" and writing.visibleStrokeCount > 0
+                  text "Ink saved" testId="ink-saved" font-size=16 color="light-dark(#486257, #c1e5d4)"
+                else if writing.visibleStrokeCount == 0 and writing.scope.revision == "0"
+                  text "Write with Apple Pencil" testId="paper-hint" font-size=16 color="light-dark(#486257, #c1e5d4)"
             WriterHistory(scope=actionScope, undoBlocked=undoBlocked, redoBlocked=redoBlocked, rtl=writing.rtl, undo=control("undo"), redo=control("redo"))
           WriterPalette(scope=actionScope, visit=writing.canvasVisit, disabled=controlsBlocked, erasing=writing.erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=control("usePen"), useEraser=control("useEraser"), chooseColor=selectColor(false), addFavorite=selectColor(true), chooseWidth=chooseWidth)
           column flex=1 min-height=0 width="100%" position="relative" testId="paper-region"
