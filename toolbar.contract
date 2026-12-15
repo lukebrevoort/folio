@@ -166,7 +166,7 @@ style WriterButton
   width=44 height=44 min-width=44 min-height=44 padding=0 flex-shrink=0 box-sizing="border-box"
   appearance="none" display="flex" align-items="center" justify-content="center" border-radius=14
   :focus-visible
-    outline="2px solid light-dark(#19493e, #cff5e8)" outline-offset=-3
+    outline="2px solid light-dark(#19493e, #cff5e8)" outline-offset=-5
 
 // The caller rotates scope on every availability or selection change, including
 // a failed save followed by recovery on the same page. A press has no pointer
@@ -183,6 +183,7 @@ component WriterKey
     choose: action
   slot
   state contact = -1
+  state device = ""
   state armed = ""
   state keyboardScope = ""
   state lifted = false
@@ -192,14 +193,18 @@ component WriterKey
   action start(e: PointerEvent)
     armed = (not blocked and e.isPrimary and e.button == 0) ? scope : ""
     contact = e.pointerId
+    device = e.pointerType
     lifted = false
 
   action lift(e: PointerEvent)
-    lifted = e.pointerId == contact and e.isPrimary and e.button == 0
+    lifted = e.pointerId == contact and e.pointerType == device and e.isPrimary and e.button == 0
 
   action bindKey(k: string, e: KeyboardEvent)
-    if not e.repeat and (k == " " or k == "Enter")
-      keyboardScope = scope
+    if k == " " or k == "Enter"
+      if e.repeat
+        preventDefault()
+      else
+        keyboardScope = scope
 
   action cancel
     keyboardScope = ""
@@ -208,7 +213,7 @@ component WriterKey
 
   action press(ticket: string, e: MouseEvent)
     let assisted = e.detail == 0 and e.pointerType == ""
-    let fresh = assisted ? (keyboardScope == "" or keyboardScope == scope) : (armed == scope and lifted)
+    let fresh = assisted ? (keyboardScope == "" or keyboardScope == scope) : (armed == scope and lifted and (e.pointerType == "" or e.pointerType == device))
     cancel()
     if not blocked and ticket == scope and fresh
       choose(ticket)
@@ -220,6 +225,7 @@ component WriterKey
       button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected
         aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
         disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
+        border=(active and (name == "pen" or name == "eraser" or expanded) ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
         background-color=(active ? "light-dark(#dcece4, #36574e)" : "transparent") opacity=(blocked ? 0.52 : 1)
         children
 
@@ -265,7 +271,7 @@ component WriterPalette
   derive blocked = disabled or scope == "" or visit == ""
   derive quick = ["#23272c", "#1e52ad", "#ad3946"]
   derive hues = penHues()
-  derive favorites = custom.filter(hex => not quick.includes(hex))
+  derive favorites = ["#317158"].concat(custom.filter(hex => not quick.includes(hex) and hex != "#317158"))
   derive widths = penWidths()
   state colorsOpen = false
   state widthsOpen = false
@@ -288,8 +294,12 @@ component WriterPalette
   state preview = 3.35
   state sliderEpoch = 0
   state previewTicket = ""
+  state dragTicket = ""
+  state dragPointer = -1
+  state stagedWidth = 0
   state dialogVisit = ""
   derive valid = normalizePenHex(draft)
+  derive known = quick.includes(valid) or favorites.includes(valid)
   derive sliderTicket = `${scope}/${sliderEpoch}`
   derive shownWidth = previewTicket == sliderTicket ? preview : width
 
@@ -346,7 +356,7 @@ component WriterPalette
 
   action selectInk(next: string, favorite: bool, ticket: string)
     if not blocked and ticket == scope and visit == dialogVisit and colorsOpen and next != ""
-      let adding = favorite and not quick.includes(next) and next != "#317158" and not favorites.includes(next)
+      let adding = favorite and not quick.includes(next) and not favorites.includes(next)
       if adding or next != color or erasing
         hidePopover("pen-palette")
         waitForButton("pen-palette")
@@ -374,17 +384,48 @@ component WriterPalette
   action retireSlider
     sliderEpoch = sliderEpoch + 1
     previewTicket = ""
+    dragTicket = ""
+    stagedWidth = 0
     if pendingFocus == "pen-width-slider"
       cancelFocus()
+
+  action beginDrag(ticket: string, e: PointerEvent)
+    if not blocked and ticket == sliderTicket and widthsOpen and visit == dialogVisit and e.isPrimary and e.button == 0
+      dragTicket = ticket
+      dragPointer = e.pointerId
+      stagedWidth = 0
+      previewTicket = ""
+
+  action cancelDrag(ticket: string, e: PointerEvent)
+    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer
+      retireSlider()
 
   action previewSize(ticket: string, next: number)
     if not blocked and ticket == sliderTicket and widthsOpen and visit == dialogVisit
       previewTicket = ticket
+      stagedWidth = 0
       preview = next
 
-  // The range reports input continuously, change at commit. Require its
-  // matching preview. Drop the instance on cancellation, close or new scope.
+  // A native range can send change even on cancellation. For a tracked
+  // drag require both change and the matching up, in either order.
+  // Keyboard and assistive input can have no pointer at all.
   action commitSize(ticket: string, next: number)
+    if ticket == dragTicket and ticket == sliderTicket
+      if ticket == previewTicket and next == preview
+        stagedWidth = next
+    else
+      applySize(ticket, next)
+
+  action liftDrag(ticket: string, e: PointerEvent)
+    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer
+      if e.isPrimary and e.button == 0
+        dragTicket = ""
+        if stagedWidth != 0
+          applySize(ticket, stagedWidth)
+      else
+        retireSlider()
+
+  action applySize(ticket: string, next: number)
     if not blocked and ticket == sliderTicket and ticket == previewTicket and widthsOpen and visit == dialogVisit and next == preview and next != width
       previewTicket = ""
       pendingFocus = "pen-width-slider"
@@ -460,7 +501,8 @@ component WriterPalette
             row gap=6 flex-wrap="wrap" flex-shrink=0
               button "Palette" press=back min-height=44
               button "Use color" press=selectInk(valid, false, ticket) testId="pen-use-color" disabled=(blocked or valid == "") min-height=44
-              button "Add to favorites" press=selectInk(valid, true, ticket) testId="pen-add-favorite" disabled=(blocked or valid == "") min-height=44
+              button press=selectInk(valid, true, ticket) testId="pen-add-favorite" disabled=(blocked or valid == "" or known) min-height=44
+                text (known ? "Already a favorite" : "Add to favorites")
           else
             row role="group" aria-label="Colors by hue" flex-wrap="wrap" flex-shrink=0
               for swatch in hues key=swatch.hex
@@ -492,7 +534,8 @@ component WriterPalette
           text `${shownWidth.toFixed(2)} pt` testId="pen-width-value" font-size="0.875rem" font-variant-numeric="tabular-nums"
         for ticket in [sliderTicket] key=ticket
           input type="range" id="pen-width-slider" testId="pen-width-slider" aria-label="Pen size" aria-valuetext=`${shownWidth.toFixed(2)} points`
-            min=1 max=10 step=0.05 value=shownWidth input=previewSize(ticket) pointercancel=retireSlider change=commitSize(ticket) disabled=blocked height=44 width="100%" flex-shrink=0 accent-color="light-dark(#317158, #87bd9d)"
+            min=1 max=10 step=0.05 value=shownWidth input=previewSize(ticket) change=commitSize(ticket)
+            pointerdown=beginDrag(ticket) pointerup=liftDrag(ticket) pointercancel=cancelDrag(ticket) disabled=blocked height=44 width="100%" flex-shrink=0 accent-color="light-dark(#317158, #87bd9d)"
 
 component WriterChevron
   view

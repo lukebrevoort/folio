@@ -50,6 +50,14 @@ fn layout(r: &mut Runner<()>, w: f32, h: f32, pending: bool) -> Vec<Frame> {
         let n = node(r, id);
         assert_eq!(n.props.str(PropId::AccessibilityLabel), Some(label), "{id}");
         assert_eq!(n.props.bool(PropId::Disabled).unwrap_or(false), pending || id == "redo", "{id}");
+        if id == "pen" || id == "eraser" {
+            let selected = id == "pen";
+            assert_eq!(
+                n.props.str(PropId::AccessibilityPressed),
+                Some(if selected { "true" } else { "false" })
+            );
+            assert_eq!(n.style.border_width_top, if selected { 2. } else { 0. });
+        }
         let f = frame(r, id);
         assert!(f.width >= 44. && f.height >= 44. && f.x >= 0. && f.x + f.width <= w
             && f.y >= 0. && f.y + f.height <= paper.y, "{id} {f:?}");
@@ -80,6 +88,19 @@ fn contacts(r: &mut Runner<()>) {
     send(r, eraser, Event::Pointerdown(ptr(2, 1)));
     send(r, eraser, Event::Pointerup(ptr(3, 0)));
     send(r, eraser, press());
+    // A secondary touch and two device types with the same numeric ID.
+    let secondary = PointerEvent::parse("12,12,0,1,0.5,touch,7,12,12,,false").unwrap();
+    send(r, eraser, Event::Pointerdown(secondary));
+    send(r, eraser, Event::Pointerup(ptr(7, 0)));
+    send(r, eraser, press());
+    let pen_down = || PointerEvent::parse("12,12,0,1,0.5,pen,6,12,12").unwrap();
+    let pen_up = || PointerEvent::parse("12,12,0,0,0,pen,6,12,12").unwrap();
+    send(r, eraser, Event::Pointerdown(pen_down()));
+    send(r, eraser, Event::Pointerup(ptr(6, 0)));
+    send(r, eraser, press());
+    send(r, eraser, Event::Pointerdown(pen_down()));
+    send(r, eraser, Event::Pointerup(pen_up()));
+    send(r, eraser, press());
     send(r, eraser, Event::Pointerdown(ptr(4, 1)));
     send(r, eraser, Event::Pointerup(ptr(4, 0)));
     send(r, "pen-favorite-1e52ad", press());
@@ -99,6 +120,13 @@ fn contacts(r: &mut Runner<()>) {
     send(r, "redo", Event::Press);
     assert_eq!(r.slot("strokes"), Some(&Value::Number(1.)));
     assert_eq!(r.slot("changes"), Some(&Value::Number(4.)));
+    send(r, eraser, Event::Pointerdown(pen_down()));
+    send(r, eraser, Event::Pointerup(pen_up()));
+    let pen_press = || Event::PressWith(MouseEvent::parse("12,12,,1,pen").unwrap());
+    send(r, eraser, pen_press());
+    assert_eq!(r.slot("erasing"), Some(&Value::Bool(true)));
+    send(r, "pen", pen_press());
+    assert_eq!(r.slot("changes"), Some(&Value::Number(5.)));
 }
 
 fn main() {

@@ -72,7 +72,7 @@ def capture(page, filename):
 def measurements(page):
     targets = BUTTONS + ["writer-palette", "writer-gutter", "paper", "status"]
     frames = {t: page.get_by_test_id(t).bounding_box() for t in targets}
-    w, h = page.viewport_size.values()
+    w, h = page.viewport_size["width"], page.viewport_size["height"]
     g, a, p = [frames[t] for t in ("writer-gutter", "writer-palette", "paper")]
     assert g["height"] == 74 and a["height"] == 58 and p["width"] == w
     assert g["y"] + 8 <= a["y"] and a["y"] + a["height"] + 8 <= p["y"]
@@ -82,6 +82,10 @@ def measurements(page):
         f = frames[name]
         x, y, dx, dy = [f[k] for k in ("x", "y", "width", "height")]
         assert dx >= 44 and dy >= 44 and x >= 0 and x + dx <= w and y + dy <= p["y"], (name, f)
+        assert page.get_by_test_id(name).evaluate("""b => {
+            const f = b.getBoundingClientRect();
+            return b.contains(document.elementFromPoint(f.x+f.width/2, f.y+f.height/2));
+        }"""), name
         for other in BUTTONS[:i]:
             b = frames[other]
             assert (x >= b["x"] + b["width"] or y >= b["y"] + b["height"]
@@ -102,6 +106,19 @@ def measurements(page):
     return frames, samples
 
 
+def selection(page, tool, dark):
+    for name in ("pen", "eraser"):
+        b = page.get_by_test_id(name)
+        assert b.get_attribute("aria-pressed") == ("true" if name == tool else "false")
+        width, color = b.evaluate("""b => {
+            const s = getComputedStyle(b);
+            return [s.borderTopWidth, s.borderTopColor];
+        }""")
+        assert width == ("2px" if tool == name else "0px"), name
+        if tool == name:
+            assert color == ("rgb(162, 219, 196)" if dark else "rgb(40, 92, 80)")
+
+
 def geometry(page, url, w, h, dark=False, large_rtl=False):
     page.set_viewport_size({"width": w, "height": h})
     scheme = "dark" if dark else "light"
@@ -113,6 +130,9 @@ def geometry(page, url, w, h, dark=False, large_rtl=False):
         signal_host(page, "F6", "F9")
     label = f"{w}x{h}-{scheme}" + ("-rtl26" if large_rtl else "")
     expected = None
+    assert page.evaluate("getComputedStyle(document.documentElement).fontSize") == (
+        "26px" if large_rtl else "16px")
+    selection(page, "pen", dark)
     if (w, h) in [(834, 1194), (1194, 834), (320, 667)]:
         signal_host(page, "F7")
         loc("pen-toolbar").wait_for()
@@ -124,6 +144,8 @@ def geometry(page, url, w, h, dark=False, large_rtl=False):
         assert loc("save-label").text_content() == STATES[name]
         assert loc("save-label").evaluate("(s)=>s.scrollHeight <= s.parentNode.clientHeight + 1")
         frames, count = measurements(page)
+        assert (frames["pen"]["x"] > frames["eraser"]["x"]) == large_rtl
+        assert (frames["undo"]["x"] > frames["redo"]["x"]) == large_rtl
         edges += count
         if expected is None:
             expected = frames
@@ -141,6 +163,11 @@ def geometry(page, url, w, h, dark=False, large_rtl=False):
             (frames[t]["x"] + frames[t]["width"]/2, y) for t in TOOLS]:
         page.touchscreen.tap(x, top)
     assert state(page)["hits"] == 11 and state(page)["changes"] == 0
+    loc("eraser").tap()
+    selection(page, "eraser", dark)
+    assert measurements(page)[0] == expected
+    if (w, h) in [(834, 1194), (1194, 834)]:
+        capture(page, f"{label}-eraser")
     print(label, "paper", frames["paper"]["height"], "edge samples", edges)
     return {"case": label, "edgeSamples": edges, "frames": frames}
 
@@ -161,10 +188,16 @@ def interactions(page, url, w, h):
         before = state(page)
         for initial, changes in [((), ("F2", "F3", "F1")), (("F2",), ("F1",)),
                                  (("F3",), ("F1",)), ((), ("F4",))]:
+            start = state(page)
             signal_host(page, *initial)
+            assert loc(t).is_disabled() == bool(initial)
             loc(t).hover()
             page.mouse.down()
             signal_host(page, *changes)
+            end = state(page)
+            assert end["revision"] == start["revision"] + len(changes) + len(initial)
+            assert end["visit"] == start["visit"] + int("F4" in changes)
+            assert loc(t).is_enabled()
             page.mouse.up()
             assert state(page)["changes"] == before["changes"], t
             assert not loc("pen-width-settings").is_visible()
@@ -178,6 +211,18 @@ def interactions(page, url, w, h):
         else:
             assert state(page)["changes"] == before["changes"] + 1, t
         assert state(page)["hits"] == 0
+    page.goto(url)
+    loc("paper").tap()
+    assert state(page)["strokes"] == 2
+    loc("undo").focus()
+    page.keyboard.down("Enter")
+    focus(page, "undo")
+    assert state(page)["strokes"] == 1
+    page.keyboard.down("Enter")  # auto-repeat while the original key is still held
+    page.keyboard.up("Enter")
+    assert state(page)["strokes"] == 1 and state(page)["changes"] == 1
+    loc("undo").press("Enter")
+    assert state(page)["strokes"] == 0 and state(page)["changes"] == 2
     page.goto(url)
     loc("eraser").focus()
     page.keyboard.down("Space")
@@ -217,6 +262,9 @@ def settings(page, url):
     page.keyboard.press("Enter")
     loc("pen-add-color").press("Enter")
     focus(page, "pen-hex")
+    loc("pen-hex").fill("#317158")
+    assert loc("pen-add-favorite").is_disabled()
+    assert "Already a favorite" in loc("pen-add-favorite").text_content()
     loc("pen-hex").fill("#FCFAF4")
     loc("pen-use-color").press("Enter")
     focus(page, "pen-palette-toggle")
@@ -249,16 +297,32 @@ def settings(page, url):
         signal_host(page, "F1")
         focus(page, "pen-width-slider")
         assert state(page)["width"] == accepted and state(page)["writes"] == i
-    old = loc("pen-width-slider").element_handle()
-    old.evaluate("""slider => {
-        slider.value = '6.50';
-        slider.dispatchEvent(new Event('input', {bubbles:true}));
-    }""")
-    assert loc("pen-width-value").text_content() == "6.50 pt"
-    loc("pen-width-slider").dispatch_event("pointercancel", {"pointerId": 4, "pointerType": "touch"})
-    old.evaluate("s => s.dispatchEvent(new Event('change', {bubbles:true}))")
-    assert state(page)["writes"] == 2 and state(page)["width"] == "3.45"
-    assert loc("pen-width-value").text_content() == "3.45 pt"
+    def pointer(slider, event, pid):
+        slider.dispatch_event(event, {"pointerId": pid, "pointerType": "touch",
+                                      "isPrimary": True, "button": 0,
+                                      "buttons": int(event == "pointerdown")})
+
+    def change(slider):
+        slider.evaluate("s => s.dispatchEvent(new Event('change', {bubbles:true}))")
+
+    for before_cancel in (False, True):
+        old = loc("pen-width-slider").element_handle()
+        pointer(old, "pointerdown", 4)
+        old.evaluate("""slider => {
+            slider.value = '6.50';
+            slider.dispatchEvent(new Event('input', {bubbles:true}));
+        }""")
+        assert loc("pen-width-value").text_content() == "6.50 pt"
+        pointer(old, "pointercancel", 5)
+        assert old.evaluate("s => s.isConnected")
+        if before_cancel:
+            change(old)
+        assert state(page)["writes"] == 2
+        pointer(old, "pointercancel", 4)
+        assert not old.evaluate("s => s.isConnected")
+        assert loc("pen-width-value").text_content() == "3.45 pt"
+        change(old)
+        assert state(page)["writes"] == 2 and state(page)["width"] == "3.45"
     loc("pen-width-slider").press("ArrowRight")
     focus(page, "pen-width-close")
     signal_host(page, "F3")
@@ -275,7 +339,29 @@ def settings(page, url):
     loc("pen-width-settings").wait_for(state="hidden")
     assert state(page)["width"] == "3.45" and state(page)["writes"] == 4
     assert page.evaluate("document.activeElement.id") != "pen-width-slider"
-    print("compact favorites, pale width/color, delayed ack, cancel, refusal and replacement ok")
+    # Challenge both possible host orderings without simulating UIKit.
+    page.goto(url)
+    loc("pen-width-toggle").click()
+    focus(page, "pen-width-slider")
+    for i, value in enumerate(["6.50", "7.00"], 1):
+        old = loc("pen-width-slider").element_handle()
+        pointer(old, "pointerdown", i)
+        old.evaluate("""(slider, value) => {
+            slider.value = value;
+            slider.dispatchEvent(new Event('input', {bubbles:true}));
+        }""", value)
+        if i == 1:
+            change(old)
+            assert state(page)["writes"] == 0
+            pointer(old, "pointerup", i)
+        else:
+            pointer(old, "pointerup", i)
+            assert state(page)["writes"] == 1
+            change(old)
+        focus(page, "pen-width-slider")
+        change(old)
+        assert state(page)["writes"] == i and state(page)["width"] == value
+    print("compact favorites, pale width/color, delayed ack, drag ordering and replacement ok")
 
 
 def main():
