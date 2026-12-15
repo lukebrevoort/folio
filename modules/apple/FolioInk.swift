@@ -263,10 +263,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var requestedID: UUID?
     private var lastArchive: Data?
     private var retired = false
-    private var usingTool = false
-    private var settling = false
+    private enum Phase { case idle, drawing, erasing, rechecking, settlingErase }
+    private var phase: Phase = .idle
+    private var usingTool: Bool { phase == .drawing || phase == .erasing }
     private var settleGeneration = 0
-    var allowsTransition: Bool { !usingTool && !settling }
+    var allowsTransition: Bool { phase == .idle }
     private var style: [String: String] = [:]
     private var toolNeedsUpdate = false
     private var tool: any PKTool = PKInkingTool(.pen, color: .black, width: 3)
@@ -332,7 +333,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         }
         let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
-            capture()
+            // A transient props mismatch is not the end of the current erase.
+            if phase != .erasing && phase != .settlingErase { capture() }
             canvas?.resignFirstResponder()
         }
         canvas?.isUserInteractionEnabled = acceptsInput
@@ -341,8 +343,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private func disconnectCanvas() {
         canvas?.delegate = nil
         canvas?.isUserInteractionEnabled = false
-        usingTool = false
-        settling = false
+        phase = .idle
         settleGeneration += 1
     }
 
@@ -390,31 +391,38 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        if current(canvasView), canvasView.isUserInteractionEnabled { usingTool = true }
+        guard current(canvasView), canvasView.isUserInteractionEnabled, !usingTool else { return }
+        // A new contact owns its own Undo step, even before the queued read runs.
+        if phase == .settlingErase { capture() }
+        phase = canvasView.tool is PKEraserTool ? .erasing : .drawing
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard current(canvasView), !usingTool else { return }
+        guard current(canvasView), !usingTool, phase != .settlingErase else { return }
         capture()
-        settleStroke()
+        settleStroke(.rechecking)
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        guard current(canvasView) else { return }
-        usingTool = false
-        capture()
-        settleStroke()
+        guard current(canvasView), phase != .settlingErase else { return }
+        // A partial erase can revert at settlement. Staging it now would discard Redo.
+        if phase == .erasing {
+            settleStroke(.settlingErase)
+        } else {
+            capture()
+            settleStroke(.rechecking)
+        }
         applyTool()
     }
 
-    private func settleStroke() {
+    private func settleStroke(_ next: Phase) {
         settleGeneration += 1
         let generation = settleGeneration
-        settling = true
+        phase = next
         DispatchQueue.main.async { [weak self] in
             guard let self, self.settleGeneration == generation, !self.usingTool else { return }
             self.capture()
-            self.settling = false
+            self.phase = .idle
         }
     }
 
