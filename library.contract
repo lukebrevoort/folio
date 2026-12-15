@@ -21,6 +21,11 @@ fn ownsLibraryPage(book: LibraryItem, page: string): bool = book.kind == "notebo
 fn uniqueLibraryPage(items: LibraryItem[], id: string, page: string): bool = id != "" and page != "" and items.filter(row => row.id == id).length == 1 and items.filter(row => row.id == id and ownsLibraryPage(row, page)).length == 1 and items.filter(row => row.pageIDs.includes(page)).length == 1
 fn canOpenLibraryPage(items: LibraryItem[], positions: ReadingPosition[], id: string, requested: option<string>): bool = match requested { case some(page) => uniqueLibraryPage(items, id, page) and positions.filter(p => p.notebookID == id).length == 1 and positions.filter(p => p.notebookID == id and p.reachable and p.pageID == page).length == 1, case none => false }
 
+// A same-title neighbor can display the same page number. Name the folder
+// so the reader can tell which cover Continue will open.
+fn libraryLocation(items: LibraryItem[], book: LibraryItem): string = match first(items.filter(row => row.kind == "folder" and some(row.id) == book.parentID)) { case some(folder) => folder.title, case none => book.parentID == none ? "Library" : "" }
+fn resumeLocation(items: LibraryItem[], book: LibraryItem, number: number): string = items.filter(row => row.kind == "notebook" and row.id != book.id and row.title == book.title and row.pageIDs.length >= number).length > 0 ? libraryLocation(items, book) : ""
+
 // Only the host can offer a first page. An absent position alone proves nothing.
 // A missing page ID here authorizes a creation request, never a resume.
 shape FirstPageOffer
@@ -77,6 +82,8 @@ component NotebookLibraryWithFirstPage
 
   derive backTitle = match first(items.filter(item => some(item.id) == parent and item.kind == "folder")) { case some(folder) => folder.title, case none => "Library" }
   derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == recentID and (canManage ? canResume(positions, item) : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item))))
+
+  derive locationLabel = match first(recent) { case some(book) => canManage ? "" : resumeLocation(items, book, resumeNumber(positions, book)), case none => "" }
 
   action toggleCreate
     menu = none
@@ -148,8 +155,8 @@ component NotebookLibraryWithFirstPage
               button "Folder" press=create(true) aria-label="Create folder" testId="library-new-folder" min-height=48 min-width=88
           if folderID == none
             for book in recent key=book.id
-              button press=enter(book) testId="library-continue" aria-label=`Continue writing in ${book.title}, page ${resumeNumber(positions, book)}` appearance="none" min-height=56 padding=10 box-sizing="border-box" border-radius=14 background-color="light-dark(#e1ede6, #30463c)" display="flex" flex-direction="row" align-items="center" flex-wrap="wrap" gap=10 text-align="start"
-                text "Continue Writing" testId="continue-label" font-size=15 font-weight=600 color="light-dark(#285348, #c1e5d4)"
+              button press=enter(book) testId="library-continue" aria-label=(locationLabel == "" ? `Continue writing in ${book.title}, page ${resumeNumber(positions, book)}` : `Continue in ${locationLabel}, ${book.title}, page ${resumeNumber(positions, book)}`) appearance="none" min-height=56 padding=10 box-sizing="border-box" border-radius=14 background-color="light-dark(#e1ede6, #30463c)" display="flex" flex-direction="row" align-items="center" flex-wrap="wrap" gap=10 text-align="start"
+                text (locationLabel == "" ? "Continue Writing" : `Continue in ${locationLabel}`) testId="continue-label" min-width=0 overflow-wrap="anywhere" font-size=15 font-weight=600 color="light-dark(#285348, #c1e5d4)"
                 text `${book.title} · Page ${resumeNumber(positions, book)}` testId="continue-target" flex-grow=1 min-width=0 overflow-wrap="anywhere" font-size=16 color="light-dark(#23372f, #eff5ee)"
           if childrenHere.length == 0
             column testId="library-empty" padding=20 gap=8 border-radius=16 background-color="light-dark(#e1ede6, #30463c)"
