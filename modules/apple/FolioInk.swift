@@ -41,10 +41,12 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func mount(_ next: InkSurface, props: [String: String]) throws {
-        // Stage the outgoing drawing before the new surface reads the snapshot.
-        // A refused mount must leave the current canvas usable.
-        surface?.capture()
+        // Validate first. A rejected replacement must not split a live stroke
+        // into two undo steps. Only then transfer any unreported final drawing.
         try next.setProps(props)
+        if let final = surface?.capture() {
+            next.replaceDrawing(final.drawing, pageID: final.page)
+        }
         surface?.retire()
         attach(next)
     }
@@ -325,7 +327,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         // Selection can round-trip before Exact delivers the next props. Force
         // that update to reload the page instead of reusing the disabled canvas.
         if let pageID, module.selected(pageID) == nil {
-            canvas?.delegate = nil
+            disconnectCanvas()
             self.pageID = nil
         }
         let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
@@ -336,11 +338,17 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         canvas?.isUserInteractionEnabled = acceptsInput
     }
 
-    func retire() {
-        retired = true
-        settleGeneration += 1
+    private func disconnectCanvas() {
         canvas?.delegate = nil
         canvas?.isUserInteractionEnabled = false
+        usingTool = false
+        settling = false
+        settleGeneration += 1
+    }
+
+    func retire() {
+        retired = true
+        disconnectCanvas()
     }
 
     func detach() {
@@ -356,11 +364,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func install(_ drawing: PKDrawing, pageID: UUID) {
-        canvas?.delegate = nil
+        disconnectCanvas()
         canvas?.removeFromSuperview()
-        usingTool = false
-        settling = false
-        settleGeneration += 1
         let next = InkCanvas(frame: bounds)
         next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         next.backgroundColor = .clear
@@ -380,18 +385,22 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         toolNeedsUpdate = false
     }
 
+    private func current(_ sender: PKCanvasView) -> Bool {
+        !retired && pageID != nil && sender === canvas
+    }
+
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        if canvasView === canvas { usingTool = true }
+        if current(canvasView), canvasView.isUserInteractionEnabled { usingTool = true }
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard canvasView === canvas, !usingTool else { return }
+        guard current(canvasView), !usingTool else { return }
         capture()
         settleStroke()
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        guard canvasView === canvas else { return }
+        guard current(canvasView) else { return }
         usingTool = false
         capture()
         settleStroke()
@@ -409,12 +418,15 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         }
     }
 
-    func capture() {
-        guard let canvas, let pageID else { return }
-        let archive = canvas.drawing.dataRepresentation()
-        guard archive != lastArchive else { return }
+    @discardableResult
+    func capture() -> (page: UUID, drawing: PKDrawing)? {
+        guard let canvas, let pageID else { return nil }
+        let drawing = canvas.drawing
+        let archive = drawing.dataRepresentation()
+        guard archive != lastArchive else { return nil }
         lastArchive = archive
         module.edited(archive, pageID: pageID, from: self)
+        return (pageID, drawing)
     }
 
     private func applyTool() {

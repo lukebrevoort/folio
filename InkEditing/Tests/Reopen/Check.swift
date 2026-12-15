@@ -12,9 +12,10 @@ struct Reopen {
         try await run.check(args[1])
     }
 
-    func request(_ op: String, _ id: String = "") async -> [String: Any] {
+    func request(_ op: String, _ id: String = "", afterSend: () -> Void = {}) async -> [String: Any] {
         await withCheckedContinuation { reply in
             module.later(["op": op, "page": id], reply: ExactReply { reply.resume(returning: $0) })
+            afterSend()
         }
     }
 
@@ -95,7 +96,28 @@ struct Reopen {
             precondition(pen.drawing.strokes == [11, 22] && pen.tool is PKInkingTool)
             try initial.setProps(["pageId": a, "inkTool": "eraser"])
             precondition(canvas(initial) === pen && pen.tool is PKEraserTool)
-            finish(pen, [11])
+            // A refused mount partway through a single gesture must not add
+            // the intermediate drawing to the undo stack.
+            pen.delegate!.canvasViewDidBeginUsingTool(pen)
+            pen.drawing.strokes = [11]
+            pen.delegate!.canvasViewDrawingDidChange(pen)
+            let busy = await request("openPage", b)
+            precondition(busy["ok"] as? Bool == false, "live stroke allowed navigation")
+            do {
+                _ = try mount(a, tool: "invalid")
+                fatalError("invalid mount accepted")
+            } catch is ExactNativeRefusal {}
+            precondition(pen.isUserInteractionEnabled && pen.delegate != nil)
+            pen.drawing.strokes = []
+            pen.delegate!.canvasViewDrawingDidChange(pen)
+            pen.delegate!.canvasViewDidEndUsingTool(pen)
+            try await saved(a, [], "full erase")
+            await perform("undo", a)
+            guard canvas(initial).drawing.strokes == [11, 22] else {
+                fatalError("refused mount split one erase into partial undo")
+            }
+            try await saved(a, [11, 22], "whole undo after refused mount")
+            finish(canvas(initial), [11])
             try await saved(a, [11], "eraser result")
             await perform("undo", a)
             precondition(canvas(initial).drawing.strokes == [11, 22])
@@ -107,11 +129,6 @@ struct Reopen {
 
             // A retained view can settle or detach after another view took over.
             let retired = canvas(initial)
-            do {
-                _ = try mount(a, tool: "invalid")
-                fatalError("invalid mount accepted")
-            } catch is ExactNativeRefusal {}
-            precondition(retired.isUserInteractionEnabled && retired.delegate != nil)
             let delayed = retired.delegate!
             let replacement = try mount(a)
             finish(canvas(replacement), [11, 33])
@@ -149,12 +166,18 @@ struct Reopen {
             // Selection can change before the host supplies the new page props.
             let old = canvas(current)
             let late = old.delegate!
-            await perform("openPage", b)
+            let switched = await request("openPage", b) {
+                precondition(!old.isUserInteractionEnabled)
+                late.canvasViewDidBeginUsingTool(old)
+            }
+            precondition(switched["ok"] as? Bool == true)
             old.drawing.strokes = [77]
             late.canvasViewDrawingDidChange(old)
             // Skip intermediate props to exercise a coalesced A → B → A update.
             try await saved(b, [99], "late callback changed neighbor")
-            await perform("openPage", a)
+            late.canvasViewDidBeginUsingTool(old)
+            let returned = await request("openPage", a)
+            guard returned["ok"] as? Bool == true else { fatalError("stale begin blocked return to A") }
             try current.setProps(["pageId": a])
             guard canvas(current).drawing.strokes == [11, 33, 44] else { fatalError("inactive page accepted late ink") }
             precondition(canvas(current).isUserInteractionEnabled && canvas(current) !== old)

@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 [[ $(uname -s) == Linux && $EUID -ne 0 ]] || { echo "Run on Linux as a non-root user." >&2; exit 1; }
 d=$(mktemp -d)
-trap 'rm -rf -- "$d"' EXIT
+trap 'chmod u+w "$d/book/folio-pages" 2>/dev/null || true; rm -rf -- "$d"' EXIT
 sed 's/^import Darwin$/import Glibc/' Storage/Sources/FolioStorage/PageStore.swift >"$d/PageStore.swift"
 sed -e '1s/^#if os(iOS)$/#if os(Linux)/' -e '/^import PencilKit$/d' -e '/^import UIKit$/d' \
   modules/apple/FolioInk.swift >"$d/FolioInk.swift"
