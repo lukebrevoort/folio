@@ -82,6 +82,16 @@ final class UndoManager {}
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView)
 }
 @MainActor class PKCanvasView: UIView {
+    struct DrawingGesture {
+        enum State { case possible, began, changed, cancelled, ended }
+        var state = State.possible
+    }
+    var drawingGestureRecognizer = DrawingGesture()
+    var zoomScale: CGFloat = 1
+    var contentOffset = CGPoint.zero
+    var contentSize = CGSize.zero
+    var isZooming = false, isZoomBouncing = false, isDragging = false, isDecelerating = false
+    var adjustedContentInset = (left: CGFloat.zero, right: CGFloat.zero)
     enum Policy { case pencilOnly }
     var drawingPolicy: Policy = .pencilOnly
     weak var delegate: (any PKCanvasViewDelegate)?

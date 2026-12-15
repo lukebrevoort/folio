@@ -108,6 +108,38 @@ extension Reopen {
             print("PASS unqualified host refused swipe and kept ordinary input")
             return
         }
+        if phase == "captured" {
+            let paper = canvas(view)
+            paper.zoomScale = 2
+            require(begin(oldSession, oldCanvas) == nil)
+            paper.zoomScale = 1
+            paper.contentSize.width = paper.bounds.width + 1
+            require(begin(oldSession, oldCanvas) == nil)
+            paper.contentSize.width = paper.bounds.width
+            paper.adjustedContentInset.right = 1
+            require(begin(oldSession, oldCanvas) == nil)
+            paper.adjustedContentInset.right = 0
+            paper.contentOffset.x = 1
+            require(begin(oldSession, oldCanvas) == nil)
+            paper.contentOffset.x = 0
+            paper.isDecelerating = true
+            require(begin(oldSession, oldCanvas) == nil)
+            paper.isDecelerating = false
+            for state in [PKCanvasView.DrawingGesture.State.began, .changed, .cancelled, .ended] {
+                paper.drawingGestureRecognizer.state = state
+                require(begin(oldSession, oldCanvas) == nil)
+                require(await request("state")["ticket"] as? String == "")
+            }
+            paper.drawingGestureRecognizer.state = .possible
+            let displaced = begin(oldSession, oldCanvas)!
+            paper.isZooming = true
+            require(await release(displaced) == .refused(.stale))
+            paper.isZooming = false
+            require(await release(displaced) == .ignored)
+            try unchanged()
+            require(await state() == current)
+            print("PASS measured fit, pan, offset, motion and drawing states refused, stale lift consumed")
+        }
         let open = begin(oldSession, oldCanvas)!
         require(!canvas(view).isUserInteractionEnabled)
         require(await release(open) == .selected(pair.neighbor))
