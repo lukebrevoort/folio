@@ -50,14 +50,17 @@ component Folio
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
 
   // A held press must not survive a host refusal or return to the same page.
-  derive locked = blocked or writing.failed
-  derive visit = `${visitID}/${writing.active}`
+  // Dirty covers the in-flight save too. Retire the menu on the first
+  // pending edit so its controls cannot stay in the Retry tab order.
+  derive unsaved = writing.dirty or writing.failed
+  derive locked = blocked or unsaved
+  derive visit = `${visitID}/${writing.active}/${unsaved}`
   derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${writing.tool.color}/${writing.tool.width}`
 
   task invalidate when locked key=scopeKey
     change(retire)
 
-  derive scopeKey = `${writing.active}/${blocked}/${writing.failed}`
+  derive scopeKey = `${visit}/${blocked}/${writing.failed}`
 
   action retire
     revision = revision + 1

@@ -19,15 +19,17 @@ def stage(path):
     src = (root / "app.contract").read_text()
     assert src.count('if host.platform == "ios"') == 1
     src = src.replace('if host.platform == "ios"', 'if true')
-    src = src.replace('  resource host =', '''  state refuse = false
+    src = src.replace('  resource host =', '''  state phase = "ready"
   action fixture(k: string)
+    if k == "F2"
+      phase = "saving"
     if k == "F3"
-      refuse = true
+      phase = "failed"
     if k == "F9"
       setRootFontSize(26)
 
   resource host =''').replace('main testId="folio"', 'main key=fixture testId="folio"')
-    src = src.replace('writingState(host.platform)', 'writingState(host.platform, refuse)')
+    src = src.replace('writingState(host.platform)', 'writingState(host.platform, phase)')
     line, = [s for s in src.splitlines() if s.strip().startswith("folio-ink ")]
     src = src.replace(line, '''        column testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)" position="relative" overflow="hidden"
           for y in [64,104,144,184,224,264,304,344,384,424,464,504,544,584,624,664,704,744,784,824,864,904,944,984,1024,1064] key=y
@@ -41,10 +43,10 @@ let recovered = false;
 let undone = false;
 let tool: Result<'writingState'>['tool'] = {color:'#1e52ad', width:3.35, custom:[], recents:[]};
 export const sources: Sources = {
-  async writingState([platform, refuse]) {
+  async writingState([platform, phase]) {
     return {ready:true, canvasMounted:true, visibleStrokeCount:0, error:'',
       pages:[{id:'a',title:'Studio Notes'}], active:'a', tool,
-      dirty:false, failed:refuse && !recovered, canUndo:!undone, canRedo:undone};
+      dirty:phase !== "ready" && !recovered, failed:phase === "failed" && !recovered, canUndo:!undone, canRedo:undone};
   },
   async write([operation,page,color,width,custom,recents]) {
     if (operation === 'retry') recovered = true;
@@ -97,6 +99,14 @@ def exercise(browser, url, w, h, large):
     expect(loc('redo')).to_be_enabled()
     loc('redo').tap()
     expect(loc('undo')).to_be_enabled()
+    loc('pen-width-toggle').tap()
+    expect(loc('pen-width-settings')).to_be_visible()
+    signal('F2')
+    expect(loc('saving')).to_be_visible()
+    expect(loc('pen')).to_be_disabled()
+    expect(loc('undo')).to_be_disabled()
+    expect(loc('pen-width-settings')).not_to_be_visible()
+    assert capture('saving') == positions
     signal('F3')
     expect(loc('retry-save')).to_be_visible()
     expect(loc('pen')).to_be_disabled()
