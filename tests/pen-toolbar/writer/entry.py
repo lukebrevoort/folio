@@ -41,14 +41,17 @@ import type {Answer, Sources, Result} from './app.contract.d.ts';
 export const grants = '';
 let recovered = false;
 let undone = false;
+let created = false;
 let tool: Result<'writingState'>['tool'] = {color:'#1e52ad', width:3.35, custom:[], recents:[]};
 export const sources: Sources = {
   async writingState([platform, phase]) {
     return {ready:true, canvasMounted:true, visibleStrokeCount:0, error:'',
-      pages:[{id:'a',title:'Studio Notes'}], active:'a', tool,
+      pages:created ? [{id:'a',title:'Studio Notes'},{id:'b',title:'Page 2'}] : [{id:'a',title:'Studio Notes'}],
+      active:created ? 'b' : 'a', tool,
       dirty:phase !== "ready" && !recovered, failed:phase === "failed" && !recovered, canUndo:!undone, canRedo:undone};
   },
   async write([operation,page,color,width,custom,recents]) {
+    if (operation === 'newPage' && page === 'a') created = true;
     if (operation === 'retry') recovered = true;
     if (operation === 'undo' || operation === 'redo') undone = operation === 'undo';
     if (operation === 'saveTool') tool = {color,width,custom,recents};
@@ -81,10 +84,12 @@ def exercise(browser, url, w, h, large):
         paper = loc('folio-ink').bounding_box()
         for label,x,width,height,right,bottom in bounds:
             assert x >= 0 and right <= w and min(width,height)>=44 and bottom<=paper['y'], (key,label,bounds)
-        return [loc(id).bounding_box() for id in ['pen','eraser','undo','redo','folio-ink']]
+        return [loc(id).bounding_box() for id in ['pages','new-page','pen','eraser','undo','redo','folio-ink']]
     expect(loc('redo')).to_be_disabled()
     expect(loc('pen')).to_have_attribute('aria-pressed','true')
-    expect(loc('new-page')).to_have_count(0)
+    # The baseline shell owns the only creation route. Never add one inside Pages.
+    expect(loc('page-controls').get_by_test_id('new-page')).to_be_visible()
+    expect(loc('page-list')).to_have_count(0)
     positions = capture('ready')
     loc('pen').focus()
     page.keyboard.press('Tab')
@@ -118,7 +123,15 @@ def exercise(browser, url, w, h, large):
     expect(loc('pen')).to_be_enabled()
     assert capture('recovered') == positions
     loc('pages').tap()
-    expect(loc('new-page')).to_be_visible()
+    expect(loc('page-list')).to_be_visible()
+    expect(loc('page-list').get_by_role('button')).to_have_count(1)
+    expect(loc('page-list').get_by_test_id('open-page-a')).to_be_visible()
+    expect(loc('page-list').get_by_test_id('new-page')).to_have_count(0)
+    page.screenshot(path=out / f'{key}-pages.png')
+    loc('pages').tap()
+    expect(loc('page-list')).to_have_count(0)
+    loc('new-page').tap()
+    expect(loc('pages')).to_have_text('Page 2')
     print(key, positions, flush=True)
     page.close()
 

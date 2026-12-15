@@ -26,7 +26,7 @@ unset EXACT_AGENT_STORAGE_FRESH SIMCTL_CHILD_EXACT_AGENT_STORAGE_FRESH
 
 first=(
   'clock data' 'clock until state writing.canvasMounted == true within 5000'
-  'tap pages' 'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000'
+  'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000'
   'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000'
   'clock until state writing.canvasMounted == true within 5000'
 )

@@ -129,7 +129,7 @@ replies=$(bun "$exact/scripts/agent.mjs" ios --app "$stage" --json --touch agent
   --storage folio-mount-check --reset-storage \
   'clock data' 'clock until state writing.canvasMounted == true within 5000' \
   'state writing' 'screenshot ".exact/folio-capture/mounted.png"' \
-  'tap pages' 'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000' \
+  'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000' \
   'clock until state writing.canvasMounted == true within 5000' 'state writing' \
   'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000' \
   'clock until state writing.canvasMounted == true within 5000' 'state writing') || {
