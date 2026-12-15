@@ -163,14 +163,22 @@ struct Reopen {
             try await saved(a, [11, 33, 44], "last drawing before takeover")
             print("PASS failed takeover save retained the drawing and blocked departure until retry")
 
-            // Selection can change before the host supplies the new page props.
+            // Ignore a delayed tool start while input is locked, but keep a
+            // final drawing delivered before the selection actually changes.
             let old = canvas(current)
             let late = old.delegate!
-            let switched = await request("openPage", b) {
+            let interrupted = await request("openPage", b) {
                 precondition(!old.isUserInteractionEnabled)
                 late.canvasViewDidBeginUsingTool(old)
+                old.drawing.strokes.append(55)
+                late.canvasViewDrawingDidChange(old)
             }
-            precondition(switched["ok"] as? Bool == true)
+            guard interrupted["ok"] as? Bool == false else { fatalError("lost the departing page's last stroke") }
+            try await saved(a, [11, 33, 44, 55], "save before navigation")
+            precondition(old.isUserInteractionEnabled)
+
+            // After selection changes the old delegate can no longer submit ink.
+            await perform("openPage", b)
             old.drawing.strokes = [77]
             late.canvasViewDrawingDidChange(old)
             // Skip intermediate props to exercise a coalesced A → B → A update.
@@ -179,12 +187,12 @@ struct Reopen {
             let returned = await request("openPage", a)
             guard returned["ok"] as? Bool == true else { fatalError("stale begin blocked return to A") }
             try current.setProps(["pageId": a])
-            guard canvas(current).drawing.strokes == [11, 33, 44] else { fatalError("inactive page accepted late ink") }
+            guard canvas(current).drawing.strokes == [11, 33, 44, 55] else { fatalError("inactive page accepted late ink") }
             precondition(canvas(current).isUserInteractionEnabled && canvas(current) !== old)
             print("PASS replacement, final capture and inactive-page refusal")
         } else {
-            precondition(phase == "verify" && canvas(initial).drawing.strokes == [11, 33, 44])
-            try await saved(a, [11, 33, 44], "second cold reopen")
+            precondition(phase == "verify" && canvas(initial).drawing.strokes == [11, 33, 44, 55])
+            try await saved(a, [11, 33, 44, 55], "second cold reopen")
             print("PASS second cold reopen on the same page")
         }
         let after = try bytes(b)
