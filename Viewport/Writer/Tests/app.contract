@@ -1,0 +1,23 @@
+use WriterZoom from "./controls.contract"
+
+component App
+  state ticket = "mount-1"
+  state ratio = 1
+  state blocked = false
+  state receipt = ""
+  state count = 0
+
+  action record(key: string, command: string)
+    receipt = `${key}/${command}`
+    count = count + 1
+
+  action status(key: string, zoom: number, locked: bool)
+    ticket = key
+    ratio = zoom
+    blocked = locked
+
+  view
+    column
+      WriterZoom(ticket=ticket, magnification=ratio, disabled=blocked, request=record)
+      text receipt testId="receipt"
+      text `${count}` testId="count"

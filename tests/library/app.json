@@ -1,0 +1,7 @@
+{
+  "name": "Folio Library Fixture",
+  "id": "com.folio.library.fixture",
+  "start_url": "/",
+  "host": { "ios": { "deviceFamily": ["ipad"] } },
+  "app": { "id": "com.folio.library.fixture", "name": "Folio Library Fixture" }
+}

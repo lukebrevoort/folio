@@ -1,0 +1,19 @@
+test "paper follows the selected page" on ios
+  clock data
+  clock until state writing.canvasMounted == true within 5000
+  expect state writing.paper == "blank"
+  tap "paper-menu-button"
+  tap "paper-ruled"
+  clock data
+  expect state writing.paper == "ruled"
+  tap "new-page"
+  clock data
+  expect state writing.paper == "blank"
+  tap "paper-menu-button"
+  tap "paper-dot-grid"
+  clock data
+  expect state writing.paper == "dot-grid"
+  tap "pages"
+  tap "Page 1"
+  clock data
+  expect state writing.paper == "ruled"

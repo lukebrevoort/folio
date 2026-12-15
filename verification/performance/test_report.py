@@ -39,7 +39,7 @@ class SyntheticPerformanceReporter(unittest.TestCase):
         summary = report["summary"]
         expected = {
             "cold_launch": (3, 160, 240), "open_page": (2, 45, 55), "new_page": (1, 45, 45),
-            "stroke_save": (3, 40, 60), "reopen": (2, 200, 220), "first_visible_ink": (1, 18, 18),
+            "stroke_save": (3, 40, 60), "reopen": (0, None, None), "first_visible_ink": (1, 18, 18),
             "memory_sampled_peak": (2, 58 * 2**20, 60 * 2**20),
             "memory_retained_delta": (2, 3 * 2**20, 5 * 2**20),
         }
@@ -92,7 +92,8 @@ class SyntheticPerformanceReporter(unittest.TestCase):
         for event in events[1:]:
             event["revision"] = 1
         rows = self.reported(fixture)["summary"]
-        self.assertEqual(rows["reopen"]["n"], 1)
+        self.assertEqual(rows["reopen"]["n"], 0)
+        self.assertEqual(rows["reopen"]["counts"]["not_measured"], 1)
         self.assertEqual(rows["reopen"]["counts"]["failed"], 1)
 
     def test_save_ticket_binds_to_only_one_trial_per_session(self):

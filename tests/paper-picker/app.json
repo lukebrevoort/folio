@@ -1,0 +1,7 @@
+{
+  "name": "Folio Picker Fixture",
+  "id": "com.folio.picker.fixture",
+  "app": { "name": "Folio Picker Fixture", "id": "com.folio.picker.fixture" },
+  "modules": [{ "tag": "paper-sample", "hosts": ["ios"] }],
+  "host": { "ios": { "minimumOS": "17.0", "deviceFamily": ["ipad"] } }
+}

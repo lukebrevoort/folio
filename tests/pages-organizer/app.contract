@@ -1,0 +1,73 @@
+use PagesOrganizer, PageCatalog, PageBatch, PageDestination from "./pages-organizer.contract"
+
+component App
+  state mode = "normal"
+  state revision = 1
+  state current = "x2"
+  state requests = 0
+  state receipt = ""
+  state pendingTrash: option<PageBatch> = none
+
+  derive many = range(50).map(i => `sheet-${i + 100}`)
+  derive ids = mode == "one" ? ["x2"] : mode == "stale" ? ["r4", "c7"] : mode == "many" ? many : mode == "empty" ? [] : mode == "reorder" ? ["c7", "x2", "r4"] : mode == "remove" ? ["c7", "r4"] : mode == "duplicate" ? ["x2", "x2"] : mode == "blank" ? ["x2", " "] : ["x2", "r4", "c7"]
+  derive catalog = PageCatalog(notebookID="book-A", membershipRevision=revision, pageIDs=ids, currentID=some(current), canAdd=mode != "locked", canImport=mode != "locked" and mode != "limited", canExport=mode != "locked", canTrash=mode != "locked" and mode != "limited")
+
+  action record(value: string)
+    requests = requests + 1
+    receipt = value
+
+  action openPage(book: string, id: string)
+    current = id
+    record(`open/${book}/${id}`)
+
+  action addPage(target: PageDestination)
+    record(`add/${target.notebookID}`)
+
+  action importPages(target: PageDestination)
+    record(`import/${target.notebookID}`)
+
+  action exportPages(batch: PageBatch)
+    record(`export/${batch.notebookID}/${batch.pageIDs.join(",")}`)
+
+  action confirm(batch: PageBatch)
+    pendingTrash = some(batch)
+    record(`confirm/${batch.notebookID}/${batch.pageIDs.join(",")}`)
+
+  action cancel
+    pendingTrash = none
+
+  action replace(next: string)
+    // These three fixture modes have identical page membership.
+    let samePages = ["normal", "locked", "limited"]
+    if not (samePages.includes(mode) and samePages.includes(next))
+      revision = revision + 1
+    mode = next
+    pendingTrash = none
+
+  // Simulate a malformed host update which did not increment the revision.
+  action stale
+    mode = "stale"
+
+  action reorder
+    if mode == "normal"
+      mode = "reorder"
+
+  view
+    main width="100%" height="100%" display="flex" flex-direction="column" min-height=0
+      if pendingTrash != none
+        column role="dialog" aria-label="Confirm moving pages to Trash" padding=16 gap=8
+          text (match pendingTrash { case some(batch) => `Move ${batch.pageIDs.length} selected to Trash?`, case none => "" }) testId="confirmation"
+          text "The host must offer Undo and recovery from Trash. No pages have been changed." testId="recovery"
+          button "Cancel" press=cancel testId="cancel" min-height=48 min-width=84
+      else
+        PagesOrganizer(catalog=catalog, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=confirm)
+        row gap=4 flex-wrap="wrap"
+          button "Reorder" press=reorder testId="reorder" min-height=48 min-width=74
+          button "Stale" press=stale testId="stale" min-height=48 min-width=62
+          for sample in ["one", "many", "remove", "empty", "locked", "limited", "duplicate", "blank", "normal"] key=sample
+            button press=replace(sample) testId=sample min-height=48 min-width=62
+              text sample
+      text `${requests} requests` testId="count"
+      // Keep the complete synthetic receipt in state, but reserve at most
+      // two lines for its preview so bulk IDs cannot displace the grid.
+      text (receipt.length > 48 ? receipt.slice(0, 47) + "…" : receipt) testId="receipt" overflow-wrap="anywhere" max-height=44 overflow="hidden"

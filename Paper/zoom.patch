@@ -1,0 +1,55 @@
+diff --git a/Viewport/Writer/Tests/check.rs b/Viewport/Writer/Tests/check.rs
+index 8a4824b..ea95eb7 100644
+--- a/Viewport/Writer/Tests/check.rs
++++ b/Viewport/Writer/Tests/check.rs
+@@ -148,4 +148,6 @@ fn production_controls_use_active_page_and_fresh_ticket() {
+                     Value::list(vec![Value::record(vec![s("A"), s("Page 1")])]),
+                     s("A"),
++                    s("blank"),
++                    s("paper-session"),
+                     Value::record(vec![
+                         s("#23272c"),
+diff --git a/modules/apple/FolioInk.swift b/modules/apple/FolioInk.swift
+index e0a0ef1..59b2913 100644
+--- a/modules/apple/FolioInk.swift
++++ b/modules/apple/FolioInk.swift
+@@ -557,4 +557,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+     }
+
++    private func positionPaper() {
++        guard let frame = navigation?.writer.viewport.frame else { return }
++        paper.placement = PaperPlacement(size: frame.paper, origin: frame.viewPoint(.zero), scale: frame.scale)
++    }
++
+     private func layoutViewport() {
+         guard let canvas, let pageID, let notebook = module.notebook, allowsTransition,
+@@ -576,4 +581,5 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+             restoring = true
+             viewport.configure(canvas)
++            positionPaper()
+             updatePanMinimum()
+             restoring = false
+@@ -594,4 +600,5 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+         restoring = true
+         writer.viewport.restore(canvas)
++        positionPaper()
+         updatePanMinimum()
+         restoring = false
+@@ -680,4 +687,5 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
+         guard scrollView === canvas, !restoring, let interaction else { return }
+         navigation?.writer.sample(interaction, scale: scrollView.zoomScale, offset: scrollView.contentOffset)
++        positionPaper()
+     }
+
+diff --git a/tests/viewport/run.sh b/tests/viewport/run.sh
+index b5c2be7..9babd64 100644
+--- a/tests/viewport/run.sh
++++ b/tests/viewport/run.sh
+@@ -9,4 +9,7 @@ bash Viewport/Writer/Tests/run.sh
+ bun test tests/viewport/bridge.test.mjs
+ bash scripts/stage-viewport.sh "$scratch"
++mkdir -p "$scratch/Paper"
++cp Paper/picker.contract "$scratch/Paper/"
++cp Paper/{Paper,PagePaper}.swift "$scratch/modules/apple/"
+ cp app.json app.contract app.ts toolbar.contract "$scratch/"
+ cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$scratch/modules/apple/"

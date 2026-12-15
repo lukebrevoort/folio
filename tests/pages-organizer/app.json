@@ -1,0 +1,7 @@
+{
+  "name": "Folio Pages Fixture",
+  "id": "com.folio.pages.fixture",
+  "start_url": "/",
+  "host": { "ios": { "deviceFamily": ["ipad"] } },
+  "app": { "id": "com.folio.pages.fixture", "name": "Folio Pages Fixture" }
+}

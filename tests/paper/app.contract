@@ -1,0 +1,29 @@
+shape HostPage
+  platform: string
+
+component App
+  resource host = exactPage() as shape HostPage
+  state second = false
+  state firstPaper = "blank"
+  state secondPaper = "blank"
+
+  action choose(pattern: string)
+    if second
+      secondPaper = pattern
+    else
+      firstPaper = pattern
+
+  action switchPage
+    second = not second
+
+  view
+    main width="100%" height="100%" display="flex" flex-direction="column" align-items="center" gap=12 background-color="light-dark(#e2e5e1, #141716)"
+      row gap=8 flex-wrap="wrap"
+        button (second ? "Page 2" : "Page 1") press=switchPage testId="page" height=44
+        button "Blank" press=choose("blank") testId="blank" height=44
+        button "Ruled" press=choose("ruled") testId="ruled" height=44
+        button "Grid" press=choose("grid") testId="grid" height=44
+        button "Dot grid" press=choose("dot-grid") testId="dots" height=44
+      text (second ? secondPaper : firstPaper) testId="selection"
+      if host.platform == "ios"
+        paper-sample templateId=(second ? secondPaper : firstPaper) testId="sample" width=432 height=576 flex-shrink=0

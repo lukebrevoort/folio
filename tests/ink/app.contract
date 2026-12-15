@@ -1,0 +1,14 @@
+component App
+  state page = "502CBC69-9B3D-4644-99F0-4D9FB09E0F2D"
+  state color = "#224488"
+  state width = 3
+
+  action changeTool
+    color = "#882244"
+    width = 7
+
+  view
+    column
+      folio-ink pageId=page penColor=color penWidth=`${width}` height=240
+      button press=changeTool
+        text "Change tool"

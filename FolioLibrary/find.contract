@@ -1,0 +1,44 @@
+use SearchRow from "./search.contract"
+
+component LibraryFind
+  props
+    query: string
+    requestID: string
+    replyID: string
+    rows: SearchRow[]
+    settled: bool
+    large: bool
+    edit: action
+    choose: action
+    browse: action
+
+  derive ready = requestID != "" and requestID == replyID
+
+  action showLibrary
+    if settled
+      browse()
+
+  action select(token: string, key: string)
+    if settled and ready and token == requestID and rows.filter(item => item.key == key).length == 1
+      choose(token, key)
+
+  view
+    scroll flex=1 min-height=0 width="100%" background-color="light-dark(#f7f6f1, #202623)"
+      column padding=16 gap=12 width="100%" max-width=740 margin="0 auto" box-sizing="border-box"
+        row gap=8 flex-wrap="wrap" align-items="center" justify-content="space-between"
+          text "Library" testId="headline" role="heading" font-weight=700 font-size=(large ? 36 : 28) color="light-dark(#23372f, #eff5ee)"
+          button "Browse" press=showLibrary testId="browse" disabled=(not settled) min-height=48 min-width=96 font-size=(large ? 23 : 17) appearance="none" border-radius=24 background-color="#285c50" color="#ffffff"
+        input type="text" value=query input=edit aria-label="Search library titles" testId="query" placeholder="Search titles" autocorrect="off" spellcheck=false min-height=52 width="100%" box-sizing="border-box" font-size=(large ? 24 : 18) padding=10 border-radius=12
+        if not settled
+          text "Finish saving before opening a page." testId="locked" role="status" overflow-wrap="anywhere" font-size=(large ? 22 : 16)
+        if not ready
+          text "Searching…" testId="waiting" role="status"
+        else
+          if rows.length == 0
+            text (query.trim() == "" ? "No pinned or recent pages" : "No matching titles") testId="empty" role="status" overflow-wrap="anywhere" font-size=(large ? 24 : 18)
+          else
+            text (query.trim() == "" ? "Pinned and recent" : "Matching titles") testId="section" role="heading" font-size=(large ? 24 : 18) font-weight=600 overflow-wrap="anywhere" color="light-dark(#285c50, #c1e5d4)"
+            for item in rows key=item.key
+              button press=select(replyID, item.key) disabled=(not settled) aria-label=item.label testId=`hit-${item.key}` min-height=56 width="100%" box-sizing="border-box" display="flex" flex-direction="column" align-items="stretch" text-align="start" padding=12 gap=4 appearance="none" border-radius=14 background-color="light-dark(#ffffff, #314139)"
+                text item.title testId=`title-${item.key}` font-size=(large ? 26 : 19) font-weight=600 overflow-wrap="anywhere" color="light-dark(#23372f, #eff5ee)"
+                text item.detail testId=`detail-${item.key}` font-size=(large ? 22 : 16) overflow-wrap="anywhere" color="light-dark(#486257, #c1e5d4)"

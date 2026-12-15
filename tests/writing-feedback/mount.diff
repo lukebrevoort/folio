@@ -1,0 +1,138 @@
+--- a/app.contract
++++ b/app.contract
+@@ -16,2 +16,3 @@
+ shape WritingState
++  feedbackSession: string
+   ready: bool
+@@ -33,2 +34,3 @@
+ component Folio
++  state feedbackCommand = 0
+   state showingPages = false
+@@ -49,3 +51,4 @@
+     if not blocked
+-      send operation = write(op, page, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents)
++      feedbackCommand = feedbackCommand + 1
++      send operation = write(op, page, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents, writing.feedbackSession, feedbackCommand, writing.active)
+
+@@ -59,3 +62,4 @@
+       let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
+-      send operation = write("saveTool", writing.active, color, old.width, old.custom, recents)
++      feedbackCommand = feedbackCommand + 1
++      send operation = write("saveTool", writing.active, color, old.width, old.custom, recents, writing.feedbackSession, feedbackCommand, writing.active)
+
+@@ -66,3 +70,4 @@
+       let custom = [color].concat(old.custom.filter(c => c != color))
+-      send operation = write("saveTool", writing.active, color, old.width, custom, recents)
++      feedbackCommand = feedbackCommand + 1
++      send operation = write("saveTool", writing.active, color, old.width, custom, recents, writing.feedbackSession, feedbackCommand, writing.active)
+
+@@ -71,3 +76,4 @@
+       let old = writing.tool
+-      send operation = write("saveTool", writing.active, old.color, max(1, min(10, width)), old.custom, old.recents)
++      feedbackCommand = feedbackCommand + 1
++      send operation = write("saveTool", writing.active, old.color, max(1, min(10, width)), old.custom, old.recents, writing.feedbackSession, feedbackCommand, writing.active)
+
+--- a/app.ts
++++ b/app.ts
+@@ -5,2 +5,3 @@
+ const offline = (error: string): Result<'writingState'> => ({
++  feedbackSession: '',
+   ready: false,
+@@ -31,3 +32,3 @@
+   },
+-  async write([op, page, color, width, custom, recents], _store, _storage, native) {
++  async write([op, page, color, width, custom, recents, feedbackSession, command, feedbackSource], _store, _storage, native) {
+     if (!native?.available || !operations.has(op)) return { ok: false, error: 'Writing action is unavailable.' };
+@@ -37,3 +38,7 @@
+     try {
+-      const result = await native.later(request);
++      const tagged = (op === 'saveTool' || op === 'openPage') && feedbackSession && feedbackSource
++        && Number.isSafeInteger(command) && command > 0;
++      const result = await native.later(tagged
++        ? { ...request, feedbackSession, feedbackSource, feedbackCommand: String(command), feedbackAttempt: 'initial' }
++        : request);
+       return result.ok === true
+--- a/modules/apple/FolioInk.swift
++++ b/modules/apple/FolioInk.swift
+@@ -17,2 +17,12 @@
+     @MainActor private var inputLocks = 0
++    @MainActor private lazy var feedback = WritingFeedback(
++        view: { [weak self] in self?.surface },
++        preference: { [weak self] in self?.confirmedFeedbackPath ?? FeedbackPath() }
++    )
++    @MainActor private var confirmedFeedbackPath = FeedbackPath()
++    @MainActor func updateFeedback(_ path: FeedbackPath, session: String) {
++        guard !closed, surface != nil, feedback.session == session else { return }
++        feedback.cancel()
++        confirmedFeedbackPath = path
++    }
+     @MainActor private weak var surface: InkSurface?
+@@ -20,3 +30,10 @@
+     @MainActor
+-    fileprivate func attach(_ surface: InkSurface) { self.surface = surface }
++    fileprivate func attach(_ surface: InkSurface) {
++        if self.surface !== surface {
++            feedback.replaceMount()
++            confirmedFeedbackPath = FeedbackPath()
++        }
++        self.surface = surface
++        canvasChanged()
++    }
+
+@@ -25,2 +42,3 @@
+         if self.surface === surface {
++            feedback.cancel()
+             self.surface = nil
+@@ -68,3 +86,4 @@
+                 reply.send(notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true,
+-                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
++                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0)
++                    .merging(["feedbackSession": feedback.session]) { _, new in new })
+                 return
+@@ -73,2 +92,4 @@
+             let tool = PenSettings(request: request["tool"])
++            let effect = feedback.admit(op, page: id, active: notebook?.active,
++                                         mounted: !closed && surface?.canvasMounted == true, request: request)
+             let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+@@ -76,2 +97,3 @@
+                 if surface?.allowsTransition == false {
++                    feedback.failed(effect)
+                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
+@@ -94,5 +116,8 @@
+                         reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
+-                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
++                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0)
++                    .merging(["feedbackSession": feedback.session]) { _, new in new })
+                     } else if let op, let id {
++                        feedback.begin(effect, in: notebook)
+                         try await perform(op, pageID: id, tool: tool, notebook: notebook)
++                        feedback.committed(effect, in: notebook, mounted: surface?.canvasMounted == true)
+                         reply.send(["ok": true, "error": ""])
+@@ -102,2 +127,3 @@
+                 } catch {
++                    feedback.failed(effect)
+                     if op == "state" {
+@@ -115,3 +141,6 @@
+
+-    override func destroy() { MainActor.assumeIsolated { closed = true } }
++    override func destroy() { MainActor.assumeIsolated {
++        feedback.cancel()
++        closed = true
++    } }
+
+@@ -188,2 +217,3 @@
+     fileprivate func canvasChanged() {
++        if surface?.canvasMounted == true { feedback.visible(notebook?.active) }
+         DispatchQueue.main.async { [weak self] in self?.changed() }
+--- a/scripts/run-ios.sh
++++ b/scripts/run-ios.sh
+@@ -21,2 +21,3 @@
+ cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
++cp "$root"/feedback/native/{SelectionFeedback,WritingFeedback}.swift "$stage/modules/apple/"
+ cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
+--- a/scripts/package-device.sh
++++ b/scripts/package-device.sh
+@@ -19,2 +19,3 @@
+ cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
++cp feedback/native/{SelectionFeedback,WritingFeedback}.swift "$stage/modules/apple/"
+ echo "Private build directory: $out"

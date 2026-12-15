@@ -1,0 +1,34 @@
+shape SearchRow
+  key: string
+  title: string
+  detail: string
+  label: string
+
+component LibrarySearchPanel
+  props
+    query: string
+    rows: SearchRow[]
+    busy: bool
+    edit: action
+    openResult: action
+
+  action choose(key: string)
+    if not busy and rows.filter(row => row.key == key).length == 1
+      openResult(key)
+
+  view
+    column width="100%" flex=1 min-height=0 gap=8
+      input type="text" value=query input=edit aria-label="Search library titles" testId="library-query" placeholder="Search titles" autocorrect="off" spellcheck=false min-height=48 width="100%" box-sizing="border-box"
+      if busy
+        text "Searching…" role="status" testId="search-busy"
+      else
+        if rows.length == 0
+          text (query.trim() == "" ? "No pinned or recent pages" : "No matching titles") role="status" testId="search-empty"
+        else
+          text (query.trim() == "" ? "Pinned and recent pages" : "Matching titles") role="heading"
+          scroll flex=1 min-height=0
+            column width="100%" gap=6
+              for row in rows key=row.key
+                button press=choose(row.key) aria-label=row.label testId=`result-${row.key}` min-height=48 width="100%" box-sizing="border-box" display="flex" flex-direction="column" align-items="stretch" text-align="start" padding=8
+                  text row.title font-size=17 font-weight=600 overflow-wrap="anywhere"
+                  text row.detail font-size=15 overflow-wrap="anywhere"

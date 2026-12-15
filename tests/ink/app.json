@@ -1,0 +1,5 @@
+{
+  "app": { "id": "dev.folio.inkprobe", "name": "Folio Ink Probe" },
+  "modules": ["folio-ink"],
+  "host": { "ios": {} }
+}

@@ -4,6 +4,93 @@ Start in a clean checkout of the verification tool. Use a separate, disposable c
 
 The builder demonstrates a passing baseline and a failing control. The independent reviewer runs the same entry point against the exact immutable head with synthetic data. Put the expected behavior, observed result, command, SHA, environment, and artifact references in the PR. Use screenshots and clips to inspect behavior alongside executable assertions. This workflow draws on [OpenAI’s repository-based harness practices](https://openai.com/index/harness-engineering/), [Anthropic’s independent evaluator criteria](https://www.anthropic.com/research/harness-design-long-running-apps), and [Simon Willison’s reproducible demonstrations](https://simonwillison.net/2026/Feb/10/showboat-and-rodney/).
 
+## Before a direct or manual iPad Simulator boot
+
+From the candidate root on the development Mac, run this immediately before booting.
+Stop on any nonzero exit. Repeat the check if the boot is delayed.
+
+```sh
+python3 -I -B verification/simulator_host.py
+```
+
+Exit 0 permits the next step only. Exit 75 with `HOST_BLOCKED` means record the
+run as blocked without an app verdict. This includes unsupported operating systems
+and unavailable resource readings. Exit 2 indicates invalid usage. The helper
+accepts no arguments. The Bash runner accepts zero arguments or one of
+`--smoke`, `--demo`, `--build-only` and calls the helper before staging. Other
+boot commands do not automatically run this check.
+
+## Opt-in launch of an already staged iPad Simulator app
+
+For a **prebuilt** Folio Simulator bundle from a trusted, separate staging
+step, use this command in a disposable verification checkout on the Mac.
+Supply the absolute bundle path and compatible full runtime and device type IDs
+from the host. Check the plan first, then omit `--dry-run` for one local job.
+
+```sh
+python3 -I -B verification/staged_launch.py --app "$FOLIO_SIM_APP" \
+  --runtime "$IOS_RUNTIME_ID" --device-type "$IPAD_DEVICE_TYPE_ID" --dry-run
+```
+
+Dry-run checks argument syntax only. It takes no lock, creates no device and
+makes no host observation. An actual run locks this checkout's script and
+uses a new private simctl device set and a newly created, initially shutdown
+iPad. It ignores EXACT_SIM and never adopts an already running device.
+The lock serializes this checkout only. Coordinate other Mac work separately.
+
+Two healthy readings five seconds apart precede creation. Both must pass.
+After bootstatus finishes and the device reports Booted, four consecutive
+healthy samples span at least 15 seconds before install. For example, on eight
+CPUs, readiness at +10 with load 4.67 followed by 14.47 at +15 stops before
+install. The load cutoff is 12. Installation is followed by a fresh healthy
+pair before launch. Each interval allows two seconds of sampling overhead.
+There is no recovery retry. Resource, timing, device and path checks fail
+closed. Mount checks compare device and inode at sample times. They cannot
+detect a transient change that restores identical identities between reads.
+
+Use only an already trusted, standalone app with regular files and directories.
+The initial bundle ID must be Folio or its synthetic demo. The runner records
+relative names, executable bits and SHA-256 file digests. It rechecks both
+the source and a separate read-only copy before install. Only the private
+copy is handed to simctl. Linked files and special entries are refused.
+This detects drift from the supplied input. It does not establish build
+provenance or protect against a privileged process or another process with
+the same account deliberately changing the private copy or its permissions.
+Use an isolated account and trusted temporary storage.
+
+The CLI holds the private set directory open across creation. Immediately after
+creation it opens the UUID and data directories relative to their pinned parents
+without following symlinks. Both must exist before the first roster query.
+The CLI refuses missing or ambiguous anchors without booting or deleting.
+On an authorized Mac, first verify that the chosen CoreSimulator version creates
+both directories at this point, keeps their identities stable across boot and
+shutdown, and supports deletion with open directory descriptors. These are
+unverified prerequisites. Do not defer anchoring to a later roster or boot.
+
+Before boot the sole device record must match the created ID, name, runtime,
+type, state and canonical private data directory. The directory identities
+are checked again before install, launch, shutdown and deletion. An initially
+refused device is never adopted or deleted. Later identity loss permanently
+stops cleanup commands. A successful deletion requires a confirming empty
+roster with the requested runtime present. `CLEANUP_CONFIRMED` records this
+device check. `CLEANUP_UNCONFIRMED` takes precedence over a host refusal
+or launch acknowledgement and exits 1.
+
+Exit 75 (`HOST_BLOCKED`) gives no app verdict. A post-install refusal can
+leave an installed app until cleanup. Exit 1 includes unsuccessful install or
+launch, interruption or unconfirmed deletion. Exit 0 only confirms a launch
+PID on the disposable device. No driver runs. Each simctl command has a
+deadline, including 90 seconds for readiness. Shutdown and deletion target
+only the created UUID in its private set. A retained set may contain metadata.
+On interrupted creation or uncertain cleanup inspect the private job before
+another attempt. Do not shut down unrelated devices.
+
+The pinned Exact builder can boot or install internally, including its fast
+run path. This command bypasses the builder and does not protect separate
+builds, `scripts/run-ios.sh`, or other manual launches. Keep the manual
+preboot procedure above for those paths. To run synthetic checks on Linux
+or macOS use `python3 -B -m unittest discover -s verification -p test_staged_launch.py`.
+
 ## Run Folio’s writing pilot
 
 The runner needs Python 3.10+, Bash, and Git. For the portable lane, use a clean checkout of the [pinned Exact revision](../docs/verification.md), the pinned Cargo and Bun versions, Swift with Foundation, and Chromium. Prepare Exact’s browser build dependencies in the Exact checkout, including the Rust WASM target and the locked Cargo dependencies. These commands assume the toolchain is on PATH.
@@ -99,7 +186,7 @@ Manual records preserve observations and gaps. A native pass can qualify readine
 
 The plan binds a native check to a workflow path, job name, runner label, and step name. The designated step emits one `folio-verification-result ` line followed by JSON with `check`, `sha`, `assertions`, `environment`, and `build` fields. Set `build` to `null` for a non-release check. The reviewer confirms the step measures the actual Git checkout SHA and executes the assertions before emitting the record. The runner finds the unique job and step-number log in GitHub's archive for the verified attempt and checks the receipt against the hashed job log. Missing or ambiguous step logs leave readiness incomplete. These checks apply to the approval brief. Native development can proceed using the app's own checks. [Download workflow run attempt logs](https://docs.github.com/en/rest/actions/workflow-runs#download-workflow-run-attempt-logs)
 
-The current Folio plan names its existing Simulator smoke job as the producer for the mount check. That job needs an exact-checkout result record before it can qualify. The other native checks stay blocked for readiness until there are trusted producers for them. Unavailable logs, mismatched records, and skipped steps also block readiness.
+The Folio plan still names the former public Simulator smoke job for the mount check. Public CI no longer runs that job. Collect Simulator observations on Homebase only. Native readiness remains incomplete until trusted producers corroborate the required checks on the exact candidate. A private compile alone cannot corroborate a runtime check. Unavailable logs, mismatched records, and skipped steps also block readiness.
 
 Bring the native evidence back to the portable runner. An independent reviewer checks the actual draft head again, re-runs the checks from their own clean checkout, verifies the supporting native evidence, and regenerates the brief.
 

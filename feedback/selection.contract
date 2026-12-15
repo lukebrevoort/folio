@@ -1,0 +1,37 @@
+// Native computes changedField from the persisted visual tool delta.
+// An empty field covers equivalent values and changes to recent colors alone.
+shape SelectionReceipt
+  session: string
+  command: number
+  page: string
+  ok: bool
+  outcome: string
+  changedField: string
+  supported: bool
+  systemSilent: bool
+
+members Folio
+  state selectionCommand = 0
+  state selectionSession = ""
+  state selectionPage = ""
+  state selectionField = ""
+
+  action cancelSelectionFeedback
+    selectionField = ""
+
+  // Arm only at an explicit saveTool send. Send the new counter with it.
+  action beginSelectionFeedback(session: string, page: string, field: string)
+    selectionCommand = selectionCommand + 1
+    selectionSession = session
+    selectionPage = page
+    selectionField = field == "color" or field == "width" ? field : ""
+
+  // Call from the mutation's then action. An older reply must leave the
+  // current send armed. Consume the matching reply even when it is silent.
+  action finishSelectionFeedback(reply: SelectionReceipt, activeSession: string, activePage: string, enabled: bool)
+    if selectionField != "" and reply.command == selectionCommand and reply.session == selectionSession
+      let changed = reply.ok and reply.outcome == "applied" and reply.changedField == selectionField
+      let current = selectionSession != "" and selectionSession == activeSession and selectionPage != "" and selectionPage == activePage and reply.page == selectionPage
+      cancelSelectionFeedback()
+      if current and changed and enabled and reply.supported and reply.systemSilent and host.platform == "ios"
+        haptic("selection")
