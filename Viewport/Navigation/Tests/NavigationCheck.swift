@@ -127,6 +127,7 @@ private enum NavigationCheck {
         }
         try await creation(root)
         try await thumbnail(root)
+        try await coldThumbnail(root)
         try await interruption(root)
         try await uncertainty(root)
         try await overlap(root)
@@ -189,7 +190,7 @@ private enum NavigationCheck {
         precondition(f.saves == 1, "stale tile started a save")
         f.failDecode = true
         expect(await nav.choose(f.neighbor, revision: 1, in: nav.grid!), .refused(.unavailable))
-        precondition(nav.grid != nil && f.writes.count == 0 && f.book.active == f.source)
+        precondition(nav.grid != nil && f.writes.count == 0 && f.book.active == f.source && f.saves == 1)
         f.failDecode = false
         let retry = nav.grid!
         nav.dismiss(ticket)
@@ -197,6 +198,55 @@ private enum NavigationCheck {
         expect(await nav.choose(f.source, revision: 1, in: retry), .ignored)
         precondition(nav.grid == nil && f.book.active == f.neighbor && f.writes.count == 1 && f.saves == 2)
         print("PASS grid remains open on refusals, stale ID/revision/ticket rejected, fresh tap selects once")
+    }
+
+    static func coldThumbnail(_ root: URL) async throws {
+        let directory = root.appendingPathComponent("cold")
+        let a, b: UUID
+        do {
+            let f = try await Fixture(directory)
+            a = f.neighbor
+            b = f.source
+        }
+        let book = try InkNotebook(directory: directory)
+        try await book.resume(blank: Data())
+        _ = try await book.pages.open(b)
+        precondition(book.pages.snapshot(for: a) == nil)
+        let edit = book.pages.replace(Data([7]), on: b)!
+        let size = CGSize(width: 800, height: 1000), session = UUID()
+        var context = Swipe.Context(session: session, pages: [a, b],
+                                    viewport: PaperViewport(pageID: b, paper: size, size: size)!,
+                                    ink: .needsCommit(.init(original: edit, session: session)),
+                                    pencilIdle: true, navigationIdle: true, horizontalPanRoom: 0)
+        var saves = 0
+        let nav = Navigation(current: { (book, context) }, save: { request in
+            saves += 1
+            guard try await book.pages.persist(request.original) else { return nil }
+            context.ink = .saved(request)
+            return request
+        }, decode: { _ in })!
+        let pages = directory.appendingPathComponent("folio-pages")
+        let target = pages.appendingPathComponent(a.uuidString + ".folio-page")
+        let parked = directory.appendingPathComponent("parked")
+        let source = pages.appendingPathComponent(b.uuidString + ".folio-page")
+        let index = directory.appendingPathComponent("folio-notebook.plist")
+        let original = try [Data(contentsOf: source), Data(contentsOf: index)]
+        let first = nav.presentPages()!
+        // A missing synthetic record must be refused before the source save.
+        try FileManager.default.moveItem(at: target, to: parked)
+        expect(await nav.choose(a, revision: 1, in: first), .refused(.unavailable))
+        try FileManager.default.moveItem(at: parked, to: target)
+        let second = nav.grid!
+        precondition(first != second && book.pages.snapshot(for: a) == nil && saves == 0)
+        expect(await nav.choose(a, revision: 0, in: second), .refused(.stale))
+        let after = try [Data(contentsOf: source), Data(contentsOf: index)]
+        precondition(original == after && saves == 0 && book.active == b && book.pages.pendingPageIDs == [b])
+        let retry = nav.grid!
+        precondition(retry != second)
+        expect(await nav.choose(a, revision: 1, in: second), .ignored)
+        expect(await nav.choose(a, revision: 1, in: retry), .selected(a))
+        precondition(saves == 1 && book.active == a && nav.grid == nil && book.pages.pendingPageIDs.isEmpty)
+        print("PASS missing and stale cold destinations leave source pending, fresh retry saves and selects once")
     }
 
     static func interruption(_ root: URL) async throws {
