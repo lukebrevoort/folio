@@ -206,36 +206,48 @@ final class NotebookNavigation {
         let request = generation
         guard order.contains(id) else { return .refused(.unavailable) }
         if let shown = book.pages.snapshot(for: id), shown.revision != revision { return .refused(.stale) }
-        guard var state = current() else { return surface() == nil ? .refused(.stale) : .refused(.save) }
-        if case .needsCommit(let edit) = state.context.ink {
-            guard let saved = await commit(edit, after: state.revision, during: request) else {
-                return generation == request ? .refused(.save) : .ignored
-            }
-            state = saved
-        }
+        guard let state = current() else { return surface() == nil ? .refused(.stale) : .refused(.save) }
         return await open(id, revision: revision, from: state, during: request)
     }
 
-    private func valid(_ saved: State, during request: UUID) -> Bool {
-        guard request == generation, let now = current(), case .saved = now.context.ink else { return false }
-        return now.context.ink == saved.context.ink && now.revision == saved.revision &&
-            now.context.viewport.frame == saved.context.viewport.frame &&
-            now.context.horizontalPanRoom == saved.context.horizontalPanRoom
+    private func unchanged(_ initial: State, during request: UUID) -> Bool {
+        guard request == generation, let now = current() else { return false }
+        return now.context.ink == initial.context.ink && now.revision == initial.revision &&
+            now.context.viewport.frame == initial.context.viewport.frame &&
+            now.context.horizontalPanRoom == initial.context.horizontalPanRoom
     }
 
-    private func open(_ id: UUID, revision: UInt64?, from saved: State, during request: UUID) async -> Reply {
-        guard order.contains(id), valid(saved, during: request) else { return .refused(.stale) }
+    private func valid(_ saved: State, during request: UUID) -> Bool {
+        guard case .saved = saved.context.ink else { return false }
+        return unchanged(saved, during: request)
+    }
+
+    private func open(_ id: UUID, revision: UInt64?, from initial: State, during request: UUID) async -> Reply {
+        guard order.contains(id), unchanged(initial, during: request) else { return .refused(.stale) }
+        // A cold destination must pass the same checks as a cached thumbnail
+        // before the tap can cause even a source save.
+        let target: InkPages.Snapshot
         do {
-            let target = try await book.pages.open(id)
+            target = try await book.pages.open(id)
             guard request == generation, !Task.isCancelled else { return .ignored }
             guard revision == nil || target.revision == revision, !target.pending else { return .refused(.stale) }
             try decode(target.archive)
-            guard valid(saved, during: request),
-                  book.pages.snapshot(for: id)?.revision == target.revision else {
-                return generation == request ? .refused(.stale) : .ignored
-            }
         } catch {
             return generation == request ? .refused(.unavailable) : .ignored
+        }
+        guard unchanged(initial, during: request) else {
+            return generation == request ? .refused(.stale) : .ignored
+        }
+        var saved = initial
+        if case .needsCommit(let edit) = initial.context.ink {
+            guard let receipt = await commit(edit, after: initial.revision, during: request) else {
+                return generation == request ? .refused(.save) : .ignored
+            }
+            saved = receipt
+        }
+        guard valid(saved, during: request),
+              book.pages.snapshot(for: id)?.revision == target.revision else {
+            return generation == request ? .refused(.stale) : .ignored
         }
         do { try book.select(id) }
         catch { return uncertain() }
