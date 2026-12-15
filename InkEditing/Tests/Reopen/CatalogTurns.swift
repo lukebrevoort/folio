@@ -131,6 +131,11 @@ extension Reopen {
                 require(await request("state")["ticket"] as? String == "")
             }
             paper.drawingGestureRecognizer.state = .possible
+            let transient = begin(oldSession, oldCanvas)!
+            paper.isDragging = true
+            view.view.layoutSubviews()
+            paper.isDragging = false
+            require(await release(transient) == .ignored)
             let displaced = begin(oldSession, oldCanvas)!
             paper.isZooming = true
             require(await release(displaced) == .refused(.stale))

@@ -115,7 +115,7 @@ final class FolioInkModule: ExactModule {
         guard contactsQualified, !closed, let shelf, let book = shelf.book, let visit,
               book.active == visit.page, book.orderedIDs.contains(visit.page), !shelf.needsRecovery,
               navigation == nil, savingPage == nil, book.pages.pendingPageIDs.isEmpty,
-              let surface, surface.canvasMounted, surface.allowsTransition else { return false }
+              let surface, surface.canvasMounted, surface.allowsTransition, surface.drawingIdle else { return false }
         return true
     }
 
@@ -252,7 +252,7 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
-    private func makeNavigation(draining captured: InkPages.Edit? = nil) -> NotebookNavigation? {
+    private func makeNavigation(turn: Bool = false, draining captured: InkPages.Edit? = nil) -> NotebookNavigation? {
         // A final capture already queued its one ordinary save. Observe its
         // outcome instead of preparing or retrying the same edit a second time.
         let drain = tail
@@ -260,7 +260,8 @@ final class FolioInkModule: ExactModule {
             guard let self, let visit = self.visit, let active = self.shelf?.book,
                   self.shelf?.needsRecovery == false, let canvas = self.surface,
                   canvas.canvasMounted, let viewport = canvas.viewport else { return nil }
-            guard canvas.allowsTransition, !self.captureLateChange() else { return nil }
+            guard canvas.allowsTransition, !turn || canvas.fittedForTurn,
+                  !self.captureLateChange() else { return nil }
             let ink: NotebookNavigation.Swipe.Ink
             if let draft = active.pages.pendingEdit(on: visit.page) {
                 ink = captured == draft ? .needsCommit(.init(original: draft, session: visit.session)) : .blocked
@@ -301,10 +302,10 @@ final class FolioInkModule: ExactModule {
             if !locked || !singleDirectFinger { cancelPageSwipe(finger) }
             return nil
         }
-        guard singleDirectFinger, !locked, controlsReady else { return nil }
+        guard singleDirectFinger, !locked, controlsReady, surface.fittedForTurn else { return nil }
         surface.capture()
         let edit = book.pages.pendingEdit(on: page)
-        guard let owner = makeNavigation(draining: edit),
+        guard let owner = makeNavigation(turn: true, draining: edit),
               let token = owner.begin(at: point, singleDirectFinger: singleDirectFinger) else { return nil }
         navigation = owner
         finger = token
@@ -312,6 +313,12 @@ final class FolioInkModule: ExactModule {
         surface.updateInput()
         changed()
         return token
+    }
+
+    @MainActor
+    fileprivate func checkTrackedFit(_ sender: InkSurface) {
+        guard surface === sender, let finger, !sender.fittedForTurn else { return }
+        cancelPageSwipe(finger)
     }
 
     @MainActor
@@ -618,6 +625,24 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         guard let owner, owner == module.visit else { return nil }
         return PaperViewport(pageID: owner.page, paper: bounds.size, size: bounds.size)
     }
+    // A recognizer can veto admission before the delegate callback. Its
+    // reset to possible is never an acknowledgement of settled Pencil ink.
+    var drawingIdle: Bool { canvas?.drawingGestureRecognizer.state == .possible }
+
+    // This writer currently maps one paper point to one canvas point.
+    // Keep the grid independent of scroll position. For a fitted finger turn
+    // validate live scroll geometry before reporting zero horizontal room.
+    var fittedForTurn: Bool {
+        guard let canvas, canvasMounted, drawingIdle, allowsTransition,
+              canvas.bounds.size == bounds.size, canvas.zoomScale == 1,
+              !canvas.isZooming, !canvas.isZoomBouncing, !canvas.isDragging,
+              !canvas.isDecelerating, canvas.contentOffset == .zero,
+              canvas.adjustedContentInset.left == 0, canvas.adjustedContentInset.right == 0,
+              canvas.contentSize.width >= 0, canvas.contentSize.width <= bounds.width,
+              bounds.width.isFinite, bounds.height.isFinite else { return false }
+        return true
+    }
+
     private var lastArchive: Data?
     private var retired = false
     private var usingTool = false
@@ -645,6 +670,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         reportMountIfChanged()
+        module.checkTrackedFit(self)
     }
 
     private func reportMountIfChanged() {
