@@ -57,11 +57,61 @@ final class FolioInkModule: ExactModule {
         !closed && !locked && navigation == nil && shelf?.needsRecovery == false && selected(owner) != nil
     }
 
+    @MainActor private var vacant: Bool {
+        !closed && !locked && surface == nil && navigation == nil && finger == nil && savingPage == nil
+            && shelf?.needsRecovery != true && shelf?.book?.pages.pendingPageIDs.isEmpty != false
+    }
+
+    // A missing aggregate may wait for the first writer. A previous
+    // session's aggregate can wait only for the same notebook and page.
+    fileprivate struct FirstProjection {
+        let generation: UUID
+        let expected: WritingVisit?
+        let prior: WritingVisit?
+
+        func permits(_ current: WritingVisit) -> Bool {
+            if let expected, expected != current { return false }
+            if let prior, prior.book != current.book || prior.page != current.page { return false }
+            return true
+        }
+    }
+
+    @MainActor
+    private func waitingFor(_ props: [String: String]) -> FirstProjection? {
+        guard vacant, shelf == nil || visit != nil else { return nil }
+        if props.isEmpty { return FirstProjection(generation: generation, expected: visit, prior: nil) }
+        guard let book = UUID(uuidString: props["notebookId"] ?? ""),
+              let page = UUID(uuidString: props["pageId"] ?? ""),
+              let session = UUID(uuidString: props["visitId"] ?? ""),
+              ["pen", "eraser"].contains(props["inkTool"] ?? "") else { return nil }
+        let prior = WritingVisit(book: book, page: page, session: session)
+        guard prior.matches(props), prior != visit else { return nil }
+        let pending = FirstProjection(generation: generation, expected: visit, prior: prior)
+        if let visit, !pending.permits(visit) { return nil }
+        return pending
+    }
+
     @MainActor
     fileprivate func mount(_ next: InkSurface, props: [String: String]) throws {
+        if let pending = next.awaitingProjection {
+            guard vacant, pending.generation == generation, let visit, pending.permits(visit),
+                  acceptsInk(on: visit), ["pen", "eraser"].contains(props["inkTool"] ?? "") else {
+                throw ExactNativeRefusal("Stale writing visit.")
+            }
+        } else if visit?.matches(props) != true, let pending = waitingFor(props) {
+            // A refused Exact create has no handle to receive later props.
+            // Keep an inert handle only. Folio still has no mounted canvas.
+            next.awaitingProjection = pending
+            next.isUserInteractionEnabled = false
+            return
+        }
         // Validate before taking a final drawing from a live canvas.
         guard !closed, visit?.matches(props) == true else { throw ExactNativeRefusal("Stale writing visit.") }
         try next.setProps(props)
+        if next.awaitingProjection != nil {
+            next.awaitingProjection = nil
+            next.isUserInteractionEnabled = true
+        }
         if let final = surface?.capture() {
             next.replaceDrawing(final.drawing, owner: final.owner)
         }
@@ -80,6 +130,8 @@ final class FolioInkModule: ExactModule {
             await previous?.value
             do {
                 if shelf == nil {
+                    // A pre-load view cannot carry over to a future Library open.
+                    defer { if visit == nil { generation = UUID() } }
                     shelf = try await NotebookActivation(appData: context.data, blank: PKDrawing().dataRepresentation(),
                                                         decode: { _ = try decodeDrawing($0) })
                 }
@@ -590,7 +642,7 @@ private final class FolioInk: ExactNativeInstance {
     override var view: ExactNativeView { surface }
 
     override func setProps(_ props: [String: String]) throws {
-        try MainActor.assumeIsolated { try surface.setProps(props) }
+        try MainActor.assumeIsolated { try surface.project(props) }
     }
 
     override func destroy() {
@@ -681,6 +733,14 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         reportedMountedPage = mountedPage
         if mountedPage == nil { module.interrupt(self) }
         else { module.canvasChanged() }
+    }
+
+    var awaitingProjection: FolioInkModule.FirstProjection?
+
+    func project(_ props: [String: String]) throws {
+        guard !retired else { return }
+        if awaitingProjection != nil { try module.mount(self, props: props) }
+        else { try setProps(props) }
     }
 
     func setProps(_ props: [String: String]) throws {
