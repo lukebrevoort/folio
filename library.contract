@@ -15,8 +15,15 @@ fn savedPage(positions: ReadingPosition[], book: LibraryItem): option<string> = 
 fn canResume(positions: ReadingPosition[], book: LibraryItem): bool = match first(positions.filter(p => p.notebookID == book.id)) { case some(p) => p.reachable and book.pageIDs.includes(p.pageID), case none => false }
 fn resumeNumber(positions: ReadingPosition[], book: LibraryItem): number = match savedPage(positions, book) { case some(page) => book.pageIDs.indexOf(page) + 1, case none => 0 }
 
+// For an existing, saved notebook. The host checks the same pair again
+// against its latest snapshot before opening the backing notebook.
+fn ownsLibraryPage(book: LibraryItem, page: string): bool = book.kind == "notebook" and book.pageIDs.filter(value => value == page).length == 1
+fn uniqueLibraryPage(items: LibraryItem[], id: string, page: string): bool = id != "" and page != "" and items.filter(row => row.id == id).length == 1 and items.filter(row => row.id == id and ownsLibraryPage(row, page)).length == 1 and items.filter(row => row.pageIDs.includes(page)).length == 1
+fn canOpenLibraryPage(items: LibraryItem[], positions: ReadingPosition[], id: string, requested: option<string>): bool = match requested { case some(page) => uniqueLibraryPage(items, id, page) and positions.filter(p => p.notebookID == id).length == 1 and positions.filter(p => p.notebookID == id and p.reachable and p.pageID == page).length == 1, case none => false }
+
 component NotebookLibrary
   props
+    canManage: bool
     items: LibraryItem[]
     folderID: option<string>
     positions: ReadingPosition[]
@@ -28,15 +35,18 @@ component NotebookLibrary
     renameItem: action
     moveItem: action
 
+  state rejectedID: option<string> = none
   state creating = false
   state menu: option<string> = none
   derive current = first(items.filter(item => item.kind == "folder" and some(item.id) == folderID))
   derive parent = match current { case some(folder) => folder.parentID, case none => none }
   derive heading = match current { case some(folder) => folder.title, case none => "Library" }
   derive childrenHere = items.filter(item => item.parentID == folderID)
+  derive rejected = first(childrenHere.filter(item => some(item.id) == rejectedID))
+  derive unavailable = match rejected { case some(book) => not canOpenLibraryPage(items, positions, book.id, savedPage(positions, book)), case none => false }
 
   derive backTitle = match first(items.filter(item => some(item.id) == parent and item.kind == "folder")) { case some(folder) => folder.title, case none => "Library" }
-  derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == recentID and canResume(positions, item))
+  derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == recentID and (canManage ? canResume(positions, item) : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item))))
 
   action toggleCreate
     menu = none
@@ -52,17 +62,22 @@ component NotebookLibrary
   action navigate(destination: option<string>)
     creating = false
     menu = none
+    rejectedID = none
     browse(destination)
 
   action enter(item: LibraryItem)
     creating = false
     menu = none
+    rejectedID = none
     if item.kind == "folder"
       browse(some(item.id))
     else
-      // Always preserve the requested page. The notebook host must check it
-      // before mounting ink and offer the page overview if it cannot open.
-      openNotebook(item.id, savedPage(positions, item))
+      let requested = savedPage(positions, item)
+      // The management host can recover a missing page in its overview.
+      if canManage or canOpenLibraryPage(items, positions, item.id, requested)
+        openNotebook(item.id, requested)
+      else
+        rejectedID = some(item.id)
 
   action toggleMenu(id: string)
     creating = false
@@ -84,7 +99,7 @@ component NotebookLibrary
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color="light-dark(#285348, #c1e5d4)" font-size=17
         row gap=12 align-items="center"
           text heading testId="library-title" flex=1 min-width=0 font-size=30 font-weight=700 color="light-dark(#23372f, #eff5ee)" overflow-wrap="anywhere"
-          if current != none or folderID == none
+          if canManage and (current != none or folderID == none)
             button press=toggleCreate testId="library-add" aria-label="Create notebook or folder" aria-expanded=creating width=(childrenHere.length == 0 ? 96 : 48) height=48 appearance="none" border-radius=24 background-color="#285c50" color="#ffffff"
               if childrenHere.length == 0
                 text "Create" testId="library-create-label" font-size=17 font-weight=600 color="#ffffff" text-align="center"
@@ -93,7 +108,9 @@ component NotebookLibrary
         if current == none and folderID != none
           text "This folder is no longer available." role="status" testId="library-unavailable"
         else
-          if creating
+          if not canManage and unavailable
+            text "The saved page is unavailable. Choose another notebook." role="status" testId="library-page-unavailable" overflow-wrap="anywhere" color="light-dark(#23372f, #eff5ee)"
+          if canManage and creating
             row gap=8 flex-wrap="wrap" justify-content="flex-end"
               button "Notebook" press=create(false) aria-label="Create notebook" testId="library-new-book" min-height=48 min-width=112
               button "Folder" press=create(true) aria-label="Create folder" testId="library-new-folder" min-height=48 min-width=88
@@ -105,7 +122,8 @@ component NotebookLibrary
           if childrenHere.length == 0
             column testId="library-empty" padding=20 gap=8 border-radius=16 background-color="light-dark(#e1ede6, #30463c)"
               text (folderID == none ? "Your library is empty" : "This folder is empty") testId="library-empty-title" color="light-dark(#23372f, #eff5ee)" font-size=20 font-weight=600 text-align="center"
-              text (creating ? "Choose Notebook or Folder." : "Choose Create to add a notebook or folder.") testId="library-empty-hint" font-size=16 color="light-dark(#285348, #c1e5d4)" text-align="center"
+              if canManage
+                text (creating ? "Choose Notebook or Folder." : "Choose Create to add a notebook or folder.") testId="library-empty-hint" font-size=16 color="light-dark(#285348, #c1e5d4)" text-align="center"
           else
             view display="grid" grid-template-columns="repeat(auto-fill, minmax(min(260px, 100%), 1fr))" gap=12 align-items="stretch" testId="library-items"
               for item in childrenHere key=item.id
@@ -123,8 +141,9 @@ component NotebookLibrary
                       column flex=1 min-width=0 gap=4
                         text item.title testId=`library-name-${item.id}` font-size=17 font-weight=600 overflow-wrap="anywhere" color="light-dark(#22332b, #f3f6ef)"
                         text (item.kind == "folder" ? "Folder" : item.pageIDs.length == 0 ? "New notebook" : item.pageIDs.length == 1 ? "1 page" : `${item.pageIDs.length} pages`) testId=`library-detail-${item.id}` font-size=14 color="light-dark(#58685f, #becbc2)"
-                    button "•••" press=toggleMenu(item.id) testId=`library-more-${item.id}` aria-label=`Actions for ${item.title}` aria-expanded=(menu == some(item.id)) width=48 height=48 appearance="none" background-color="transparent" color="light-dark(#285348, #e8f4e9)"
-                  if menu == some(item.id)
+                    if canManage
+                      button "•••" press=toggleMenu(item.id) testId=`library-more-${item.id}` aria-label=`Actions for ${item.title}` aria-expanded=(menu == some(item.id)) width=48 height=48 appearance="none" background-color="transparent" color="light-dark(#285348, #e8f4e9)"
+                  if canManage and menu == some(item.id)
                     row gap=8 flex-wrap="wrap" justify-content="flex-end"
                       button "Rename" press=rename(item.id) aria-label=`Rename ${item.title}` testId=`library-rename-${item.id}` min-height=48 min-width=88
                       button "Move" press=move(item.id) aria-label=`Move ${item.title}` testId=`library-move-${item.id}` min-height=48 min-width=76
