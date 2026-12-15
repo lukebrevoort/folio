@@ -114,6 +114,7 @@ def exercise(browser, url, w, h, large):
     assert capture('saving') == positions
     signal('F3')
     expect(loc('retry-save')).to_be_visible()
+    expect(loc('new-page')).to_be_disabled()
     expect(loc('pen')).to_be_disabled()
     page.keyboard.press('Tab')
     expect(loc('retry-save')).to_be_focused()
@@ -131,7 +132,9 @@ def exercise(browser, url, w, h, large):
     loc('pages').tap()
     expect(loc('page-list')).to_have_count(0)
     loc('new-page').tap()
-    expect(loc('pages')).to_have_text('Page 2')
+    expect(loc('pages')).to_have_attribute('aria-label', 'Pages, Page 2')
+    if w >= 400:
+        expect(loc('pages')).to_have_text('Page 2')
     print(key, positions, flush=True)
     page.close()
 
