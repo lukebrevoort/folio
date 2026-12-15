@@ -162,6 +162,8 @@ final class NotebookNavigation {
             return nil
         }
         guard !busy, grid == nil, singleDirectFinger, let state = current() else { return nil }
+        if case .needsCommit(let edit) = state.context.ink,
+           book.pages.pendingEdit(on: source) != edit.original { return nil }
         guard let token = swipe.begin(at: point, singleDirectFinger: true, in: state.context) else { return nil }
         finger = (token, state.revision)
         return token
@@ -181,12 +183,24 @@ final class NotebookNavigation {
             busy = false
             finger = nil
         }
-        guard var state = current(), state.revision == contact.revision else {
+        guard var state = current() else {
             swipe.cancel(token)
             return .refused(.stale)
         }
+        // Capture can finish before lift. Require this writer's latest receipt.
+        // The swipe still owns the original contact, pending edit and destination.
+        var committedWhileTracking: Edit?
+        if state.revision != contact.revision {
+            guard state.revision > contact.revision, case .saved(let edit?) = state.context.ink,
+                  book.pages.savedRevision(for: edit.original) == state.revision else {
+                swipe.cancel(token)
+                return .refused(.stale)
+            }
+            committedWhileTracking = edit
+        }
         let request = generation
-        var decision = swipe.release(token, at: point, singleDirectFinger: singleDirectFinger, in: state.context)
+        var decision = swipe.release(token, at: point, singleDirectFinger: singleDirectFinger,
+                                     in: state.context, committedWhileTracking: committedWhileTracking)
         var append: Append?
         if swipe.pendingAppend(token) {
             let captured: Edit?

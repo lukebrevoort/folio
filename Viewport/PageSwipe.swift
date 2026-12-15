@@ -122,11 +122,11 @@ final class PageSwipe<Edit: PageSwipeEdit> {
     }
 
     func release(_ token: Token, at point: CGPoint, singleDirectFinger: Bool,
-                 in context: Context) -> Decision {
+                 in context: Context, committedWhileTracking: Edit? = nil) -> Decision {
         guard let current = pending, token == current.token,
               case let .tracking(start) = current.phase else { return .refuse }
         pending = nil
-        guard singleDirectFinger, context.matches(current.origin), context.ink == current.origin.ink,
+        guard singleDirectFinger, context.matches(current.origin),
               onPaper(point, context.viewport.frame) else { return .refuse }
 
         let dx = point.x - start.x
@@ -144,6 +144,14 @@ final class PageSwipe<Edit: PageSwipeEdit> {
         } else {
             return .refuse
         }
+        // Only a final forward turn can consume an early save. Apply the same
+        // token, original edit and live receipt checks as a save after lift.
+        if let committedWhileTracking {
+            guard case .append = destination else { return .refuse }
+            pending = (token, current.origin, .awaitingCommit(destination))
+            return complete(token, committed: committedWhileTracking, in: context)
+        }
+        guard context.ink == current.origin.ink else { return .refuse }
         switch context.ink {
         case .saved:
             return handoff(destination, token: token, in: context)

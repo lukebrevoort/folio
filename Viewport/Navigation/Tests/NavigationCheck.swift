@@ -126,6 +126,7 @@ private enum NavigationCheck {
             return
         }
         try await creation(root)
+        try await heldContact(root)
         try await thumbnail(root)
         try await coldThumbnail(root)
         try await interruption(root)
@@ -173,6 +174,58 @@ private enum NavigationCheck {
         precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
         try JSONEncoder().encode([f.neighbor, f.source, added]).write(to: root.appendingPathComponent("expected"))
         print("PASS zoom exclusion, failed save, fresh retry, 256 overlapping rounds, one reservation and one publication")
+    }
+
+    static func heldContact(_ root: URL) async throws {
+        for variant in ["forged", "unknown", "newer", "misreported", "visit", "page", "order",
+                        "double", "backward", "matched"] {
+            let f = try await Fixture(root.appendingPathComponent("held-" + variant))
+            let nav = f.navigation()
+            f.draft()
+            guard case .needsCommit(let captured) = f.live.ink else { preconditionFailure() }
+            if variant == "forged" {
+                f.live.ink = .needsCommit(.init(original: .init(pageID: f.source), session: f.live.session))
+                precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
+                precondition(f.saves == 0 && f.writes.count == 0)
+                continue
+            }
+            let token = begin(nav)
+            var saved = captured
+            // Both edits can be the first save of this page. A revision number
+            // alone cannot distinguish the newer edit or a stale callback.
+            if variant == "newer" || variant == "misreported" {
+                let other = f.book.pages.replace(Data([2, 3, 4]), on: f.source)!
+                saved = .init(original: other, session: f.live.session)
+            }
+            let committed = try await f.book.pages.persist(saved.original)
+            precondition(committed && f.book.pages.savedRevision(for: saved.original) == 1)
+            f.live.ink = .saved(saved)
+            switch variant {
+            case "unknown": f.live.ink = .saved(nil)
+            case "misreported": f.live.ink = .saved(captured)
+            case "visit": f.book.renewPaperSession()
+            case "page": try f.book.select(f.neighbor)
+            case "order": f.live.pages.reverse()
+            case "double": precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
+            default: break
+            }
+            let before = try f.files()
+            let end = variant == "backward" ? CGPoint(x: 480, y: 500) : left
+            let result = await nav.release(token, at: end, singleDirectFinger: true)
+            expect(await nav.release(token, at: left, singleDirectFinger: true), .ignored)
+            let after = try f.files()
+            precondition(f.saves == 0 && !nav.busy)
+            if variant == "matched" {
+                expect(result, .selected(f.book.active!))
+                precondition(f.book.orderedIDs == [f.neighbor, f.source, f.book.active!] && f.writes.count == 2)
+                precondition(before[f.source.uuidString] == after[f.source.uuidString])
+                precondition(before[f.neighbor.uuidString] == after[f.neighbor.uuidString])
+            } else {
+                precondition(result == .refused(.stale) || result == .ignored, variant)
+                precondition(after == before && f.book.orderedIDs == [f.neighbor, f.source])
+            }
+        }
+        print("PASS only the captured save on a final forward contact appended, no second save or stale selection")
     }
 
     static func thumbnail(_ root: URL) async throws {

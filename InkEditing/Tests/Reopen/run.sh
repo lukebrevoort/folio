@@ -40,10 +40,10 @@ for action in newPage openPage library; do
     "$d/check" "turn-$case_id" "$d/$case_id"
   done
 done
-for route in unqualified refusal captured late interrupted; do
+for route in unqualified refusal captured late interrupted held-pan held-late held-refusal held; do
   "$d/check" catalog-seed "$d/turn-$route" >/dev/null
   "$d/check" "turn-$route" "$d/turn-$route"
-  if [[ "$route" == refusal || "$route" == captured ]]; then
+  if [[ "$route" == refusal || "$route" == captured || "$route" == held-refusal || "$route" == held ]]; then
     "$d/check" turn-cold "$d/turn-$route"
     "$d/check" turn-verify "$d/turn-$route"
   fi

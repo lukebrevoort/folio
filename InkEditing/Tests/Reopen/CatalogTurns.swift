@@ -253,13 +253,15 @@ extension Reopen {
 
         // A drawing change is visible to capture before a final delegate callback.
         let directory = source.deletingLastPathComponent()
-        if phase == "refusal" {
+        let refuse = phase == "refusal" || phase == "held-refusal"
+        if refuse {
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         }
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
         ink.drawing.strokes = [22, 33]
         var token = begin(session, canvasID)!
-        if phase == "refusal" {
+        if refuse {
+            if phase == "held-refusal" { _ = try await settle(pair.neighbor, failed: true) }
             require(await release(token) == .refused(.save))
             _ = try await settle(pair.neighbor, failed: true)
             try unchanged()
@@ -268,10 +270,48 @@ extension Reopen {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             await perform("retry", pair.neighbor.uuidString)
             require(await release(token) == .ignored)
+            require(await members() == originalOrder)
             try unchanged()
             token = begin(session, canvasID)!
+        } else if phase == "held" || phase == "held-late" || phase == "held-pan" {
+            // Let the writer finish the capture while this exact contact is still down.
+            _ = try await settle(pair.neighbor, failed: false)
+            let completed = await state()
+            require(completed["visit"] == session.uuidString && completed["page"] == pair.neighbor.uuidString)
+            require(completed["revision"] == "1" && completed["edit"] == "")
+            try require(record(pair.neighbor).ink == Data([22, 33]))
+            try unchanged()
+            require(await members() == originalOrder && !ink.isUserInteractionEnabled)
+            for _ in 0..<4 { view.view.layoutSubviews() }
+            require(await release(cancelled) == .ignored)
+            if phase == "held-late" {
+                ink.drawing.strokes = [22, 33, 88]
+                require(await release(token) == .refused(.stale))
+                _ = try await settle(pair.neighbor, failed: false)
+                try require(record(pair.neighbor).ink == Data([22, 33, 88]) && record(pair.neighbor).revision == 2)
+            } else if phase == "held-pan" {
+                ink.zoomScale = 2
+                ink.isDragging = true
+                for x in [8, 16, 24] {
+                    ink.contentOffset.x = CGFloat(x)
+                    view.view.layoutSubviews()
+                }
+                ink.contentOffset.x = 0
+                ink.isDragging = false
+                ink.zoomScale = 1
+                require(await release(token) == .ignored)
+                try require(record(pair.neighbor).ink == Data([22, 33]) && record(pair.neighbor).revision == 1)
+            }
+            if phase != "held" {
+                require(await release(token) == .ignored && ink.isUserInteractionEnabled)
+                require(await members() == originalOrder)
+                try unchanged()
+                print("PASS \(phase), interrupted after capture, latest ink retained, no append")
+                return
+            }
         } else { require(phase == "captured") }
-        guard case .selected(let added) = await release(token) else { fatalError("did not publish \(phase)") }
+        let reply = await release(token)
+        guard case .selected(let added) = reply else { fatalError("\(phase): expected one blank on first lift, got \(reply)") }
         require(!originalOrder.contains(added.uuidString))
         for _ in 0..<64 { require(await release(token) == .ignored) }
         require(await members() == originalOrder + [added.uuidString])

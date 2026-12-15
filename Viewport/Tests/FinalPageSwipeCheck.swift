@@ -80,6 +80,27 @@ enum FinalPageSwipeCheck {
         zoomed.viewport.sample(pan, scale: 2, offset: CGPoint(x: 60, y: 0))
         zoomed.viewport.end(pan, cancelled: false)
         precondition(another.begin(at: start, singleDirectFinger: true, in: zoomed) == nil)
+        // A receipt that arrives during tracking belongs only to the captured
+        // final-page append. It cannot be supplied again after lift.
+        let held = Swipe(allowCreation: true)
+        func contact() -> Swipe.Token { held.begin(at: start, singleDirectFinger: true, in: dirty)! }
+        func lift(_ token: Swipe.Token, _ context: Swipe.Context, _ receipt: FinalEdit?) -> Swipe.Decision {
+            held.release(token, at: left, singleDirectFinger: true, in: context, committedWhileTracking: receipt)
+        }
+        precondition(lift(contact(), saved, nil) == .refuse)
+        precondition(lift(contact(), saved, .init(pageID: source, session: session, revision: 6)) == .refuse)
+        for stale in [reordered, newer, remounted, zoomed, blocked, dirty] {
+            let old = contact()
+            precondition(lift(old, stale, edit) == .refuse)
+            precondition(lift(old, saved, edit) == .refuse)
+        }
+        let tracking = contact()
+        precondition(lift(tracking, saved, edit) == .requestCreation(after: source, token: tracking))
+        precondition(lift(tracking, saved, edit) == .refuse)
+        precondition(held.complete(tracking, committed: edit, in: saved) == .refuse)
+        precondition(held.pendingAppend(tracking))
+        print("PASS exact tracking receipt once, mismatched proof, stale state and duplicate acknowledgment refused")
+
         for stale in [reordered, newer, remounted, zoomed, blocked] {
             let (token, request) = forward(dirty)
             precondition(request == .requestCommit(edit))
