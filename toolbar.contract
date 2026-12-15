@@ -292,6 +292,7 @@ component WriterPalette
   state pendingFocus = ""
   state focusVisit = ""
   state preview = 3.35
+  state presentation = 0
   state sliderEpoch = 0
   state previewTicket = ""
   state dragTicket = ""
@@ -301,7 +302,10 @@ component WriterPalette
   state dialogVisit = ""
   derive valid = normalizePenHex(draft)
   derive known = quick.includes(valid) or favorites.includes(valid)
-  derive sliderTicket = `${scope}/${sliderEpoch}`
+  // Reopening the same menu may coalesce the intervening close event.
+  // Retire the old inputs even when the host's command scope has not changed.
+  derive menuKey = `${scope}/${presentation}`
+  derive sliderTicket = `${menuKey}/${sliderEpoch}`
   derive shownWidth = previewTicket == sliderTicket ? preview : width
 
   // The host may coalesce toggle events. Set intent in the same action as
@@ -312,6 +316,7 @@ component WriterPalette
       if colorsOpen
         dismissColors()
       else
+        presentation = presentation + 1
         dialogVisit = visit
         editing = false
         colorsOpen = true
@@ -324,6 +329,7 @@ component WriterPalette
       if widthsOpen
         dismissWidth()
       else
+        presentation = presentation + 1
         dialogVisit = visit
         colorsOpen = false
         widthsOpen = true
@@ -515,7 +521,7 @@ component WriterPalette
         row align-items="center" justify-content="space-between" flex-shrink=0
           text (editing ? "Add color" : "Pen colors") font-size="1rem" font-weight=600
           button "Done" press=dismissColors id="pen-palette-close" testId="pen-palette-close" min-width=44 min-height=44
-        for ticket in [scope] key=ticket
+        for ticket in [scope] key=menuKey
           if editing
             row align-items="center" gap=8 flex-shrink=0
               view width=28 height=28 border-radius=8 background-color=(valid == "" ? "transparent" : valid) border="1px solid light-dark(#68766c, #a6b8aa)"
@@ -551,7 +557,7 @@ component WriterPalette
           button "Done" id="pen-width-close" testId="pen-width-close" press=dismissWidth blur=cancelFocus min-width=44 min-height=44
         row align-items="center" justify-content="space-between" flex-shrink=0
           row role="group" aria-label="Pen widths"
-            for presetSize in widths key=presetSize.name
+            for presetSize in widths key=`${menuKey}/${presetSize.name}`
               WriterKey(scope=scope, name=`pen-preset-${presetSize.name.toLowerCase()}`, label=`${presetSize.name} pen width`, disabled=blocked, selected=some(presetSize.width == width), menu="", expanded=false, choose=preset(presetSize.width))
                 view width=40 height=40 display="flex" align-items="center" justify-content="center" border-radius=12 box-sizing="border-box" border=(presetSize.width == width ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
                   view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=presetSize.width border-radius=5 background-color="light-dark(#23372f, #eff5ee)"

@@ -413,6 +413,56 @@ def settings(page, url):
     print("compact favorites, pale width/color, delayed ack, drag ordering and replacement ok")
 
 
+def replaced_settings(page, url):
+    # A host may coalesce width -> color -> width into one open event. Deliver
+    # the late lift to the original element, as well as a fresh positive control.
+    for name in ("pen-width-slider", "pen-preset-fine", "pen-hue-6341a4"):
+        page.goto(url)
+        loc = page.get_by_test_id
+        loc("paper").wait_for()
+        before = state(page)
+        detached, visible, preview = page.evaluate("""name => {
+            const el = id => document.getElementById(id);
+            const colors = el("pen-palette-toggle"), width = el("pen-width-toggle");
+            const [first, other] = name.includes("hue") ? [colors, width] : [width, colors];
+            first.click();
+            const old = document.querySelector('[data-testid="' + name + '"]');
+            const fire = type => old.dispatchEvent(new PointerEvent(type, {
+                bubbles:true, button:0, buttons:Number(type==="pointerdown"),
+                pointerId:81, pointerType:"pen", isPrimary:true, detail:Number(type==="click")
+            }));
+            const change = type => old.dispatchEvent(new Event(type, {bubbles:true}));
+            fire("pointerdown");
+            let preview = "";
+            if (name === "pen-width-slider") {
+                old.value = "6.50";
+                change("input");
+                change("change");
+                preview = document.querySelector('[data-testid="pen-width-value"]').textContent;
+            }
+            other.click();
+            first.click();
+            const detached = !old.isConnected;
+            fire("pointerup");
+            if (name === "pen-width-slider") change("change"); else fire("click");
+            return [detached, el(first.getAttribute("aria-controls")).matches(":popover-open"), preview];
+        }""", name)
+        assert detached and visible and state(page) == before, (name, state(page))
+        if name == "pen-width-slider":
+            assert preview == "6.50 pt"
+            assert loc("pen-width-value").text_content() == "3.35 pt"
+            loc(name).press("ArrowRight")
+            assert state(page)["width"] == "3.40" and state(page)["writes"] == 1
+        else:
+            loc(name).click()
+            if name == "pen-preset-fine":
+                assert state(page)["width"] == "2.10" and state(page)["writes"] == 1
+            else:
+                assert state(page)["color"] == "#6341a4" and state(page)["writes"] == 0
+        assert state(page)["changes"] == 1
+    print("three replaced menu controls discarded stale input and accepted one fresh change each")
+
+
 def main():
     if OUTPUT:
         OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -428,6 +478,7 @@ def main():
         for w, h in [(834, 1194), (1194, 834)]:
             interactions(page, url, w, h)
         settings(page, url)
+        replaced_settings(page, url)
         assert not errors, errors
         if OUTPUT:
             record = {"browser": browser.version, "geometry": results,
