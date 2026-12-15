@@ -32,9 +32,9 @@ shape WriteReply
 
 style WriterAction
   appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=10
-  background-color="transparent" color="light-dark(#282520, #fff4e6)" font-weight=600
+  background-color="transparent" color="light-dark(#292722, #FAF6ED)" font-weight=600
   :focus-visible
-    outline="2px solid light-dark(#282520, #fff4e6)" outline-offset=2
+    outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=2
 
 component Folio
   state erasing = false
@@ -125,7 +125,7 @@ component Folio
           button class=WriterAction press=togglePages disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages flex=1 min-width=44 justify-content="flex-start" opacity=(locked ? 0.6 : 1)
             svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
               path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
-            text (activeTitle == "" ? "Pages" : activeTitle) font-family="serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+            text (activeTitle == "" ? "Pages" : activeTitle) font-family="Georgia, serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if writing.ready and writing.failed
             if viewport.width >= 507
               text "Unsaved ink" role="alert" testId="unsaved-ink" color=lettering() font-size="min(0.9375rem, 17px)"

@@ -122,7 +122,7 @@ def selection(page, tool, dark):
         }""")
         assert width == ("2px" if tool == name else "0px"), name
         if tool == name:
-            assert color == ("rgb(255, 180, 151)" if dark else "rgb(162, 64, 40)")
+            assert color == ("rgb(255, 180, 153)" if dark else "rgb(145, 59, 38)")
 
 
 def geometry(page, url, w, h, dark=False, large_rtl=False):
