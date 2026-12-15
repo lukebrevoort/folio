@@ -1,4 +1,4 @@
-use PaperToolbar from "./toolbar.contract"
+use WriterPalette, WriterHistory, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
 
 shape HostPage
   platform: string
@@ -30,7 +30,16 @@ shape WriteReply
   ok: bool
   error: string
 
+style WriterAction
+  appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=10
+  background-color="transparent" color="light-dark(#282520, #fff4e6)" font-weight=600
+  :focus-visible
+    outline="2px solid light-dark(#282520, #fff4e6)" outline-offset=2
+
 component Folio
+  state erasing = false
+  state revision = 0
+  state visitID = 0
   state showingPages = false
   resource host = exactPage() as shape HostPage
   resource writing = writingState(host.platform) as shape WritingState else empty()
@@ -38,6 +47,34 @@ component Folio
   derive blocked = pending(operation) or pending(writing) or not writing.ready
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
+
+  // A held press must not survive a host refusal or return to the same page.
+  derive locked = blocked or writing.failed
+  derive visit = `${visitID}/${writing.active}`
+  derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${writing.tool.color}/${writing.tool.width}`
+
+  task invalidate when locked key=scopeKey
+    change(retire)
+
+  derive scopeKey = `${writing.active}/${blocked}/${writing.failed}`
+
+  action retire
+    revision = revision + 1
+
+  action useTool(next: bool, ticket: string)
+    if ticket == scope and not locked
+      erasing = next
+      retire()
+
+  action history(op: string, ticket: string)
+    if ticket == scope and not locked and (op == "undo" ? writing.canUndo : writing.canRedo)
+      retire()
+      run(op, writing.active)
+
+  action createPage
+    showingPages = false
+    visitID = visitID + 1
+    run("newPage", writing.active)
 
   action togglePages
     showingPages = not showingPages
@@ -50,62 +87,65 @@ component Folio
       send operation = write(op, page, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents)
 
   action openPage(id: string)
+    visitID = visitID + 1
     showingPages = false
     run("openPage", id)
 
-  action chooseColor(color: string)
-    if not blocked
+  action chooseColor(ticket: string, color: string)
+    if ticket == scope and not locked
+      retire()
+      erasing = false
       let old = writing.tool
       let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
       send operation = write("saveTool", writing.active, color, old.width, old.custom, recents)
 
-  action addFavorite(color: string)
-    if not blocked
+  action addFavorite(ticket: string, color: string)
+    if ticket == scope and not locked
+      retire()
+      erasing = false
       let old = writing.tool
       let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
       let custom = [color].concat(old.custom.filter(c => c != color))
       send operation = write("saveTool", writing.active, color, old.width, custom, recents)
 
-  action chooseWidth(width: number)
-    if not blocked
+  action chooseWidth(ticket: string, width: number)
+    if ticket == scope and not locked
+      retire()
       let old = writing.tool
       send operation = write("saveTool", writing.active, old.color, max(1, min(10, width)), old.custom, old.recents)
 
   view
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
-        row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
-          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
-            text (activeTitle == "" ? "Pages" : activeTitle)
-          button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
-            text "New page"
-          button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
-            text "Undo"
-          button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
-            text "Redo"
+        row testId="page-controls" align-items="center" gap=6 padding="6px 8px 0" flex-shrink=0 background-color=chalk() color=lettering()
+          button class=WriterAction press=togglePages disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages flex=1 min-width=44 justify-content="flex-start" opacity=(locked ? 0.6 : 1)
+            svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
+              path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
+            text (activeTitle == "" ? "Pages" : activeTitle) font-family="serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          if writing.ready and writing.failed
+            button class=WriterAction press=run("retry", writing.active) disabled=blocked testId="retry-save" aria-label="Unsaved ink. Retry save" background-color=oxide() color=onOxide() font-size="min(1rem, 18px)"
+              text "Retry save" testId="unsaved-ink"
+          else if writing.ready and writing.dirty
+            text "Saving…" testId="saving" role="status" font-size="min(0.875rem, 18px)"
+          WriterHistory(scope=scope, undoBlocked=(locked or not writing.canUndo), redoBlocked=(locked or not writing.canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
         if writing.ready
-          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
-        if showingPages
-          scroll max-height=180 testId="page-list"
-            column
-              for page in writing.pages key=page.id
-                button press=openPage(page.id) disabled=(blocked or writing.failed) min-height=44 testId=`open-page-${page.id}`
-                  text page.title
-        if writing.ready
-          if writing.failed
-            row align-items="center" gap=8
-              text "Unsaved ink. Retry before switching pages." testId="unsaved-ink"
-              button press=run("retry", writing.active) disabled=blocked min-height=44 testId="retry-save"
-                text "Retry save"
-          else if writing.dirty
-            text "Saving…" testId="saving"
+          column testId="pen-toolbar" flex-shrink=0 background-color=chalk()
+            WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+          if showingPages
+            scroll max-height=180 testId="page-list" background-color=board()
+              column
+                for page in writing.pages key=page.id
+                  button class=WriterAction press=openPage(page.id) disabled=locked testId=`open-page-${page.id}`
+                    text page.title
+                button class=WriterAction press=createPage disabled=locked testId="new-page" color=oxide()
+                  text "New page"
         else if pending(writing)
           text "Opening notebook…" testId="opening"
         else
           text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
           button press=refreshWriting min-height=44 testId="reopen"
             text "Try again"
-        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+        folio-ink pageId=writing.active inkTool=(erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
         if failed(operation) or error != ""
           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
       else
