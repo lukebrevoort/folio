@@ -191,7 +191,7 @@ component WriterKey
   derive active = selected == some(true) or expanded
 
   action start(e: PointerEvent)
-    armed = (not blocked and e.isPrimary and e.button == 0) ? scope : ""
+    armed = (not blocked and e.isPrimary and e.button == 0 and (armed != scope or lifted)) ? scope : ""
     contact = e.pointerId
     device = e.pointerType
     lifted = false
@@ -296,6 +296,7 @@ component WriterPalette
   state previewTicket = ""
   state dragTicket = ""
   state dragPointer = -1
+  state dragDevice = ""
   state stagedWidth = 0
   state dialogVisit = ""
   derive valid = normalizePenHex(draft)
@@ -390,14 +391,19 @@ component WriterPalette
       cancelFocus()
 
   action beginDrag(ticket: string, e: PointerEvent)
-    if not blocked and ticket == sliderTicket and widthsOpen and visit == dialogVisit and e.isPrimary and e.button == 0
-      dragTicket = ticket
-      dragPointer = e.pointerId
-      stagedWidth = 0
-      previewTicket = ""
+    if ticket == sliderTicket
+      if not blocked and widthsOpen and visit == dialogVisit and e.isPrimary and e.button == 0 and dragTicket != ticket
+        dragTicket = ticket
+        dragPointer = e.pointerId
+        dragDevice = e.pointerType
+        stagedWidth = 0
+        previewTicket = ""
+      else
+        // Never let an unaccepted touch fall through as pointerless input.
+        retireSlider()
 
   action cancelDrag(ticket: string, e: PointerEvent)
-    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer
+    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer and e.pointerType == dragDevice
       retireSlider()
 
   action previewSize(ticket: string, next: number)
@@ -417,7 +423,7 @@ component WriterPalette
       applySize(ticket, next)
 
   action liftDrag(ticket: string, e: PointerEvent)
-    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer
+    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer and e.pointerType == dragDevice
       if e.isPrimary and e.button == 0
         dragTicket = ""
         if stagedWidth != 0

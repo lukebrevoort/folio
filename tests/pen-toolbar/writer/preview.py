@@ -297,21 +297,46 @@ def settings(page, url):
         signal_host(page, "F1")
         focus(page, "pen-width-slider")
         assert state(page)["width"] == accepted and state(page)["writes"] == i
-    def pointer(slider, event, pid):
-        slider.dispatch_event(event, {"pointerId": pid, "pointerType": "touch",
-                                      "isPrimary": True, "button": 0,
+
+    def pointer(slider, event, pid, kind="touch", primary=True):
+        slider.dispatch_event(event, {"pointerId": pid, "pointerType": kind,
+                                      "isPrimary": primary, "button": 0,
                                       "buttons": int(event == "pointerdown")})
 
     def change(slider):
         slider.evaluate("s => s.dispatchEvent(new Event('change', {bubbles:true}))")
 
-    for before_cancel in (False, True):
-        old = loc("pen-width-slider").element_handle()
-        pointer(old, "pointerdown", 4)
+    def preview(old):
         old.evaluate("""slider => {
             slider.value = '6.50';
             slider.dispatchEvent(new Event('input', {bubbles:true}));
         }""")
+
+    # An ineligible down must never open the pointerless (keyboard/AT) path.
+    # Deliver the remaining callbacks to that original control after retirement.
+    for concurrent in (False, True):
+        for early_change in (False, True):
+            old = loc("pen-width-slider").element_handle()
+            if concurrent:
+                pointer(old, "pointerdown", 8, kind="pen")
+                preview(old)
+                assert loc("pen-width-value").text_content() == "6.50 pt"
+            pointer(old, "pointerdown", 9, primary=concurrent)
+            assert not old.evaluate("s => s.isConnected")
+            preview(old)
+            if early_change:
+                change(old)
+            pointer(old, "pointercancel", 9, primary=concurrent)
+            if concurrent:
+                pointer(old, "pointerup", 8, kind="pen")
+            change(old)
+            assert state(page)["writes"] == 2 and state(page)["width"] == "3.45"
+            assert loc("pen-width-value").text_content() == "3.45 pt"
+
+    for before_cancel in (False, True):
+        old = loc("pen-width-slider").element_handle()
+        pointer(old, "pointerdown", 4)
+        preview(old)
         assert loc("pen-width-value").text_content() == "6.50 pt"
         pointer(old, "pointercancel", 5)
         assert old.evaluate("s => s.isConnected")
