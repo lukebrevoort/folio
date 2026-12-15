@@ -40,6 +40,16 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
+    fileprivate func mount(_ next: InkSurface, props: [String: String]) throws {
+        // Stage the outgoing drawing before the new surface reads the snapshot.
+        // A refused mount must leave the current canvas usable.
+        surface?.capture()
+        try next.setProps(props)
+        surface?.retire()
+        attach(next)
+    }
+
+    @MainActor
     private func enqueue(_ operation: @escaping @MainActor (Result<InkNotebook, Error>) async -> Void) {
         let previous = tail
         tail = Task { @MainActor in
@@ -158,8 +168,9 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
-    fileprivate func edited(_ archive: Data, pageID: UUID) {
-        guard let notebook, let edit = notebook.pages.replace(archive, on: pageID) else { return }
+    fileprivate func edited(_ archive: Data, pageID: UUID, from sender: InkSurface) {
+        guard surface === sender, let notebook, notebook.active == pageID,
+              let edit = notebook.pages.replace(archive, on: pageID) else { return }
         // Stage callback bytes immediately, even if a prior operation is suspended on disk.
         enqueue { [self] _ in
             try? await persist(edit, in: notebook)
@@ -213,8 +224,7 @@ private final class FolioInk: ExactNativeInstance {
     init(module: FolioInkModule, props: [String: String], events: ExactNativeEvents) throws {
         surface = try MainActor.assumeIsolated {
             let surface = InkSurface(module: module)
-            try surface.setProps(props)
-            module.attach(surface)
+            try module.mount(surface, props: props)
             return surface
         }
         super.init(events: events)
@@ -250,6 +260,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var pageID: UUID?
     private var requestedID: UUID?
     private var lastArchive: Data?
+    private var retired = false
     private var usingTool = false
     private var settling = false
     private var settleGeneration = 0
@@ -285,6 +296,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func setProps(_ props: [String: String]) throws {
+        guard !retired else { return }
         defer { reportMountIfChanged() }
         requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
         guard let requestedID, let snapshot = module.selected(requestedID) else {
@@ -310,6 +322,12 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func updateInput() {
+        // Selection can round-trip before Exact delivers the next props. Force
+        // that update to reload the page instead of reusing the disabled canvas.
+        if let pageID, module.selected(pageID) == nil {
+            canvas?.delegate = nil
+            self.pageID = nil
+        }
         let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
             capture()
@@ -318,9 +336,16 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         canvas?.isUserInteractionEnabled = acceptsInput
     }
 
+    func retire() {
+        retired = true
+        settleGeneration += 1
+        canvas?.delegate = nil
+        canvas?.isUserInteractionEnabled = false
+    }
+
     func detach() {
         capture()
-        canvas?.delegate = nil
+        retire()
         module.detach(self)
     }
 
@@ -389,7 +414,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         let archive = canvas.drawing.dataRepresentation()
         guard archive != lastArchive else { return }
         lastArchive = archive
-        module.edited(archive, pageID: pageID)
+        module.edited(archive, pageID: pageID, from: self)
     }
 
     private func applyTool() {
