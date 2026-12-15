@@ -200,3 +200,22 @@ test "same title and page number identify the correct Library location" on linux
   tap "library-open-936592E4-4ECE-4B97-880F-2466DDC6D789"
   expect text "opened" == "936592E4-4ECE-4B97-880F-2466DDC6D789"
   expect text "selected" == "B7897238-692A-4996-A7CE-F717CDBA2238"
+
+test "compact Continue stacks the folder above the same-title page and opens its owner" on linux, ios
+  size 320x768
+  tap "changed"
+  expect text "continue-label" == "Continue in Library"
+  expect text "continue-target" == "Field notes · Page 1"
+  expect layout "continue-label" bottom <= layout "continue-target" top
+  expect layout "continue-target" right <= layout "library-continue" right
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  tap "library-open-9D1B2749-2778-49E7-B5ED-47025315F966"
+  tap "return"
+  tap "library-back"
+  expect text "continue-label" == "Continue in Studio"
+  expect text "continue-target" == "Field notes · Page 1"
+  expect layout "continue-label" bottom <= layout "continue-target" top
+  expect layout "continue-target" right <= layout "library-continue" right
+  tap "library-continue"
+  expect text "opened" == "9D1B2749-2778-49E7-B5ED-47025315F966"
+  expect text "selected" == "AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"
