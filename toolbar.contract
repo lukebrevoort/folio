@@ -166,7 +166,7 @@ style WriterButton
   width=44 height=44 min-width=44 min-height=44 padding=0 flex-shrink=0 box-sizing="border-box"
   appearance="none" display="flex" align-items="center" justify-content="center" border-radius=14
   :focus-visible
-    outline="2px solid light-dark(#19493e, #cff5e8)" outline-offset=-5
+    outline="2px solid light-dark(#1e52ad, #a5cbff)" outline-offset=1
 
 // The caller rotates scope on every availability or selection change, including
 // a failed save followed by recovery on the same page. A press has no pointer
@@ -189,6 +189,7 @@ component WriterKey
   state lifted = false
   derive blocked = disabled or scope == ""
   derive active = selected == some(true) or expanded
+  derive toolKey = name == "pen" or name == "eraser"
 
   action start(e: PointerEvent)
     // A primary mouse button cannot go down twice without a release. Recover
@@ -228,8 +229,8 @@ component WriterKey
       button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected
         aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
         disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
-        border=(active and (name == "pen" or name == "eraser" or expanded) ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
-        background-color=(active ? "light-dark(#dcece4, #36574e)" : "transparent") opacity=(blocked ? 0.52 : 1)
+        border=(active and (toolKey or expanded) ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
+        background-color=(active and toolKey ? "light-dark(#285c50, #a2dbc4)" : active ? "light-dark(#dcece4, #36574e)" : "transparent") opacity=(blocked ? 0.6 : 1)
         children
 
 component WriterHistory
@@ -245,8 +246,8 @@ component WriterHistory
     row role="group" aria-label="Ink history" testId="writer-history" align-items="center" flex-shrink=0
       for item in ["undo", "redo"] key=item
         WriterKey(scope=scope, name=item, label=(item == "undo" ? "Undo" : "Redo"), disabled=(item == "undo" ? undoBlocked : redoBlocked), selected=none, menu="", expanded=false, choose=step(item))
-          svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
-            path d=((item == "undo") != rtl ? "M9 4L3 10L9 16M3 10H14C22 10 23 20 14 20H12" : "M15 4L21 10L15 16M21 10H10C2 10 1 20 10 20H12") fill="none" stroke="light-dark(#19493e, #cff5e8)" stroke-width=2.1 stroke-linecap="round" stroke-linejoin="round"
+          svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+            path d=((item == "undo") != rtl ? "M8 4L3 9L8 14M3 9H15C22.5 9 22.5 20 15 20H10" : "M16 4L21 9L16 14M21 9H9C1.5 9 1.5 20 9 20H14") fill="none" stroke="light-dark(#19493e, #cff5e8)" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
 
   action step(item: string, ticket: string)
     if ticket == scope and scope != ""
@@ -498,11 +499,11 @@ component WriterPalette
         border="1px solid light-dark(#d3dcd4, #506159)" border-radius=24 background-color="light-dark(#fcfaf4, #262f2c)"
         box-shadow="0 2px 5px light-dark(#133a2b17, #00000047)"
         WriterKey(scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(not erasing), menu="", expanded=false, choose=tool("pen"))
-          svg viewBox="0 0 24 24" width=25 height=25 aria-hidden=true
-            path d="M4 20L5.6 14L16.9 2.7Q18 1.6 19.3 2.9L21.1 4.7Q22.4 6 21.3 7.1L10 18.4ZM6 14L10 18M15 5L19 9" stroke="light-dark(#19493e, #cff5e8)" fill="none" stroke-width=1.9 stroke-linecap="round" stroke-linejoin="round"
+          svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+            path d="M3 21L4.5 15L16 3.5Q17.5 2 19 3.5L20.5 5Q22 6.5 20.5 8L9 19.5ZM4.5 15L9 19.5M14 5.5L18.5 10" stroke=(erasing ? "light-dark(#19493e, #cff5e8)" : "light-dark(#fcfaf4, #18362f)") fill="none" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
         WriterKey(scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(erasing), menu="", expanded=false, choose=tool("eraser"))
-          svg viewBox="0 0 24 24" width=25 height=25 aria-hidden=true
-            path d="M3 14L13.5 3.5Q14.5 2.5 15.5 3.5L21 9Q22 10 21 11L12 20H8L3 15Q2.5 14.5 3 14ZM7 10L15 17.5M12 20H21" stroke="light-dark(#19493e, #cff5e8)" fill="none" stroke-width=1.9 stroke-linecap="round" stroke-linejoin="round"
+          svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+            path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(erasing ? "light-dark(#fcfaf4, #18362f)" : "light-dark(#19493e, #cff5e8)") fill="none" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
         for hex in quick key=hex
           WriterKey(scope=scope, name=`pen-favorite-${hex.slice(1)}`, label=penInkLabel(hues, hex), disabled=blocked, selected=some(color == hex), menu="", expanded=false, choose=pick(hex))
             view width=28 height=28 border-radius=14 border=(color == hex ? "2px solid light-dark(#285c50, #a2dbc4)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
@@ -572,5 +573,5 @@ component WriterPalette
 
 component WriterChevron
   view
-    svg viewBox="0 0 12 12" width=11 height=11 aria-hidden=true
-      path d="M2 4L6 8L10 4" fill="none" stroke="light-dark(#4d594f, #b8c5bb)" stroke-width=1.7 stroke-linecap="round" stroke-linejoin="round"
+    svg viewBox="0 0 12 12" width=12 height=12 aria-hidden=true
+      path d="M2 4L6 8L10 4" fill="none" stroke="light-dark(#4d594f, #b8c5bb)" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
