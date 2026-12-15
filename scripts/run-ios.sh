@@ -7,6 +7,11 @@ case "$#:$mode" in
   2:--ipad)
     [[ $2 =~ ^([[:xdigit:]]{8}-[[:xdigit:]]{16}|[[:xdigit:]]{40})$ ]] ||
       { echo 'Supply one physical iPad hardware UDID.' >&2; exit 2; }
+    # Require Exact's normal development selection. Never inspect override values.
+    if [[ -n ${EXACT_PROFILE+x} || -n ${EXACT_IDENTITY+x} ||
+          -n ${EXACT_AGENT_STORAGE+x} || -n ${SIMCTL_CHILD_EXACT_AGENT_STORAGE+x} ]]; then
+      echo 'Remove signing and storage overrides before a direct demo.' >&2; exit 2
+    fi
     umask 077 ;;
   *) printf '%s\n' 'Usage: bash scripts/run-ios.sh [--ipad HARDWARE_UDID|--smoke|--demo|--build-only]' >&2; exit 2 ;;
 esac

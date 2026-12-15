@@ -181,6 +181,15 @@ exec "$PY" "$@"
                 self.assertNotIn("selected",calls)
                 self.assertFalse(any("install" in c or "launch" in c for c in calls))
 
+    def test_signing_and_storage_overrides_refused_without_disclosure(self):
+        for key in ("EXACT_PROFILE", "EXACT_IDENTITY", "EXACT_AGENT_STORAGE",
+                    "SIMCTL_CHILD_EXACT_AGENT_STORAGE"):
+            for value in ("", "SYNTHETIC_OVERRIDE"):
+                with self.subTest(key=key, present=bool(value)):
+                    _, p, calls = self.invoke("--ipad", UDID, **{key: value})
+                    self.assertEqual((p.returncode, calls), (2, []))
+                    self.assertNotIn("SYNTHETIC_OVERRIDE", p.stdout + p.stderr)
+
     def test_crossed_modes_and_invalid_inputs_stop_before_build(self):
         for key in ("EXACT_SIM","EXACT_PHONE","EXACT_DEV_PLAN","EXACT_VARIANT","EXACT_STORE",
                     "FOLIO_CAPTURE_DIR","EXACT_AGENT_STORAGE_FRESH","EXACT_NATIVE_ROSTERS",
