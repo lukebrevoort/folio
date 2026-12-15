@@ -7,6 +7,8 @@ GitHub is the source of record. Read current main and open PRs before changing f
 1. **Builder** records the candidate SHA, exact commands, positive and negative results, evidence, and unverified behavior in the draft PR. Verify from a clean checkout through the entry point people use.
 2. **Independent Agent Review** runs real checks against that SHA using a separate checkout. Reproduce the positive and negative paths, capture reproducible logs and screenshots or clips when useful, and record gaps. A new candidate SHA needs review of the updated candidate.
 3. **Luke approval** follows independent review. Bring Luke one explicit decision on the verified candidate, with the evidence and remaining gaps. Merge only after Luke approves that candidate.
-4. **Done** means the approved candidate is merged and the final GitHub record identifies what passed and what remains unverified. Release and TestFlight require their own verification.
+4. **Done** means the approved candidate is merged and the final GitHub record identifies what passed and what remains unverified. Distribution requires separate authorization and verification. A demo does not require TestFlight.
 
-Use managed Linux Cloud for portable Rust and Exact checks, a development Mac for native QA, and the dedicated release Mac for TestFlight. Keep signing material, private notes, personal data, and private evidence outside the public repository. Use synthetic fixtures and review the public diff before publishing.
+Use managed Linux Cloud for portable Rust and Exact checks. For combined milestones prefer the [standalone Exact demo](docs/verification.md#standalone-ipad-demo) on the intended paired iPad. Obtain separate approval for the specific native run, development signing and installation. Use the Homebase Simulator only as an authorized fallback when the iPad is unavailable. Never target the beta app or reset its data.
+
+Keep signing material, private notes, personal data, and private evidence outside the public repository. Use synthetic fixtures and review the public diff before publishing.
