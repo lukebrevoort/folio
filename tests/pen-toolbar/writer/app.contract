@@ -1,0 +1,125 @@
+use WriterHistory, WriterPalette, PaperToolbar from "./toolbar.contract"
+
+component App
+  state revision = 1
+  state page = 1
+  state mode = "ready"
+  state color = "#23272c"
+  state width = 3.35
+  state custom = ["#a54499", "#fcfaf4", "#326227", "#2c5c69", "#775066", "#663322", "#00626a", "#b68d28", "#356e8c"]
+  state recents = ["#23272c"]
+  state erasing = false
+  state changes = 0
+  state strokes = 1
+  state undone = 0
+  state legacy = false
+  state rtl = false
+  state slow = false
+  state requested = 0
+  state writes = 0
+  state visited = 0
+
+  derive scope = `s${revision}`
+  derive visit = `v${page}`
+  derive blocked = mode != "ready"
+  derive undoBlocked = blocked or strokes == 0
+  derive redoBlocked = blocked or undone == 0
+
+  action changeStatus(next: string)
+    mode = next
+    revision = revision + 1
+
+  action keys(k: string)
+    if k == "F1"
+      if requested != 0
+        width = requested
+        requested = 0
+      changeStatus("ready")
+    if k == "F2"
+      changeStatus("saving")
+    if k == "F3"
+      requested = 0
+      changeStatus("refused")
+    if k == "F4"
+      page = page + 1
+      requested = 0
+      changeStatus("ready")
+    if k == "F8"
+      slow = not slow
+    if k == "F6"
+      rtl = not rtl
+    if k == "F9"
+      setRootFontSize(26)
+    if k == "F7"
+      legacy = not legacy
+
+  action undo(ticket: string)
+    if ticket == scope and not undoBlocked
+      strokes = strokes - 1
+      undone = undone + 1
+      changed()
+
+  action redo(ticket: string)
+    if ticket == scope and not redoBlocked
+      undone = undone - 1
+      strokes = strokes + 1
+      changed()
+
+  action changed
+    changes = changes + 1
+    revision = revision + 1
+
+  action tool(next: bool, ticket: string)
+    if ticket == scope and not blocked
+      erasing = next
+      changed()
+
+  action selectColor(favorite: bool, ticket: string, next: string)
+    if ticket == scope and not blocked
+      erasing = false
+      color = next
+      recents = [next].concat(recents.filter(c => c != next)).slice(0, 8)
+      if favorite
+        custom = [next].concat(custom.filter(c => c != next))
+      changed()
+
+  action selectWidth(ticket: string, next: number)
+    if ticket == scope and not blocked
+      writes = writes + 1
+      if slow
+        requested = next
+        mode = "saving"
+      else
+        width = next
+      changed()
+
+  action mark
+    visited = visited + 1
+    if not blocked
+      if erasing
+        if strokes > 0
+          strokes = strokes - 1
+      else
+        strokes = strokes + 1
+      undone = 0
+      revision = revision + 1
+
+  view
+    main key=keys tabindex=0 testId="fixture" height="100%" width="100%" display="flex" flex-direction="column" direction=(rtl ? "rtl" : "ltr") background-color="light-dark(#f2f3ed, #1b2422)" color="light-dark(#23372f, #eff5ee)"
+      row align-items="center" padding="4px 8px" flex-shrink=0 testId="header" gap=6
+        text "Field notes" testId="title" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" font-size="1.0625rem" font-weight=600
+        row testId="status" role="status" align-items="center" justify-content="center" width="min(35vw, 6.25rem)" height="max(44px, 2.6rem)" flex-shrink=0
+          text (mode == "refused" ? "Unsaved ink" : mode == "saving" ? "Saving…" : "Saved") testId="save-label" font-size="0.8125rem" font-weight=500 text-align="center" color=(mode == "refused" ? "light-dark(#a73542, #ff9da5)" : "light-dark(#4d594f, #b8c5bb)")
+        if legacy
+          button "Undo" press=undo(scope) disabled=undoBlocked min-width=44 min-height=44 testId="undo"
+          button "Redo" press=redo(scope) disabled=redoBlocked min-width=44 min-height=44 testId="redo"
+        else
+          WriterHistory(scope=scope, undoBlocked=undoBlocked, redoBlocked=redoBlocked, rtl=rtl, undo=undo, redo=redo)
+      if legacy
+        PaperToolbar(color=color, width=width, custom=custom, recents=recents, disabled=blocked, chooseColor=selectColor(false, scope), addFavorite=selectColor(true, scope), chooseWidth=selectWidth(scope))
+      else
+        WriterPalette(scope=scope, visit=visit, disabled=blocked, erasing=erasing, color=color, width=width, custom=custom, recents=recents, usePen=tool(false), useEraser=tool(true), chooseColor=selectColor(false), addFavorite=selectColor(true), chooseWidth=selectWidth)
+      button testId="paper" aria-label="Synthetic writing area" press=mark appearance="none" display="flex" flex=1 min-height=0 width="100%" border-radius=0 padding=0 position="relative" overflow="hidden" background-color="light-dark(#fffcf2, #262b27)"
+        for y in [48, 96, 144, 192, 240, 288, 336, 384, 432, 480, 528, 576, 624, 672, 720, 768, 816, 864, 912, 960, 1008, 1056, 1104, 1152, 1200] key=y
+          view position="absolute" top=y left=0 width="100%" height=1 background-color="light-dark(#e0e6df, #363f38)"
+      text `${changes}|${strokes}|${undone}|${visited}|${writes}|${color}|${width.toFixed(2)}|${revision}|${page}` testId="audit" display="none"

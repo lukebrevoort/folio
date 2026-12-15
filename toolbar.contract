@@ -6,6 +6,8 @@ shape PenWidthPreset
   name: string
   width: number
 
+fn penHues(): PenSwatch[] = [PenSwatch(name="Graphite", hex="#23272c"), PenSwatch(name="Blue", hex="#1e52ad"), PenSwatch(name="Red", hex="#ad3946"), PenSwatch(name="Green", hex="#317158"), PenSwatch(name="Ochre", hex="#a46225"), PenSwatch(name="Purple", hex="#6341a4"), PenSwatch(name="Slate", hex="#697683"), PenSwatch(name="Coral", hex="#cd675f"), PenSwatch(name="Gold", hex="#c3892e"), PenSwatch(name="Teal", hex="#338e83"), PenSwatch(name="Sky", hex="#4d81c3"), PenSwatch(name="Plum", hex="#964264")]
+fn penWidths(): PenWidthPreset[] = [PenWidthPreset(name="Fine", width=2.1), PenWidthPreset(name="Medium", width=3.35), PenWidthPreset(name="Bold", width=6.2)]
 fn normalizePenHex(raw: string): string = expandPenHex(raw.trim().toLowerCase().startsWith("#") ? raw.trim().toLowerCase().slice(1) : raw.trim().toLowerCase())
 fn expandPenHex(hex: string): string = hex.split("").filter(c => "0123456789abcdef".includes(c)).join("") != hex ? "" : hex.length == 6 ? `#${hex}` : hex.length == 3 ? `#${hex.split("").map(c => c + c).join("")}` : ""
 fn penInkLabel(hues: PenSwatch[], hex: string): string = match first(hues.filter(swatch => swatch.hex == hex)) { case some(swatch) => `${swatch.name} ink`, case none => `Custom ink ${hex.toUpperCase()}` }
@@ -27,14 +29,14 @@ component PaperToolbar
   state draft = ""
   state previewWidth = 3.35
 
-  derive hues = [PenSwatch(name="Graphite", hex="#23272c"), PenSwatch(name="Blue", hex="#1e52ad"), PenSwatch(name="Red", hex="#ad3946"), PenSwatch(name="Green", hex="#317158"), PenSwatch(name="Ochre", hex="#a46225"), PenSwatch(name="Purple", hex="#6341a4"), PenSwatch(name="Slate", hex="#697683"), PenSwatch(name="Coral", hex="#cd675f"), PenSwatch(name="Gold", hex="#c3892e"), PenSwatch(name="Teal", hex="#338e83"), PenSwatch(name="Sky", hex="#4d81c3"), PenSwatch(name="Plum", hex="#964264")]
+  derive hues = penHues()
   derive defaults = ["#23272c", "#1e52ad", "#ad3946", "#317158"]
   derive favorites = custom.filter(hex => not defaults.includes(hex))
   derive directFavorites = defaults.concat(favorites.slice(0, 1))
   derive olderFavorites = favorites.slice(1)
   derive visibleRecents = recents.slice(0, 5)
   derive idPrefix = "pen"
-  derive widths = [PenWidthPreset(name="Fine", width=2.1), PenWidthPreset(name="Medium", width=3.35), PenWidthPreset(name="Bold", width=6.2)]
+  derive widths = penWidths()
   derive paletteID = `${idPrefix}-palette`
   derive paletteTrigger = `${idPrefix}-palette-toggle`
   derive widthID = `${idPrefix}-width-settings`
@@ -159,3 +161,416 @@ component PenColorButton
   view
     button press=onPick disabled=disabled aria-label=label aria-pressed=(selected == hex) testId=target width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(selected == hex ? "light-dark(#e7eee7, #364e3d)" : "transparent")
       view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid light-dark(#68766c, #a6b8aa)")
+
+style WriterButton
+  width=44 height=44 min-width=44 min-height=44 padding=0 flex-shrink=0 box-sizing="border-box"
+  appearance="none" display="flex" align-items="center" justify-content="center" border-radius=14
+  :focus-visible
+    outline="2px solid light-dark(#19493e, #cff5e8)" outline-offset=-5
+
+// The caller rotates scope on every availability or selection change, including
+// a failed save followed by recovery on the same page. A press has no pointer
+// ID in Exact. Pair the preceding down and up here, then consume them once.
+component WriterKey
+  props
+    scope: string
+    name: string
+    label: string
+    disabled: bool
+    selected: option<bool>
+    menu: string
+    expanded: bool
+    choose: action
+  slot
+  state contact = -1
+  state device = ""
+  state armed = ""
+  state keyboardScope = ""
+  state lifted = false
+  derive blocked = disabled or scope == ""
+  derive active = selected == some(true) or expanded
+
+  action start(e: PointerEvent)
+    // A primary mouse button cannot go down twice without a release. Recover
+    // a missed end only for that mouse, never for a different live contact.
+    let nextMouse = device == "mouse" and e.pointerType == device and e.pointerId == contact and e.buttons == 1
+    armed = (not blocked and e.isPrimary and e.button == 0 and (armed != scope or lifted or nextMouse)) ? scope : ""
+    contact = e.pointerId
+    device = e.pointerType
+    lifted = false
+
+  action lift(e: PointerEvent)
+    lifted = e.pointerId == contact and e.pointerType == device and e.isPrimary and e.button == 0
+
+  action bindKey(k: string, e: KeyboardEvent)
+    if k == " " or k == "Enter"
+      if e.repeat
+        preventDefault()
+      else
+        keyboardScope = scope
+
+  action cancel
+    keyboardScope = ""
+    armed = ""
+    lifted = false
+
+  action press(ticket: string, e: MouseEvent)
+    let assisted = e.detail == 0 and e.pointerType == ""
+    let fresh = assisted ? (keyboardScope == "" or keyboardScope == scope) : (armed == scope and lifted and (e.pointerType == "" or e.pointerType == device))
+    cancel()
+    if not blocked and ticket == scope and fresh
+      choose(ticket)
+      if e.detail == 0 and menu == "" and not name.startsWith("pen-preset-")
+        focus(name, preventScroll=true)
+
+  view
+    for ticket in [scope] key=ticket
+      button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected
+        aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
+        disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
+        border=(active and (name == "pen" or name == "eraser" or expanded) ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
+        background-color=(active ? "light-dark(#dcece4, #36574e)" : "transparent") opacity=(blocked ? 0.52 : 1)
+        children
+
+component WriterHistory
+  props
+    scope: string
+    undoBlocked: bool
+    redoBlocked: bool
+    rtl: bool
+    undo: action
+    redo: action
+
+  view
+    row role="group" aria-label="Ink history" testId="writer-history" align-items="center" flex-shrink=0
+      for item in ["undo", "redo"] key=item
+        WriterKey(scope=scope, name=item, label=(item == "undo" ? "Undo" : "Redo"), disabled=(item == "undo" ? undoBlocked : redoBlocked), selected=none, menu="", expanded=false, choose=step(item))
+          svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+            path d=((item == "undo") != rtl ? "M9 4L3 10L9 16M3 10H14C22 10 23 20 14 20H12" : "M15 4L21 10L15 16M21 10H10C2 10 1 20 10 20H12") fill="none" stroke="light-dark(#19493e, #cff5e8)" stroke-width=2.1 stroke-linecap="round" stroke-linejoin="round"
+
+  action step(item: string, ticket: string)
+    if ticket == scope and scope != ""
+      if item == "undo" and not undoBlocked
+        undo(ticket)
+      if item == "redo" and not redoBlocked
+        redo(ticket)
+
+component WriterPalette
+  props
+    scope: string
+    visit: string
+    disabled: bool
+    erasing: bool
+    color: string
+    width: number
+    custom: string[]
+    recents: string[]
+    usePen: action
+    useEraser: action
+    chooseColor: action
+    addFavorite: action
+    chooseWidth: action
+
+  derive blocked = disabled or scope == "" or visit == ""
+  derive quick = ["#23272c", "#1e52ad", "#ad3946"]
+  derive hues = penHues()
+  derive favorites = ["#317158"].concat(custom.filter(hex => not quick.includes(hex) and hex != "#317158"))
+  derive widths = penWidths()
+  state colorsOpen = false
+  state widthsOpen = false
+
+  action tool(next: string, ticket: string)
+    if not blocked and scope == ticket
+      if next == "pen" and erasing
+        usePen(ticket)
+      if next == "eraser" and not erasing
+        useEraser(ticket)
+
+  action pick(next: string, ticket: string)
+    if not blocked and scope == ticket and (next != color or erasing)
+      chooseColor(ticket, next)
+
+  state editing = false
+  state draft = ""
+  state pendingFocus = ""
+  state focusVisit = ""
+  state preview = 3.35
+  state presentation = 0
+  state sliderEpoch = 0
+  state previewTicket = ""
+  state dragTicket = ""
+  state dragPointer = -1
+  state dragDevice = ""
+  state stagedWidth = 0
+  state dialogVisit = ""
+  derive valid = normalizePenHex(draft)
+  derive known = quick.includes(valid) or favorites.includes(valid)
+  // Reopening the same menu may coalesce the intervening close event.
+  // Retire the old inputs even when the host's command scope has not changed.
+  derive menuKey = `${scope}/${presentation}`
+  derive sliderTicket = `${menuKey}/${sliderEpoch}`
+  derive shownWidth = previewTicket == sliderTicket ? preview : width
+
+  // The host may coalesce toggle events. Set intent in the same action as
+  // focus so a rapid reopen and first key see the correct menu immediately.
+  // Keep toggle listeners for light dismissal and host-driven changes.
+  action openColors(ticket: string)
+    if not blocked and ticket == scope
+      if colorsOpen
+        dismissColors()
+      else
+        presentation = presentation + 1
+        dialogVisit = visit
+        editing = false
+        colorsOpen = true
+        widthsOpen = false
+        showPopover("pen-palette", source="pen-palette-anchor")
+        focus("pen-palette-close", preventScroll=true)
+
+  action openWidths(ticket: string)
+    if not blocked and ticket == scope
+      if widthsOpen
+        dismissWidth()
+      else
+        presentation = presentation + 1
+        dialogVisit = visit
+        colorsOpen = false
+        widthsOpen = true
+        showPopover("pen-width-settings", source="pen-width-anchor")
+        focus("pen-width-slider", preventScroll=true)
+
+  action colorToggle(e: ToggleEvent)
+    colorsOpen = e.newState == "open"
+
+  action widthToggle(e: ToggleEvent)
+    widthsOpen = e.newState == "open"
+    if e.newState != "open"
+      retireSlider()
+
+  action dismissColors
+    colorsOpen = false
+    hidePopover("pen-palette")
+    focus("pen-palette-toggle", preventScroll=true)
+
+  action dismissWidth
+    widthsOpen = false
+    retireSlider()
+    hidePopover("pen-width-settings")
+    focus("pen-width-toggle", preventScroll=true)
+
+  action escape(k: string)
+    if k == "Escape"
+      if colorsOpen
+        dismissColors()
+      if widthsOpen
+        dismissWidth()
+
+  action editColor
+    editing = true
+    draft = color.toUpperCase()
+    focus("pen-hex", preventScroll=true)
+
+  action typeColor(value: string)
+    draft = value
+
+  action back
+    editing = false
+    focus("pen-add-color", preventScroll=true)
+
+  action selectInk(next: string, favorite: bool, ticket: string)
+    if not blocked and ticket == scope and visit == dialogVisit and colorsOpen and next != ""
+      let adding = favorite and not quick.includes(next) and not favorites.includes(next)
+      if adding or next != color or erasing
+        colorsOpen = false
+        hidePopover("pen-palette")
+        waitForButton("pen-palette")
+        if adding
+          addFavorite(ticket, next)
+        else
+          pick(next, ticket)
+      else
+        dismissColors()
+
+  action preset(next: number, ticket: string)
+    if not blocked and ticket == scope and visit == dialogVisit and widthsOpen
+      if next != width
+        widthsOpen = false
+        retireSlider()
+        hidePopover("pen-width-settings")
+        waitForButton("pen-width")
+        chooseWidth(ticket, next)
+      else
+        dismissWidth()
+
+  action waitForButton(prefix: string)
+    pendingFocus = prefix + "-toggle"
+    focusVisit = visit
+    focus(prefix + "-anchor", preventScroll=true)
+
+  action retireSlider
+    sliderEpoch = sliderEpoch + 1
+    previewTicket = ""
+    dragTicket = ""
+    stagedWidth = 0
+    if pendingFocus == "pen-width-slider"
+      cancelFocus()
+
+  action beginDrag(ticket: string, e: PointerEvent)
+    if ticket == sliderTicket
+      if not blocked and widthsOpen and visit == dialogVisit and e.isPrimary and e.button == 0 and dragTicket != ticket
+        dragTicket = ticket
+        dragPointer = e.pointerId
+        dragDevice = e.pointerType
+        stagedWidth = 0
+        previewTicket = ""
+      else
+        // Never let an unaccepted touch fall through as pointerless input.
+        retireSlider()
+
+  action cancelDrag(ticket: string, e: PointerEvent)
+    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer and e.pointerType == dragDevice
+      retireSlider()
+
+  action previewSize(ticket: string, next: number)
+    if not blocked and ticket == sliderTicket and widthsOpen and visit == dialogVisit
+      previewTicket = ticket
+      stagedWidth = 0
+      preview = next
+
+  // A native range can send change even on cancellation. For a tracked
+  // drag require both change and the matching up, in either order.
+  // Keyboard and assistive input can have no pointer at all.
+  action commitSize(ticket: string, next: number)
+    if ticket == dragTicket and ticket == sliderTicket
+      if ticket == previewTicket and next == preview
+        stagedWidth = next
+    else
+      applySize(ticket, next)
+
+  action liftDrag(ticket: string, e: PointerEvent)
+    if ticket == sliderTicket and ticket == dragTicket and e.pointerId == dragPointer and e.pointerType == dragDevice
+      if e.isPrimary and e.button == 0
+        dragTicket = ""
+        if stagedWidth != 0
+          applySize(ticket, stagedWidth)
+      else
+        retireSlider()
+
+  action applySize(ticket: string, next: number)
+    if not blocked and ticket == sliderTicket and ticket == previewTicket and widthsOpen and visit == dialogVisit and next == preview and next != width
+      previewTicket = ""
+      pendingFocus = "pen-width-slider"
+      focusVisit = visit
+      focus("pen-width-close", preventScroll=true)
+      chooseWidth(scope, next)
+
+  action cancelFocus
+    pendingFocus = ""
+
+  task available when not blocked key=scope
+    change(restoreFocus)
+
+  action restoreFocus
+    if pendingFocus != "" and focusVisit == visit and (pendingFocus != "pen-width-slider" or widthsOpen)
+      focus(pendingFocus, preventScroll=true)
+    cancelFocus()
+
+  task leavePage when visit != dialogVisit and dialogVisit != "" key=visit
+    change(retireMenus)
+
+  action retireMenus
+    retireSlider()
+    cancelFocus()
+    if colorsOpen
+      hidePopover("pen-palette")
+    if widthsOpen
+      hidePopover("pen-width-settings")
+    colorsOpen = false
+    widthsOpen = false
+    draft = ""
+
+  view
+    // Only this normal-flow row reserves space. Neither its shadow nor the
+    // blank inset is positioned over the canvas which follows it.
+    row testId="writer-gutter" justify-content="center" align-items="center" flex-shrink=0 height=74 width="100%"
+      row testId="writer-palette" role="group" aria-label="Writing tools" align-items="center" justify-content="center"
+        gap="clamp(0px, 5vw - 16px, 4px)" padding="6px clamp(4px, 10vw - 28px, 12px)" box-sizing="border-box"
+        border="1px solid light-dark(#d3dcd4, #506159)" border-radius=24 background-color="light-dark(#fcfaf4, #262f2c)"
+        box-shadow="0 2px 5px light-dark(#133a2b17, #00000047)"
+        WriterKey(scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(not erasing), menu="", expanded=false, choose=tool("pen"))
+          svg viewBox="0 0 24 24" width=25 height=25 aria-hidden=true
+            path d="M4 20L5.6 14L16.9 2.7Q18 1.6 19.3 2.9L21.1 4.7Q22.4 6 21.3 7.1L10 18.4ZM6 14L10 18M15 5L19 9" stroke="light-dark(#19493e, #cff5e8)" fill="none" stroke-width=1.9 stroke-linecap="round" stroke-linejoin="round"
+        WriterKey(scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(erasing), menu="", expanded=false, choose=tool("eraser"))
+          svg viewBox="0 0 24 24" width=25 height=25 aria-hidden=true
+            path d="M3 14L13.5 3.5Q14.5 2.5 15.5 3.5L21 9Q22 10 21 11L12 20H8L3 15Q2.5 14.5 3 14ZM7 10L15 17.5M12 20H21" stroke="light-dark(#19493e, #cff5e8)" fill="none" stroke-width=1.9 stroke-linecap="round" stroke-linejoin="round"
+        for hex in quick key=hex
+          WriterKey(scope=scope, name=`pen-favorite-${hex.slice(1)}`, label=penInkLabel(hues, hex), disabled=blocked, selected=some(color == hex), menu="", expanded=false, choose=pick(hex))
+            view width=28 height=28 border-radius=14 border=(color == hex ? "2px solid light-dark(#285c50, #a2dbc4)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
+              view width=18 height=18 border-radius=9 box-sizing="border-box" background-color=hex border="1px solid light-dark(#68766c, #a6b8aa)"
+        row id="pen-palette-anchor" tabindex=-1 blur=cancelFocus border-radius=14
+          WriterKey(scope=scope, name="pen-palette-toggle", label=`Color palette, ${penInkLabel(hues, color)}`, disabled=blocked, selected=none, menu="pen-palette", expanded=colorsOpen, choose=openColors)
+            row align-items="center" gap=3
+              view testId="pen-current-color" width=16 height=16 border-radius=8 background-color=color border="1px solid light-dark(#68766c, #a6b8aa)"
+              WriterChevron()
+        row id="pen-width-anchor" tabindex=-1 blur=cancelFocus border-radius=14
+          WriterKey(scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
+            row align-items="center" gap=3
+              view testId="pen-current-width" width=16 height=width border-radius=5 background-color="light-dark(#23372f, #eff5ee)"
+              WriterChevron()
+
+      column popover="auto" id="pen-palette" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
+        width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
+        border="1px solid -exact-separator" border-radius=18 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
+        row align-items="center" justify-content="space-between" flex-shrink=0
+          text (editing ? "Add color" : "Pen colors") font-size="1rem" font-weight=600
+          button "Done" press=dismissColors id="pen-palette-close" testId="pen-palette-close" min-width=44 min-height=44
+        for ticket in [scope] key=menuKey
+          if editing
+            row align-items="center" gap=8 flex-shrink=0
+              view width=28 height=28 border-radius=8 background-color=(valid == "" ? "transparent" : valid) border="1px solid light-dark(#68766c, #a6b8aa)"
+              input type="text" id="pen-hex" testId="pen-hex" aria-label="Hex color" aria-invalid=(valid == "") value=draft input=typeColor disabled=blocked min-height=44 flex=1 min-width=0 autocapitalize="none" autocorrect="off" spellcheck=false
+            if valid == ""
+              text "Enter a 3- or 6-digit hex color." role="status" testId="pen-hex-error" color="light-dark(#a73542, #ff9da5)" font-size="0.8125rem"
+            row gap=6 flex-wrap="wrap" flex-shrink=0
+              button "Palette" press=back min-height=44
+              button "Use color" press=selectInk(valid, false, ticket) testId="pen-use-color" disabled=(blocked or valid == "") min-height=44
+              button press=selectInk(valid, true, ticket) testId="pen-add-favorite" disabled=(blocked or valid == "" or known) min-height=44
+                text (known ? "Already a favorite" : "Add to favorites")
+          else
+            row role="group" aria-label="Colors by hue" flex-wrap="wrap" flex-shrink=0
+              for swatch in hues key=swatch.hex
+                PenColorButton(hex=swatch.hex, selected=color, label=penInkLabel(hues, swatch.hex), target=`pen-hue-${swatch.hex.slice(1)}`, disabled=blocked, onPick=selectInk(swatch.hex, false, ticket))
+            if recents.length > 0
+              text "Recents" font-size="0.8125rem" font-weight=600 flex-shrink=0
+              row role="group" aria-label="Recents" flex-wrap="wrap" flex-shrink=0
+                for recent in recents.slice(0, 5) key=recent
+                  PenColorButton(hex=recent, selected=color, label=penInkLabel(hues, recent), target=`pen-recent-${recent.slice(1)}`, disabled=blocked, onPick=selectInk(recent, false, ticket))
+            if favorites.length > 0
+              text "More favorites" font-size="0.8125rem" font-weight=600 flex-shrink=0
+              row role="group" aria-label="More favorites" flex-wrap="wrap" flex-shrink=0
+                for older in favorites key=older
+                  PenColorButton(hex=older, selected=color, label=penInkLabel(hues, older), target=`pen-older-${older.slice(1)}`, disabled=blocked, onPick=selectInk(older, false, ticket))
+            button "Add color" press=editColor disabled=blocked id="pen-add-color" testId="pen-add-color" min-height=44 align-self="flex-start" flex-shrink=0
+
+      column popover="auto" id="pen-width-settings" testId="pen-width-settings" toggle=widthToggle key=escape role="dialog" aria-label="Stroke width"
+        width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
+        border="1px solid -exact-separator" border-radius=18 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
+        row align-items="center" justify-content="space-between" flex-shrink=0
+          text "Stroke width" font-size="1rem" font-weight=600
+          button "Done" id="pen-width-close" testId="pen-width-close" press=dismissWidth blur=cancelFocus min-width=44 min-height=44
+        row align-items="center" justify-content="space-between" flex-shrink=0
+          row role="group" aria-label="Pen widths"
+            for presetSize in widths key=`${menuKey}/${presetSize.name}`
+              WriterKey(scope=scope, name=`pen-preset-${presetSize.name.toLowerCase()}`, label=`${presetSize.name} pen width`, disabled=blocked, selected=some(presetSize.width == width), menu="", expanded=false, choose=preset(presetSize.width))
+                view width=40 height=40 display="flex" align-items="center" justify-content="center" border-radius=12 box-sizing="border-box" border=(presetSize.width == width ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
+                  view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=presetSize.width border-radius=5 background-color="light-dark(#23372f, #eff5ee)"
+          text `${shownWidth.toFixed(2)} pt` testId="pen-width-value" font-size="0.875rem" font-variant-numeric="tabular-nums"
+        for ticket in [sliderTicket] key=ticket
+          input type="range" id="pen-width-slider" testId="pen-width-slider" aria-label="Pen size" aria-valuetext=`${shownWidth.toFixed(2)} points`
+            min=1 max=10 step=0.05 value=shownWidth input=previewSize(ticket) change=commitSize(ticket)
+            pointerdown=beginDrag(ticket) pointerup=liftDrag(ticket) pointercancel=cancelDrag(ticket) disabled=blocked height=44 width="100%" flex-shrink=0 accent-color="light-dark(#317158, #87bd9d)"
+
+component WriterChevron
+  view
+    svg viewBox="0 0 12 12" width=11 height=11 aria-hidden=true
+      path d="M2 4L6 8L10 4" fill="none" stroke="light-dark(#4d594f, #b8c5bb)" stroke-width=1.7 stroke-linecap="round" stroke-linejoin="round"
