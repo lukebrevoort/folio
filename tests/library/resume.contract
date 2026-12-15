@@ -84,7 +84,7 @@ component App
     accept(firstBook.id, some(a.pageID), some(generation))
 
   action wrongOwner
-    accept(secondBook.id, some(a.pageID), none)
+    accept(secondBook.id, some(pageTwo), none)
 
   action unavailableFolder(id: option<string>)
     refused = true
