@@ -219,3 +219,10 @@ test "compact Continue stacks the folder above the same-title page and opens its
   tap "library-continue"
   expect text "opened" == "9D1B2749-2778-49E7-B5ED-47025315F966"
   expect text "selected" == "AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"
+
+test "portrait keeps the location above the page even with space for both inline" on linux, ios
+  size 768x1024
+  tap "changed"
+  expect text "continue-label" == "Continue in Library"
+  expect text "continue-target" == "Field notes · Page 1"
+  expect layout "continue-label" bottom <= layout "continue-target" top
