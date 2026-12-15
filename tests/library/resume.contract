@@ -1,0 +1,116 @@
+use LibraryItem, NotebookLibrary, ReadingPosition, canOpenLibraryPage from "./library.contract"
+
+// Synthetic host. Only the component under "library" is product UI.
+component App
+  state location: option<string> = none
+  state opened = ""
+  state selected: option<string> = none
+  state recent = "936592E4-4ECE-4B97-880F-2466DDC6D789"
+  state mode = "normal"
+  state count = 0
+  state refused = false
+  state deferNext = false
+  // A second open may request the same notebook and page as a retired open.
+  state generation = 0
+  state waiting = ""
+  state requested: option<string> = none
+
+  derive pageOne = "B7897238-692A-4996-A7CE-F717CDBA2238"
+  derive pageTwo = "ED236735-B06F-47CA-89A9-370805EAAB4D"
+  derive studioPage = "AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"
+  derive missingPage = "99999999-9999-4999-8999-999999999999"
+  derive firstBook = LibraryItem(id="936592E4-4ECE-4B97-880F-2466DDC6D789", parentID=none, title="Field notes", kind="notebook", pageIDs=(mode == "repeated" ? [pageOne, pageTwo, pageTwo] : [pageOne, pageTwo]))
+  derive studio = LibraryItem(id="FE87C081-99CA-422F-A310-BD9974D56278", parentID=none, title="Studio", kind="folder", pageIDs=[])
+  derive secondBook = LibraryItem(id="9D1B2749-2778-49E7-B5ED-47025315F966", parentID=some(studio.id), title="Field notes", kind="notebook", pageIDs=(mode == "shared" ? [studioPage, pageTwo] : [studioPage]))
+  // Use a different parent so malformed catalog IDs never repeat in a visible list.
+  derive shadow = LibraryItem(id=firstBook.id, parentID=some(studio.id), title="Extra", kind="notebook", pageIDs=[missingPage])
+  derive items = mode == "same-id" ? [firstBook, studio, secondBook, shadow] : [firstBook, studio, secondBook]
+  derive a = ReadingPosition(notebookID=firstBook.id, pageID=(mode == "changed" ? pageOne : mode == "removed" ? missingPage : mode == "foreign" ? studioPage : pageTwo), reachable=mode != "offline")
+  derive b = ReadingPosition(notebookID=secondBook.id, pageID=studioPage, reachable=true)
+  derive prior = ReadingPosition(notebookID=firstBook.id, pageID=pageOne, reachable=true)
+  derive positions = mode == "missing" ? [b] : mode == "duplicate" ? [a, b, a] : mode == "conflict" ? [a, b, prior] : [a, b]
+
+  action browse(id: option<string>)
+    if opened == "" and waiting == ""
+      location = id
+      refused = false
+
+  action accept(id: string, page: option<string>, reply: option<number>)
+    if opened == ""
+      let matches = reply == none ? waiting == "" : (reply == some(generation) and waiting != "" and waiting == id and requested == page)
+      if matches and canOpenLibraryPage(items, positions, id, page)
+        opened = id
+        selected = page
+        recent = id
+        count = count + 1
+        refused = false
+      else
+        refused = true
+      if reply != none and matches
+        waiting = ""
+        requested = none
+
+  action enter(id: string, page: option<string>)
+    if opened == "" and waiting == ""
+      if deferNext
+        generation = generation + 1
+        waiting = id
+        requested = page
+        deferNext = false
+      else
+        accept(id, page, none)
+
+  action close
+    opened = ""
+    selected = none
+
+  action delay
+    deferNext = true
+
+  action finish
+    if waiting != ""
+      accept(waiting, requested, some(generation))
+
+  action setup(value: string)
+    mode = value
+
+  action oldReply
+    accept(waiting, requested, some(generation - 1))
+
+  action otherReply
+    accept(secondBook.id, some(b.pageID), some(generation))
+
+  action updatedReply
+    accept(firstBook.id, some(a.pageID), some(generation))
+
+  action wrongOwner
+    accept(secondBook.id, some(pageTwo), none)
+
+  action unavailableFolder(id: option<string>)
+    refused = true
+
+  action unavailableItem(id: string)
+    refused = true
+
+  view
+    main width="100%" height="100%" display="flex" flex-direction="column"
+      if opened == ""
+        NotebookLibrary(canManage=false, items=items, positions=positions, recentID=some(recent), folderID=location, browse=browse, openNotebook=enter, createNotebook=unavailableFolder, createFolder=unavailableFolder, renameItem=unavailableItem, moveItem=unavailableItem)
+        if refused
+          text "Request refused" testId="refused"
+        row gap=4 flex-wrap="wrap"
+          button "Delay" press=delay testId="delay" min-height=48
+          if waiting != ""
+            button "Finish" press=finish testId="finish" min-height=48
+            if generation > 1
+              button "Old reply" press=oldReply testId="old-reply" min-height=48
+            button "Updated reply" press=updatedReply testId="updated-reply" min-height=48
+          button "Other reply" press=otherReply testId="other-reply" min-height=48
+          button "Wrong owner" press=wrongOwner testId="wrong-owner" min-height=48
+          for value in ["normal", "changed", "missing", "removed", "offline", "duplicate", "repeated", "shared", "same-id", "foreign", "conflict"] key=value
+            button value press=setup(value) testId=value min-height=48
+      else
+        button "‹ Library" press=close testId="return" min-height=48
+        text opened testId="opened"
+        text (match selected { case some(id) => id, case none => "" }) testId="selected"
+      text `${count}` testId="open-count"

@@ -9,7 +9,13 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export EXACT_APP_DIR="$scratch/library"
 mkdir "$EXACT_APP_DIR"
-cp "$root/library.contract" "$root/tests/library/"{app.contract,app.json,app.test.contract} "$EXACT_APP_DIR/"
+case "${2:-app}" in
+  app|resume|first) fixture="${2:-app}" ;;
+  *) echo "Choose app, resume or first for the Library fixture." >&2; exit 2 ;;
+esac
+cp "$root/library.contract" "$root/tests/library/app.json" "$EXACT_APP_DIR/"
+cp "$root/tests/library/$fixture.contract" "$EXACT_APP_DIR/app.contract"
+cp "$root/tests/library/$fixture.test.contract" "$EXACT_APP_DIR/app.test.contract"
 cd "$EXACT_ROOT"
 compiler=(cargo +1.100.1 run --quiet --locked -p contract --bin contract --)
 "${compiler[@]}" build "$EXACT_APP_DIR/app.contract" --json --errors-only -o "$scratch/library.plan"
@@ -19,10 +25,17 @@ test -s "$scratch/tests.json"
 case "${1:-ios}" in
   parse) exit 0 ;;
   ios|linux) ;;
-  *) echo "Usage: bash tests/library/run.sh [ios|linux|parse]" >&2; exit 2 ;;
+  *) echo "Usage: bash tests/library/run.sh [ios|linux|parse] [app|resume|first]" >&2; exit 2 ;;
 esac
 cd "$EXACT_APP_DIR"
-bun -e '
-  const { run } = await import(`${process.env.EXACT_ROOT}/scripts/app-cli.mjs`);
-  process.exit(await run({ dir: process.cwd(), name: "library", exact2: process.env.EXACT_ROOT, args: ["test", process.argv[1]] }));
-' "${1:-ios}"
+run_library_exact() {
+  bun -e '
+    const { run } = await import(`${process.env.EXACT_ROOT}/scripts/app-cli.mjs`);
+    process.exit(await run({ dir: process.cwd(), name: "library", exact2: process.env.EXACT_ROOT, args: process.argv.slice(1) }));
+  ' "$@"
+}
+# The Linux test driver opens an existing host. Build this scratch app first.
+if [[ "${1:-ios}" == linux ]]; then
+  run_library_exact linux
+fi
+run_library_exact test "${1:-ios}"

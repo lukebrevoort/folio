@@ -28,7 +28,19 @@ bash scripts/check-exact.sh
 
 The check builds the pinned Exact compiler with its lockfile, compiles Folio into a plan, checks rejection of malformed Contract input, and runs the synthetic bridge tests.
 
-## iPad Simulator
+## Standalone iPad demo
+
+Use the intended paired iPad first. A direct development install needs no TestFlight upload. Use the [device checklist](docs/verification.md#standalone-ipad-demo) on the authorized development Mac only after approval for that exact build, development signing and installation. Supply a clean pinned Exact checkout and the intended hardware UDID locally.
+
+```bash
+EXACT_ROOT=/path/to/pinned/exact bash scripts/run-ios.sh --ipad "$IPAD_UDID"
+```
+
+This installs **Folio Demo** with its own bundle ID and app container. Use synthetic notebooks. The command does not start a live server, reset storage or record the screen. After launch, quit and reopen from the iPad Home Screen to check that writing is still editable.
+
+## iPad Simulator fallback
+
+Only when the physical iPad is unavailable, arrange a separately authorized combined milestone check. A device failure never selects a Simulator automatically.
 
 Use an Apple silicon development Mac with Xcode 27.1, `jq`, and a provisioned iPad Simulator. Keep the iOS 27.1 build SDK. If the 27.1 runtime only offers iPhone Duo, choose a provisioned iPad on the 27.0 runtime. Run Simulator tests only on Homebase. See [where to verify a change](docs/verification.md#where-to-verify-a-change).
 

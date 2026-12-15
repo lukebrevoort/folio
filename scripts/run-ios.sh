@@ -4,27 +4,50 @@ set -euo pipefail
 mode=${1-}
 case "$#:$mode" in
   0:|1:--smoke|1:--demo|1:--build-only) ;;
-  *) printf '%s\n' 'Usage: bash scripts/run-ios.sh [--smoke|--demo|--build-only]' >&2; exit 2 ;;
+  2:--ipad)
+    [[ $2 =~ ^([[:xdigit:]]{8}-[[:xdigit:]]{16}|[[:xdigit:]]{40})$ ]] ||
+      { echo 'Supply one physical iPad hardware UDID.' >&2; exit 2; }
+    # Require Exact's normal development selection. Never inspect override values.
+    if [[ -n ${EXACT_PROFILE+x} || -n ${EXACT_IDENTITY+x} ||
+          -n ${EXACT_AGENT_STORAGE+x} || -n ${SIMCTL_CHILD_EXACT_AGENT_STORAGE+x} ]]; then
+      echo 'Remove signing and storage overrides before a direct demo.' >&2; exit 2
+    fi
+    umask 077 ;;
+  *) printf '%s\n' 'Usage: bash scripts/run-ios.sh [--ipad HARDWARE_UDID|--smoke|--demo|--build-only]' >&2; exit 2 ;;
 esac
 
 runner=${BASH_SOURCE[0]}
 [[ $runner == */* ]] || runner="./$runner"
 root=$(cd -- "${runner%/*}/.." && pwd -P)
-# Exact can boot a Simulator even for its build-only native roster probe.
+# Keep the resource guard for both native builds. Even build-only can probe a Simulator.
 python3 -I -B "$root/verification/simulator_host.py"
 exact=$(cd -- "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout.}" && pwd -P)
 test "$(git -C "$exact" rev-parse HEAD)" = 26396c4acb2ac22328b0f72f84af28f460e73c75
-test "$(uname -s)" = Darwin || { printf '%s\n' 'The Folio simulator requires macOS.' >&2; exit 1; }
+test "$(uname -s)" = Darwin || { printf '%s\n' 'Folio native builds require macOS.' >&2; exit 1; }
 test "$(bun --version)" = 1.4.2 || { printf '%s\n' 'Folio requires Bun 1.4.2.' >&2; exit 1; }
 
 # Exact snapshots Swift sources in modules/apple. Stage only authored inputs,
 # reusing the merged PageStore implementation without another maintained copy.
-stage="$root/.exact/folio-ios"
+if [[ $mode == --ipad ]]; then
+  for repo in "$root" "$exact"; do
+    changes=$(git -C "$repo" status --porcelain)
+    [[ -z $changes ]] || { echo 'Use clean Folio and Exact checkouts.' >&2; exit 1; }
+  done
+  work=$(mktemp -d "${TMPDIR:-/tmp}/folio-ipad.XXXXXXXX")
+  stage="$work/folio-ipad"
+else
+  stage="$root/.exact/folio-ios"
+fi
 mkdir -p "$stage/modules/apple" "$stage/assets"
 cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
+
+if [[ $mode == --ipad ]]; then
+  export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0
+  exec python3 -I -B "$root/scripts/ipad.py" "$2"
+fi
 
 capture=${FOLIO_CAPTURE_DIR:-}
 if [[ -n $capture && ( $mode == --smoke || $mode == --demo ) ]]; then
