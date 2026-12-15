@@ -1,0 +1,49 @@
+use LibraryItem, ReadingPosition, FirstPageOffer, NotebookLibraryWithFirstPage from "./library.contract"
+
+// Synthetic host. A first request is observable, never treated as an accepted open.
+component App
+  state folder: option<string> = none
+  state mode = "empty"
+  state request = ""
+  state requested: option<string> = none
+  state opened = ""
+
+  derive originalPage = "ED236735-B06F-47CA-89A9-370805EAAB4D"
+  derive firstPage = "AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"
+  derive original = LibraryItem(id="936592E4-4ECE-4B97-880F-2466DDC6D789", parentID=none, title="Field notes", kind="notebook", pageIDs=(mode == "shared" ? [originalPage, firstPage] : [originalPage]))
+  derive studio = LibraryItem(id="FE87C081-99CA-422F-A310-BD9974D56278", parentID=none, title="Studio", kind="folder", pageIDs=[])
+  derive book = LibraryItem(id="9D1B2749-2778-49E7-B5ED-47025315F966", parentID=some(studio.id), title="Field notes", kind="notebook", pageIDs=(mode == "empty" ? [] : mode == "multiple" ? [firstPage, "B7897238-692A-4996-A7CE-F717CDBA2238"] : [firstPage]))
+  derive extra = LibraryItem(id=book.id, parentID=none, title="Duplicate", kind="notebook", pageIDs=[])
+  derive items = mode == "duplicate" ? [original, studio, book, extra] : [original, studio, book]
+  derive positions = mode == "offline" ? [ReadingPosition(notebookID=book.id, pageID=firstPage, reachable=false)] : []
+  derive recent = mode == "returning" ? some(book.id) : none
+
+  derive offer = mode == "no-offer" ? none : some(FirstPageOffer(notebookID=book.id, pageID=(mode == "empty" or mode == "stale" ? none : mode == "foreign" ? some(originalPage) : some(firstPage))))
+
+  action browse(id: option<string>)
+    folder = id
+
+  action start(id: string, page: option<string>)
+    request = id
+    requested = page
+
+  action openBook(id: string, page: option<string>)
+    opened = id
+
+  action unavailable(id: string)
+    opened = "unexpected"
+
+  action selectMode(choice: string)
+    mode = choice
+
+  view
+    main display="flex" flex-direction="column" height="100%" width="100%"
+      NotebookLibraryWithFirstPage(firstPage=offer, openFirstPage=start, canManage=false, items=items, positions=positions, recentID=recent, folderID=folder, browse=browse, openNotebook=openBook, createNotebook=browse, createFolder=browse, renameItem=unavailable, moveItem=unavailable)
+      if request != ""
+        text request testId="first-request"
+        text (match requested { case some(page) => page, case none => "create" }) testId="first-page"
+      if opened != ""
+        text opened testId="opened"
+      row flex-wrap="wrap" gap=4
+        for choice in ["published", "no-offer", "foreign", "shared", "stale", "duplicate", "returning", "offline", "multiple"] key=choice
+          button choice press=selectMode(choice) testId=choice min-height=48

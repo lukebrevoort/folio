@@ -21,6 +21,16 @@ fn ownsLibraryPage(book: LibraryItem, page: string): bool = book.kind == "notebo
 fn uniqueLibraryPage(items: LibraryItem[], id: string, page: string): bool = id != "" and page != "" and items.filter(row => row.id == id).length == 1 and items.filter(row => row.id == id and ownsLibraryPage(row, page)).length == 1 and items.filter(row => row.pageIDs.includes(page)).length == 1
 fn canOpenLibraryPage(items: LibraryItem[], positions: ReadingPosition[], id: string, requested: option<string>): bool = match requested { case some(page) => uniqueLibraryPage(items, id, page) and positions.filter(p => p.notebookID == id).length == 1 and positions.filter(p => p.notebookID == id and p.reachable and p.pageID == page).length == 1, case none => false }
 
+// Only the host can offer a first page. An absent position alone proves nothing.
+// A missing page ID here authorizes a creation request, never a resume.
+shape FirstPageOffer
+  notebookID: string
+  pageID: option<string>
+
+fn isFirstPageTarget(items: LibraryItem[], id: string, page: option<string>): bool = match page { case some(p) => uniqueLibraryPage(items, id, p) and items.filter(row => row.id == id and row.pageIDs.length == 1).length == 1, case none => id != "" and items.filter(row => row.id == id).length == 1 and items.filter(row => row.id == id and row.kind == "notebook" and row.pageIDs.length == 0).length == 1 }
+fn firstPageTarget(items: LibraryItem[], positions: ReadingPosition[], recent: option<string>, offer: option<FirstPageOffer>): option<string> = match offer { case some(o) => recent != some(o.notebookID) and positions.filter(p => p.notebookID == o.notebookID).length == 0 and isFirstPageTarget(items, o.notebookID, o.pageID) ? some(o.notebookID) : none, case none => none }
+
+// Existing callers keep the saved-page-only route.
 component NotebookLibrary
   props
     canManage: bool
@@ -35,6 +45,25 @@ component NotebookLibrary
     renameItem: action
     moveItem: action
 
+  view
+    NotebookLibraryWithFirstPage(canManage=canManage, items=items, folderID=folderID, positions=positions, recentID=recentID, browse=browse, openNotebook=openNotebook, createNotebook=createNotebook, createFolder=createFolder, renameItem=renameItem, moveItem=moveItem, firstPage=none, openFirstPage=openNotebook)
+
+component NotebookLibraryWithFirstPage
+  props
+    canManage: bool
+    items: LibraryItem[]
+    folderID: option<string>
+    positions: ReadingPosition[]
+    recentID: option<string>
+    browse: action
+    openNotebook: action
+    createNotebook: action
+    createFolder: action
+    renameItem: action
+    moveItem: action
+    firstPage: option<FirstPageOffer>
+    openFirstPage: action
+
   state rejectedID: option<string> = none
   state creating = false
   state menu: option<string> = none
@@ -42,8 +71,9 @@ component NotebookLibrary
   derive parent = match current { case some(folder) => folder.parentID, case none => none }
   derive heading = match current { case some(folder) => folder.title, case none => "Library" }
   derive childrenHere = items.filter(item => item.parentID == folderID)
+  derive initial = canManage ? none : firstPageTarget(items, positions, recentID, firstPage)
   derive rejected = first(childrenHere.filter(item => some(item.id) == rejectedID))
-  derive unavailable = match rejected { case some(book) => not canOpenLibraryPage(items, positions, book.id, savedPage(positions, book)), case none => false }
+  derive unavailable = match rejected { case some(book) => initial != some(book.id) and not canOpenLibraryPage(items, positions, book.id, savedPage(positions, book)), case none => false }
 
   derive backTitle = match first(items.filter(item => some(item.id) == parent and item.kind == "folder")) { case some(folder) => folder.title, case none => "Library" }
   derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == recentID and (canManage ? canResume(positions, item) : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item))))
@@ -76,6 +106,8 @@ component NotebookLibrary
       // The management host can recover a missing page in its overview.
       if canManage or canOpenLibraryPage(items, positions, item.id, requested)
         openNotebook(item.id, requested)
+      else if initial == some(item.id)
+        openFirstPage(item.id, first(item.pageIDs))
       else
         rejectedID = some(item.id)
 
@@ -129,7 +161,7 @@ component NotebookLibrary
               for item in childrenHere key=item.id
                 column min-width=0 border-radius=16 background-color="light-dark(#ffffff, #2c3531)" padding=8 box-sizing="border-box"
                   row flex-grow=1 align-items="flex-start"
-                    button press=enter(item) aria-label=(item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
+                    button press=enter(item) aria-label=(initial == some(item.id) ? (item.pageIDs.length == 0 ? `Create first page in ${item.title}` : `Open page 1 in ${item.title}`) : item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
                       if item.kind == "folder"
                         column width=38 flex-shrink=0
                           view width=18 height=5 border-radius=2 background-color="#b88844"
@@ -140,7 +172,7 @@ component NotebookLibrary
                           view width=19 height=9 margin-top=10 background-color="#f6f1df" border-radius=2
                       column flex=1 min-width=0 gap=4
                         text item.title testId=`library-name-${item.id}` font-size=17 font-weight=600 overflow-wrap="anywhere" color="light-dark(#22332b, #f3f6ef)"
-                        text (item.kind == "folder" ? "Folder" : item.pageIDs.length == 0 ? "New notebook" : item.pageIDs.length == 1 ? "1 page" : `${item.pageIDs.length} pages`) testId=`library-detail-${item.id}` font-size=14 color="light-dark(#58685f, #becbc2)"
+                        text (initial == some(item.id) ? (item.pageIDs.length == 0 ? "Create first page" : "Open Page 1") : item.kind == "folder" ? "Folder" : item.pageIDs.length == 0 ? "New notebook" : item.pageIDs.length == 1 ? "1 page" : `${item.pageIDs.length} pages`) testId=`library-detail-${item.id}` font-size=14 color="light-dark(#58685f, #becbc2)"
                     if canManage
                       button "•••" press=toggleMenu(item.id) testId=`library-more-${item.id}` aria-label=`Actions for ${item.title}` aria-expanded=(menu == some(item.id)) width=48 height=48 appearance="none" background-color="transparent" color="light-dark(#285348, #e8f4e9)"
                   if canManage and menu == some(item.id)

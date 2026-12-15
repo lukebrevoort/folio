@@ -10,8 +10,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 export EXACT_APP_DIR="$scratch/library"
 mkdir "$EXACT_APP_DIR"
 case "${2:-app}" in
-  app|resume) fixture="${2:-app}" ;;
-  *) echo "Choose app or resume for the Library fixture." >&2; exit 2 ;;
+  app|resume|first) fixture="${2:-app}" ;;
+  *) echo "Choose app, resume or first for the Library fixture." >&2; exit 2 ;;
 esac
 cp "$root/library.contract" "$root/tests/library/app.json" "$EXACT_APP_DIR/"
 cp "$root/tests/library/$fixture.contract" "$EXACT_APP_DIR/app.contract"
@@ -25,7 +25,7 @@ test -s "$scratch/tests.json"
 case "${1:-ios}" in
   parse) exit 0 ;;
   ios|linux) ;;
-  *) echo "Usage: bash tests/library/run.sh [ios|linux|parse] [app|resume]" >&2; exit 2 ;;
+  *) echo "Usage: bash tests/library/run.sh [ios|linux|parse] [app|resume|first]" >&2; exit 2 ;;
 esac
 cd "$EXACT_APP_DIR"
 run_library_exact() {
