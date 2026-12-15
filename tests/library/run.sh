@@ -28,7 +28,14 @@ case "${1:-ios}" in
   *) echo "Usage: bash tests/library/run.sh [ios|linux|parse] [app|resume]" >&2; exit 2 ;;
 esac
 cd "$EXACT_APP_DIR"
-bun -e '
-  const { run } = await import(`${process.env.EXACT_ROOT}/scripts/app-cli.mjs`);
-  process.exit(await run({ dir: process.cwd(), name: "library", exact2: process.env.EXACT_ROOT, args: ["test", process.argv[1]] }));
-' "${1:-ios}"
+run_library_exact() {
+  bun -e '
+    const { run } = await import(`${process.env.EXACT_ROOT}/scripts/app-cli.mjs`);
+    process.exit(await run({ dir: process.cwd(), name: "library", exact2: process.env.EXACT_ROOT, args: process.argv.slice(1) }));
+  ' "$@"
+}
+# The Linux test driver opens an existing host. Build this scratch app first.
+if [[ "${1:-ios}" == linux ]]; then
+  run_library_exact linux
+fi
+run_library_exact test "${1:-ios}"
