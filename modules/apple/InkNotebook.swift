@@ -55,7 +55,10 @@ final class InkNotebook {
 
     private var index: Index
     private let writeIndex: (Data, URL) throws -> Void
+    // In memory only. Returning to the same page does not revive an outstanding swipe.
+    private(set) var selectionGeneration = UUID()
     var active: UUID? { index.active }
+    var orderedPageIDs: [UUID] { index.order }
 
     init(directory: URL, writeIndex: @escaping (Data, URL) throws -> Void = {
         try $0.write(to: $1, options: .atomic)
@@ -134,7 +137,10 @@ final class InkNotebook {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try writeIndex(encoder.encode(next), indexURL)
-        if next.active != index.active { renewPaperSession() }
+        if next.active != index.active {
+            selectionGeneration = UUID()
+            renewPaperSession()
+        }
         index = next
     }
 }

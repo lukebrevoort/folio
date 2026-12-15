@@ -2,6 +2,7 @@
 import Foundation
 import PencilKit
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 final class FolioInkModule: ExactModule {
     override class var views: [String: ExactNativeFactory] {
@@ -10,7 +11,7 @@ final class FolioInkModule: ExactModule {
         }]
     }
 
-    @MainActor private var notebook: InkNotebook?
+    @MainActor fileprivate private(set) var notebook: InkNotebook?
     @MainActor private var tail: Task<Void, Never>?
     @MainActor private var savingPage: UUID?
     @MainActor private var closed = false
@@ -64,6 +65,20 @@ final class FolioInkModule: ExactModule {
     override func later(_ request: [String: Any], reply: ExactReply) {
         MainActor.assumeIsolated {
             let op = request["op"] as? String
+            if op == "viewport" {
+                reply.send(surface?.zoomState ?? ["ticket": "", "magnification": 1.0, "disabled": true])
+                return
+            }
+            if op == "zoom" {
+                guard let page = (request["page"] as? String).flatMap(UUID.init(uuidString:)),
+                      let ticket = request["ticket"] as? String, let command = request["command"] as? String,
+                      !closed, acceptsInk(on: page), let surface else {
+                    reply.send(["ok": false])
+                    return
+                }
+                reply.send(["ok": surface.zoom(command, ticket: ticket, page: page)])
+                return
+            }
             if op == "state", let notebook {
                 reply.send(notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true,
                                               visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
@@ -185,8 +200,43 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
+    fileprivate func turn(_ turn: InkNavigation.Turn, from source: InkSurface, navigation: InkNavigation) {
+        guard !closed, source === surface, source.navigation === navigation,
+              acceptsInk(on: turn.source.pageID), source.allowsTransition else { return }
+        source.capture()
+        guard notebook?.pages.pendingPageIDs.isEmpty == true else { return }
+        inputLocks += 1
+        source.updateInput(preservingReleasedTurn: true)
+        enqueue { [self] result in
+            defer {
+                inputLocks -= 1
+                surface?.updateInput()
+                changed()
+            }
+            guard let notebook = try? result.get() else { return }
+            // A detached canvas, competing operation or late stroke invalidates this turn.
+            _ = try? await navigation.select(turn, in: notebook, validate: { _ = try decodeDrawing($0) }) {
+                guard !self.closed, self.inputLocks == 1, self.surface === source,
+                      source.navigation === navigation, source.canvasMounted, source.allowsTransition,
+                      source.bounds.size == navigation.writer.viewport.frame.size else { return false }
+                source.capture()
+                return true
+            }
+        }
+    }
+
+    @MainActor
+    fileprivate func viewportChanged() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.closed else { return }
+            self.context.changed("viewport")
+        }
+    }
+
+    @MainActor
     fileprivate func canvasChanged() {
         DispatchQueue.main.async { [weak self] in self?.changed() }
+        viewportChanged()
     }
 
     @MainActor
@@ -231,6 +281,56 @@ private final class FolioInk: ExactNativeInstance {
     }
 }
 
+#if !targetEnvironment(simulator)
+/// Observe a single direct contact without ever claiming recognition from PencilKit.
+@MainActor
+private final class PageContact: UIGestureRecognizer {
+    private weak var owner: InkSurface?
+    private weak var finger: UITouch?
+
+    init(owner: InkSurface) {
+        self.owner = owner
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard finger == nil, touches.count == 1, let touch = touches.first, touch.type == .direct,
+              let owner, view === owner.currentCanvas else { state = .failed; return }
+        finger = touch
+        owner.fingerBegan(touch.location(in: owner))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let owner, let finger, owner.onPaper(finger.location(in: owner)) else {
+            state = .failed
+            return
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let owner, let finger, touches.contains(finger), view === owner.currentCanvas {
+            owner.fingerEnded(finger.location(in: owner))
+        }
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+
+    override func reset() {
+        // Normal reset follows release. Only cancel contacts still tracked by this canvas.
+        if let owner, view === owner.currentCanvas, owner.navigation?.trackingFinger == true {
+            owner.cancelFinger()
+        }
+        finger = nil
+        super.reset()
+    }
+}
+#endif
+
 private final class InkCanvas: PKCanvasView {
     private let pageUndoManager = UndoManager()
     override var undoManager: UndoManager? { pageUndoManager }
@@ -240,6 +340,12 @@ private final class InkCanvas: PKCanvasView {
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
     private var canvas: PKCanvasView?
+    private(set) var navigation: InkNavigation?
+    private var retained: [UUID: PaperViewport] = [:]
+    private var interaction: PaperViewport.Interaction?
+    private var dragging = false
+    private var pinching = false
+    private var restoring = false
     var canvasMounted: Bool {
         guard let canvas, let pageID, pageID == requestedID, module.selected(pageID) != nil else { return false }
         return canvas.window != nil && !isHidden && !canvas.isHidden
@@ -267,11 +373,14 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { stopNavigation() }
+        module.viewportChanged()
         reportMountIfChanged()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        layoutViewport()
         reportMountIfChanged()
     }
 
@@ -309,9 +418,10 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         updateInput()
     }
 
-    func updateInput() {
+    func updateInput(preservingReleasedTurn: Bool = false) {
         let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
+            if !preservingReleasedTurn && canvas?.isUserInteractionEnabled == true { stopNavigation() }
             capture()
             canvas?.resignFirstResponder()
         }
@@ -319,6 +429,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func detach() {
+        discardNavigation()
         capture()
         canvas?.delegate = nil
         module.detach(self)
@@ -331,6 +442,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func install(_ drawing: PKDrawing, pageID: UUID) {
+        discardNavigation()
         canvas?.delegate = nil
         canvas?.removeFromSuperview()
         usingTool = false
@@ -343,20 +455,25 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         next.drawingPolicy = .anyInput
         #else
         next.drawingPolicy = .pencilOnly
+        next.addGestureRecognizer(PageContact(owner: self))
         #endif
         next.tool = tool
         next.drawing = drawing
         lastArchive = next.drawing.dataRepresentation()
         canvas = next
         self.pageID = pageID
-        next.delegate = self
         addSubview(next)
+        layoutViewport()
+        next.delegate = self
         reportMountIfChanged()
         toolNeedsUpdate = false
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        if canvasView === canvas { usingTool = true }
+        if canvasView === canvas {
+            usingTool = true
+            stopNavigation()
+        }
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
@@ -377,10 +494,12 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         settleGeneration += 1
         let generation = settleGeneration
         settling = true
+        cancelFinger()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.settleGeneration == generation, !self.usingTool else { return }
             self.capture()
             self.settling = false
+            self.setNeedsLayout()
         }
     }
 
@@ -396,6 +515,183 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         guard !usingTool, toolNeedsUpdate, let canvas else { return }
         canvas.tool = tool
         toolNeedsUpdate = false
+    }
+
+    var currentCanvas: PKCanvasView? { canvas }
+
+    var zoomState: [String: Any] {
+        let writer = navigation?.writer
+        return ["ticket": writer?.ticket ?? "", "magnification": Double(writer?.magnification ?? 1),
+                "disabled": !canvasMounted || writer == nil]
+    }
+
+    private func discardNavigation() {
+        if let writer = navigation?.writer {
+            writer.detach()
+            retained[writer.viewport.pageID] = writer.viewport
+        }
+        navigation = nil
+        interaction = nil
+        dragging = false
+        pinching = false
+    }
+
+    private func layoutViewport() {
+        guard let canvas, let pageID, let notebook = module.notebook, allowsTransition,
+              bounds.width > 0, bounds.height > 0, !restoring else { return }
+        if let writer = navigation?.writer {
+            guard writer.viewport.frame.size != bounds.size else { return }
+            stopNavigation()
+            writer.resize(to: bounds.size)
+            restoreViewport()
+        } else {
+            // Legacy archives have no paper metadata. Keep their coordinate space and include existing ink.
+            let ink = canvas.drawing.bounds
+            let paper = CGSize(width: max(bounds.width, ink.isEmpty ? 0 : ink.maxX.rounded(.up)),
+                               height: max(bounds.height, ink.isEmpty ? 0 : ink.maxY.rounded(.up)))
+            guard var viewport = retained[pageID] ?? PaperViewport(pageID: pageID, paper: paper, size: bounds.size)
+            else { return }
+            viewport.resize(to: bounds.size)
+            navigation = InkNavigation(viewport: viewport, notebook: notebook)
+            restoring = true
+            viewport.configure(canvas)
+            updatePanMinimum()
+            restoring = false
+        }
+        module.viewportChanged()
+    }
+
+    private func updatePanMinimum() {
+        #if !targetEnvironment(simulator)
+        guard let canvas, let writer = navigation?.writer else { return }
+        // Leave a single direct finger free for page turns at fit only.
+        canvas.panGestureRecognizer.minimumNumberOfTouches = writer.magnification > 1 ? 1 : 2
+        #endif
+    }
+
+    private func restoreViewport() {
+        guard let canvas, let writer = navigation?.writer, allowsTransition, !restoring else { return }
+        restoring = true
+        writer.viewport.restore(canvas)
+        updatePanMinimum()
+        restoring = false
+    }
+
+    func zoom(_ command: String, ticket: String, page: UUID) -> Bool {
+        guard page == pageID, canvasMounted, allowsTransition, let canvas,
+              !canvas.isTracking, !canvas.isDecelerating, !canvas.isZooming,
+              navigation?.writer.request(command, ticket: ticket) == true else { return false }
+        restoreViewport()
+        return true
+    }
+
+    private func stopNavigation() {
+        guard let navigation else { return }
+        navigation.cancelFinger()
+        if let interaction, let canvas {
+            navigation.writer.sample(interaction, scale: canvas.zoomScale, offset: canvas.contentOffset)
+            navigation.writer.endNavigation(interaction, cancelled: false)
+        }
+        navigation.writer.interrupt()
+        dragging = false
+        pinching = false
+        interaction = nil
+        module.viewportChanged()
+    }
+
+    func onPaper(_ point: CGPoint) -> Bool {
+        guard let frame = navigation?.writer.viewport.frame else { return false }
+        let local = frame.paperPoint(point)
+        return CGRect(origin: .zero, size: frame.paper).contains(local)
+    }
+
+    private var canTurn: Bool {
+        guard allowsTransition, canvasMounted, let canvas, canvas.isUserInteractionEnabled,
+              let writer = navigation?.writer, !canvas.isZooming, !canvas.isDragging,
+              !canvas.isDecelerating, interaction == nil, canvas.zoomScale == writer.viewport.fitScale else {
+            return false
+        }
+        return canvas.contentSize.width <= canvas.bounds.width
+    }
+
+    func fingerBegan(_ point: CGPoint) {
+        guard canTurn, onPaper(point), let notebook = module.notebook else { return }
+        navigation?.begin(point, in: notebook)
+    }
+
+    func cancelFinger() {
+        guard let navigation else { return }
+        let ticket = navigation.writer.ticket
+        navigation.cancelFinger()
+        if ticket != navigation.writer.ticket { module.viewportChanged() }
+    }
+
+    func fingerEnded(_ point: CGPoint) {
+        guard let navigation, navigation.trackingFinger, canTurn, onPaper(point), let notebook = module.notebook else {
+            cancelFinger()
+            return
+        }
+        let turn = navigation.release(point, in: notebook)
+        module.viewportChanged()
+        if let turn { module.turn(turn, from: self, navigation: navigation) }
+    }
+
+    private func beginNavigation(_ scroll: UIScrollView) -> Bool {
+        guard scroll === canvas, canvasMounted, allowsTransition, !restoring,
+              let navigation else { return false }
+        navigation.cancelFinger()
+        let touches = max(scroll.panGestureRecognizer.numberOfTouches,
+                          scroll.pinchGestureRecognizer?.numberOfTouches ?? 0)
+        guard touches == 1 || touches == 2 else { return false }
+        interaction = navigation.writer.beginNavigation(session: navigation.session,
+                                                         contact: touches == 2 ? .twoFingers : .finger)
+        return interaction != nil
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if beginNavigation(scrollView) { dragging = true }
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        if beginNavigation(scrollView) { pinching = true }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === canvas, !restoring, let interaction else { return }
+        navigation?.writer.sample(interaction, scale: scrollView.zoomScale, offset: scrollView.contentOffset)
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        guard scrollView === canvas, let canvas, interaction != nil, !restoring else { return }
+        scrollViewDidScroll(scrollView)
+        navigation?.writer.viewport.centerPaper(canvas)
+    }
+
+    private func finishNavigation(_ scroll: UIScrollView) {
+        guard !pinching, !dragging, let interaction else { return }
+        scrollViewDidScroll(scroll)
+        navigation?.writer.endNavigation(interaction, cancelled: false)
+        self.interaction = nil
+        updatePanMinimum()
+        module.viewportChanged()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard scrollView === canvas, !decelerate else { return }
+        dragging = false
+        finishNavigation(scrollView)
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard scrollView === canvas else { return }
+        dragging = false
+        finishNavigation(scrollView)
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        guard scrollView === canvas else { return }
+        pinching = false
+        finishNavigation(scrollView)
     }
 
     private static func makeTool(_ props: [String: String]) throws -> any PKTool {

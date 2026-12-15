@@ -15,6 +15,7 @@ mkdir -p "$stage/modules/apple" "$stage/assets"
 cp app.contract app.ts toolbar.contract app.json "$stage/"
 cp assets/folio-app-icon.png "$stage/assets/"
 cp modules/apple/{FolioInk,InkNotebook,InkPages}.swift Storage/Sources/FolioStorage/PageStore.swift "$stage/modules/apple/"
+bash scripts/stage-viewport.sh "$stage"
 export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0
 export HERMES_LEAN_SYS_MIRROR=https://github.com/expo/ibex2/releases/download
 echo "Private work directory: $work"

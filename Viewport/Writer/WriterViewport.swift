@@ -109,7 +109,8 @@ final class WriterViewport<Edit: PageSwipeEdit> {
     /// Share one token across simultaneous native drag and zoom, including deceleration.
     func beginNavigation(session: UUID, contact: Contact) -> PaperViewport.Interaction? {
         guard mounted, context.session == session else { return nil }
-        guard ready, contact == .twoFingers else {
+        let zoomedPan = contact == .finger && viewport.frame.scale > viewport.fitScale
+        guard ready, contact == .twoFingers || zoomedPan else {
             interrupt()
             return nil
         }

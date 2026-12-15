@@ -1,5 +1,15 @@
 use PaperToolbar from "./toolbar.contract"
 
+use WriterZoom from "./Viewport/Writer/controls.contract"
+
+shape ZoomState
+  ticket: string
+  magnification: number
+  disabled: bool
+
+shape ZoomReply
+  ok: bool
+
 shape HostPage
   platform: string
 
@@ -33,11 +43,17 @@ shape WriteReply
 component Folio
   state showingPages = false
   resource host = exactPage() as shape HostPage
+  resource viewport = zoomState(host.platform) as shape ZoomState else empty()
+  mutation zoomOperation as shape ZoomReply refreshes viewport
   resource writing = writingState(host.platform) as shape WritingState else empty()
   mutation operation as shape WriteReply refreshes writing
   derive blocked = pending(operation) or pending(writing) or not writing.ready
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
+
+  action requestZoom(ticket: string, command: string)
+    if not blocked and not pending(zoomOperation) and not viewport.disabled and ticket == viewport.ticket
+      send zoomOperation = zoomPage(writing.active, ticket, command)
 
   action togglePages
     showingPages = not showingPages
@@ -83,6 +99,8 @@ component Folio
             text "Undo"
           button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
             text "Redo"
+          if writing.ready
+            WriterZoom(ticket=viewport.ticket, magnification=viewport.magnification, disabled=(blocked or viewport.disabled or pending(zoomOperation)), request=requestZoom)
         if writing.ready
           PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
         if showingPages
