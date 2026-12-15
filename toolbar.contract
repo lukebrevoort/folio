@@ -162,11 +162,22 @@ component PenColorButton
     button press=onPick disabled=disabled aria-label=label aria-pressed=(selected == hex) testId=target width=44 height=44 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=8 background-color=(selected == hex ? "light-dark(#e7eee7, #364e3d)" : "transparent")
       view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid light-dark(#68766c, #a6b8aa)")
 
+// Chalk & Oxide roles are chrome only. Ink colors are supplied by the notebook.
+fn chalk(): string = "light-dark(#F8F5ED, #211F1C)"
+fn board(): string = "light-dark(#FFFEFA, #302D29)"
+fn lettering(): string = "light-dark(#292722, #FAF6ED)"
+fn oxide(): string = "light-dark(#913B26, #FFB499)"
+fn onOxide(): string = "light-dark(#ffffff, #302019)"
+
+shape WriterSize
+  width: number
+  height: number
+
 style WriterButton
   width=44 height=44 min-width=44 min-height=44 padding=0 flex-shrink=0 box-sizing="border-box"
-  appearance="none" display="flex" align-items="center" justify-content="center" border-radius=14
+  appearance="none" display="flex" align-items="center" justify-content="center" border-radius=10
   :focus-visible
-    outline="2px solid light-dark(#1e52ad, #a5cbff)" outline-offset=1
+    outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
 
 // The caller rotates scope on every availability or selection change, including
 // a failed save followed by recovery on the same page. A press has no pointer
@@ -189,6 +200,8 @@ component WriterKey
   state lifted = false
   derive blocked = disabled or scope == ""
   derive active = selected == some(true) or expanded
+  resource size = exactViewport() as shape WriterSize
+  derive tiny = size.width < 400
   derive toolKey = name == "pen" or name == "eraser"
 
   action start(e: PointerEvent)
@@ -229,8 +242,9 @@ component WriterKey
       button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected
         aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
         disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
-        border=(active and (toolKey or expanded) ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
-        background-color=(active and toolKey ? "light-dark(#285c50, #a2dbc4)" : active ? "light-dark(#dcece4, #36574e)" : "transparent") opacity=(blocked ? 0.6 : 1)
+        width=(name == "pen" ? (tiny ? 65 : 104) : name == "eraser" ? (tiny ? 91 : 128) : name == "pen-width-toggle" and size.width >= 600 ? 105 : name == "pen-width-toggle" or name == "pen-palette-toggle" ? 50 : 44)
+        border=(active and (toolKey or expanded) ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
+        background-color=(active and toolKey ? oxide() : active ? "light-dark(#EEE6D7, #3D352C)" : "transparent") opacity=(blocked ? 0.48 : 1)
         children
 
 component WriterHistory
@@ -247,7 +261,7 @@ component WriterHistory
       for item in ["undo", "redo"] key=item
         WriterKey(scope=scope, name=item, label=(item == "undo" ? "Undo" : "Redo"), disabled=(item == "undo" ? undoBlocked : redoBlocked), selected=none, menu="", expanded=false, choose=step(item))
           svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-            path d=((item == "undo") != rtl ? "M8 4L3 9L8 14M3 9H15C22.5 9 22.5 20 15 20H10" : "M16 4L21 9L16 14M21 9H9C1.5 9 1.5 20 9 20H14") fill="none" stroke="light-dark(#19493e, #cff5e8)" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
+            path d=((item == "undo") != rtl ? "M8 4L3 9L8 14M3 9H15C22.5 9 22.5 20 15 20H10" : "M16 4L21 9L16 14M21 9H9C1.5 9 1.5 20 9 20H14") fill="none" stroke=lettering() stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
 
   action step(item: string, ticket: string)
     if ticket == scope and scope != ""
@@ -273,6 +287,8 @@ component WriterPalette
     chooseWidth: action
 
   derive blocked = disabled or scope == "" or visit == ""
+  resource viewport = exactViewport() as shape WriterSize
+  derive compact = viewport.width < 600
   derive quick = ["#23272c", "#1e52ad", "#ad3946"]
   derive hues = penHues()
   derive favorites = ["#317158"].concat(custom.filter(hex => not quick.includes(hex) and hex != "#317158"))
@@ -496,32 +512,47 @@ component WriterPalette
     row testId="writer-gutter" justify-content="center" align-items="center" flex-shrink=0 height=74 width="100%"
       row testId="writer-palette" role="group" aria-label="Writing tools" align-items="center" justify-content="center"
         gap="clamp(0px, 5vw - 16px, 4px)" padding="6px clamp(4px, 10vw - 28px, 12px)" box-sizing="border-box"
-        border="1px solid light-dark(#d3dcd4, #506159)" border-radius=24 background-color="light-dark(#fcfaf4, #262f2c)"
-        box-shadow="0 2px 5px light-dark(#133a2b17, #00000047)"
+        border="1px solid light-dark(#d9d2c6, #625a51)" border-radius=16 background-color=board()
+        box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
         WriterKey(scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(not erasing), menu="", expanded=false, choose=tool("pen"))
-          svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-            path d="M3 21L4.5 15L16 3.5Q17.5 2 19 3.5L20.5 5Q22 6.5 20.5 8L9 19.5ZM4.5 15L9 19.5M14 5.5L18.5 10" stroke=(erasing ? "light-dark(#19493e, #cff5e8)" : "light-dark(#fcfaf4, #18362f)") fill="none" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
+          row align-items="center" gap=7
+            if viewport.width >= 400
+              svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+                path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(erasing ? lettering() : onOxide()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+            text "Pen" font-size="min(1rem, 22px)" font-weight=600 color=(not erasing ? onOxide() : lettering())
         WriterKey(scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(erasing), menu="", expanded=false, choose=tool("eraser"))
-          svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-            path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(erasing ? "light-dark(#fcfaf4, #18362f)" : "light-dark(#19493e, #cff5e8)") fill="none" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
-        for hex in quick key=hex
-          WriterKey(scope=scope, name=`pen-favorite-${hex.slice(1)}`, label=penInkLabel(hues, hex), disabled=blocked, selected=some(color == hex), menu="", expanded=false, choose=pick(hex))
-            view width=28 height=28 border-radius=14 border=(color == hex ? "2px solid light-dark(#285c50, #a2dbc4)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
-              view width=18 height=18 border-radius=9 box-sizing="border-box" background-color=hex border="1px solid light-dark(#68766c, #a6b8aa)"
+          row align-items="center" gap=7
+            if viewport.width >= 400
+              svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+                path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(erasing ? onOxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+            text "Eraser" font-size="min(1rem, 22px)" font-weight=600 color=(erasing ? onOxide() : lettering())
+        view width=1 height=24 background-color="light-dark(#d9d2c6, #625a51)"
+        if not compact
+          for hex in quick key=hex
+            WriterKey(scope=scope, name=`pen-favorite-${hex.slice(1)}`, label=penInkLabel(hues, hex), disabled=blocked, selected=some(color == hex), menu="", expanded=false, choose=pick(hex))
+              view width=28 height=28 border-radius=14 border=(color == hex ? "2px solid light-dark(#913B26, #FFB499)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
+                view width=18 height=18 border-radius=9 box-sizing="border-box" background-color=hex border="1px solid light-dark(#68766c, #a6b8aa)"
         row id="pen-palette-anchor" tabindex=-1 blur=cancelFocus border-radius=14
           WriterKey(scope=scope, name="pen-palette-toggle", label=`Color palette, ${penInkLabel(hues, color)}`, disabled=blocked, selected=none, menu="pen-palette", expanded=colorsOpen, choose=openColors)
-            row align-items="center" gap=3
-              view testId="pen-current-color" width=16 height=16 border-radius=8 background-color=color border="1px solid light-dark(#68766c, #a6b8aa)"
-              WriterChevron()
+            if compact or not quick.includes(color)
+              row align-items="center" gap=3
+                view testId="pen-current-color" width=20 height=20 border-radius=10 background-color=color border="1px solid light-dark(#68766c, #a6b8aa)"
+                WriterChevron()
+            else
+              svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+                path d="M21.5 12C21.5 6.5 17.5 2.5 12 2.5A9.5 9.5 0 0 0 12 21.5C17 21.5 11 15.8 16.7 15.8Q21.5 15.8 21.5 12Z" fill="none" stroke=lettering() stroke-width=1.7
+                path d="M7 12h0.1M10 7.5h0.1M15 8h0.1" stroke=lettering() stroke-width=3 stroke-linecap="round"
         row id="pen-width-anchor" tabindex=-1 blur=cancelFocus border-radius=14
           WriterKey(scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
-            row align-items="center" gap=3
-              view testId="pen-current-width" width=16 height=width border-radius=5 background-color="light-dark(#23372f, #eff5ee)"
+            row align-items="center" gap=(compact ? 3 : 6)
+              view testId="pen-current-width" width=20 height=width border-radius=5 background-color=lettering()
+              if not compact
+                text `${width.toFixed(2)}` font-size="min(0.95rem, 18px)" font-weight=600 font-variant-numeric="tabular-nums" color=lettering()
               WriterChevron()
 
       column popover="auto" id="pen-palette" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
         width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
-        border="1px solid -exact-separator" border-radius=18 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
+        border="1px solid -exact-separator" border-radius=18 background-color=board() position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
         row align-items="center" justify-content="space-between" flex-shrink=0
           text (editing ? "Add color" : "Pen colors") font-size="1rem" font-weight=600
           button "Done" press=dismissColors id="pen-palette-close" testId="pen-palette-close" min-width=44 min-height=44
@@ -555,7 +586,7 @@ component WriterPalette
 
       column popover="auto" id="pen-width-settings" testId="pen-width-settings" toggle=widthToggle key=escape role="dialog" aria-label="Stroke width"
         width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
-        border="1px solid -exact-separator" border-radius=18 background-color="light-dark(#fcfaf4, #262b27)" position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
+        border="1px solid -exact-separator" border-radius=18 background-color=board() position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
         row align-items="center" justify-content="space-between" flex-shrink=0
           text "Stroke width" font-size="1rem" font-weight=600
           button "Done" id="pen-width-close" testId="pen-width-close" press=dismissWidth blur=cancelFocus min-width=44 min-height=44
@@ -563,15 +594,15 @@ component WriterPalette
           row role="group" aria-label="Pen widths"
             for presetSize in widths key=`${menuKey}/${presetSize.name}`
               WriterKey(scope=scope, name=`pen-preset-${presetSize.name.toLowerCase()}`, label=`${presetSize.name} pen width`, disabled=blocked, selected=some(presetSize.width == width), menu="", expanded=false, choose=preset(presetSize.width))
-                view width=40 height=40 display="flex" align-items="center" justify-content="center" border-radius=12 box-sizing="border-box" border=(presetSize.width == width ? "2px solid light-dark(#285c50, #a2dbc4)" : "0px solid transparent")
+                view width=40 height=40 display="flex" align-items="center" justify-content="center" border-radius=12 box-sizing="border-box" border=(presetSize.width == width ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
                   view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=presetSize.width border-radius=5 background-color="light-dark(#23372f, #eff5ee)"
           text `${shownWidth.toFixed(2)} pt` testId="pen-width-value" font-size="0.875rem" font-variant-numeric="tabular-nums"
         for ticket in [sliderTicket] key=ticket
           input type="range" id="pen-width-slider" testId="pen-width-slider" aria-label="Pen size" aria-valuetext=`${shownWidth.toFixed(2)} points`
             min=1 max=10 step=0.05 value=shownWidth input=previewSize(ticket) change=commitSize(ticket)
-            pointerdown=beginDrag(ticket) pointerup=liftDrag(ticket) pointercancel=cancelDrag(ticket) disabled=blocked height=44 width="100%" flex-shrink=0 accent-color="light-dark(#317158, #87bd9d)"
+            pointerdown=beginDrag(ticket) pointerup=liftDrag(ticket) pointercancel=cancelDrag(ticket) disabled=blocked height=44 width="100%" flex-shrink=0 accent-color="light-dark(#913B26, #FFB499)"
 
 component WriterChevron
   view
     svg viewBox="0 0 12 12" width=12 height=12 aria-hidden=true
-      path d="M2 4L6 8L10 4" fill="none" stroke="light-dark(#4d594f, #b8c5bb)" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
+      path d="M2 4L6 8L10 4" fill="none" stroke="light-dark(#615b52, #d9cfc2)" stroke-width=2 stroke-linecap="round" stroke-linejoin="round"

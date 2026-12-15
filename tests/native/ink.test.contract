@@ -13,6 +13,7 @@ test "A native canvas drag stays with its page through undo and switching" on io
   tap "pen-favorite-1e52ad"
   clock data
   expect state writing.tool.color == "#1e52ad"
+  tap "pen-width-toggle"
   tap "pen-preset-bold"
   clock data
   expect state writing.tool.width == 6.2

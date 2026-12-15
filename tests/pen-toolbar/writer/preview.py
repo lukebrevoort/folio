@@ -69,8 +69,13 @@ def capture(page, filename):
         page.screenshot(path=str(OUTPUT / f"{filename}.png"), animations="disabled")
 
 
+def visible_buttons(w):
+    return [k for k in BUTTONS if w >= 600 or not k.startswith("pen-favorite-")]
+
+
 def measurements(page):
-    targets = BUTTONS + ["writer-palette", "writer-gutter", "paper", "status"]
+    buttons = visible_buttons(page.viewport_size["width"])
+    targets = buttons + ["writer-palette", "writer-gutter", "paper", "status"]
     frames = {t: page.get_by_test_id(t).bounding_box() for t in targets}
     w, h = page.viewport_size["width"], page.viewport_size["height"]
     g, a, p = [frames[t] for t in ("writer-gutter", "writer-palette", "paper")]
@@ -78,7 +83,7 @@ def measurements(page):
     assert g["y"] + 8 <= a["y"] and a["y"] + a["height"] + 8 <= p["y"]
     assert a["x"] >= 0 and a["x"] + a["width"] <= w
     assert abs(p["y"] + p["height"] - h) < .02
-    for i, name in enumerate(BUTTONS):
+    for i, name in enumerate(buttons):
         f = frames[name]
         x, y, dx, dy = [f[k] for k in ("x", "y", "width", "height")]
         assert dx >= 44 and dy >= 44 and x >= 0 and x + dx <= w and y + dy <= p["y"], (name, f)
@@ -86,7 +91,7 @@ def measurements(page):
             const f = b.getBoundingClientRect();
             return b.contains(document.elementFromPoint(f.x+f.width/2, f.y+f.height/2));
         }"""), name
-        for other in BUTTONS[:i]:
+        for other in buttons[:i]:
             b = frames[other]
             assert (x >= b["x"] + b["width"] or y >= b["y"] + b["height"]
                     or b["x"] >= x + dx or b["y"] >= y + dy), (name, other)
@@ -117,7 +122,7 @@ def selection(page, tool, dark):
         }""")
         assert width == ("2px" if tool == name else "0px"), name
         if tool == name:
-            assert color == ("rgb(162, 219, 196)" if dark else "rgb(40, 92, 80)")
+            assert color == ("rgb(255, 180, 153)" if dark else "rgb(145, 59, 38)")
 
 
 def geometry(page, url, w, h, dark=False, large_rtl=False):
@@ -151,7 +156,7 @@ def geometry(page, url, w, h, dark=False, large_rtl=False):
         if expected is None:
             expected = frames
         assert frames == expected, (label, name)
-        for t in BUTTONS:
+        for t in visible_buttons(w):
             assert loc(t).is_disabled() == (name != "ready" or t == "redo"), (name, t)
         if name != "ready":
             loc("eraser").evaluate("button => button.click()")
@@ -161,10 +166,10 @@ def geometry(page, url, w, h, dark=False, large_rtl=False):
     # Use real touch dispatch on the synthetic paper, projected under all keys.
     y = frames["paper"]["y"] + 2
     for x, top in [(2, y), (w - 2, y), (2, h - 2), (w - 2, h - 2)] + [
-            (frames[t]["x"] + frames[t]["width"]/2, y) for t in TOOLS]:
+            (frames[t]["x"] + frames[t]["width"]/2, y) for t in visible_buttons(w)[2:]]:
         page.touchscreen.tap(x, top)
     page.touchscreen.tap(w - .5, y)
-    assert state(page)["hits"] == 12 and state(page)["changes"] == 0
+    assert state(page)["hits"] == 3 + len(visible_buttons(w)) and state(page)["changes"] == 0
     loc("eraser").tap()
     selection(page, "eraser", dark)
     assert measurements(page)[0] == expected
