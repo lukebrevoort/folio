@@ -191,7 +191,10 @@ component WriterKey
   derive active = selected == some(true) or expanded
 
   action start(e: PointerEvent)
-    armed = (not blocked and e.isPrimary and e.button == 0 and (armed != scope or lifted)) ? scope : ""
+    // A primary mouse button cannot go down twice without a release. Recover
+    // a missed end only for that mouse, never for a different live contact.
+    let nextMouse = device == "mouse" and e.pointerType == device and e.pointerId == contact and e.buttons == 1
+    armed = (not blocked and e.isPrimary and e.button == 0 and (armed != scope or lifted or nextMouse)) ? scope : ""
     contact = e.pointerId
     device = e.pointerType
     lifted = false

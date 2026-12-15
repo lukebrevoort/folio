@@ -129,8 +129,46 @@ fn contacts(r: &mut Runner<()>) {
     assert_eq!(r.slot("changes"), Some(&Value::Number(5.)));
 }
 
+fn abandoned_mouse(bytes: &[u8]) {
+    let mut r = Runner::boot(Plan::decode(bytes).unwrap(), (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    let id = "eraser";
+    let mouse = || Event::Pointerdown(PointerEvent::parse("12,12,0,1,0.5,mouse,1,12,12").unwrap());
+    let lift = || Event::Pointerup(PointerEvent::parse("12,12,0,0,0,mouse,1,12,12").unwrap());
+    let click = || Event::PressWith(MouseEvent::parse("12,12,,1,mouse").unwrap());
+
+    // A second device or ID is an overlap, even with its own matching lift.
+    for (kind, pointer) in [("touch", 1), ("mouse", 2)] {
+        send(&mut r, id, mouse());
+        let sample = |buttons| PointerEvent::parse(&format!("12,12,0,{buttons},0,{kind},{pointer},12,12")).unwrap();
+        send(&mut r, id, Event::Pointerdown(sample(1)));
+        send(&mut r, id, Event::Pointerup(sample(0)));
+        send(&mut r, id, Event::PressWith(MouseEvent::parse(&format!("12,12,,1,{kind}")).unwrap()));
+        assert_eq!(r.slot("changes"), Some(&Value::Number(0.)), "{kind} {pointer}");
+    }
+
+    // A second down cannot make a lift valid across refusal and recovery.
+    send(&mut r, id, mouse());
+    send(&mut r, id, mouse());
+    for state in ["F2", "F3", "F1"] { key(&mut r, state); }
+    send(&mut r, id, lift());
+    send(&mut r, id, click());
+    assert_eq!(r.slot("changes"), Some(&Value::Number(0.)), "stale click");
+
+    // Lose the original terminal event without blur or a scope change.
+    // No host capture or stale-ID cleanup runs in this direct event trace.
+    send(&mut r, id, mouse());
+    send(&mut r, id, mouse());
+    send(&mut r, id, lift());
+    send(&mut r, id, click());
+    assert_eq!(r.slot("changes"), Some(&Value::Number(1.)), "first fresh click");
+    assert_eq!(r.slot("erasing"), Some(&Value::Bool(true)));
+    send(&mut r, id, click());
+    assert_eq!(r.slot("changes"), Some(&Value::Number(1.)), "duplicate click");
+}
+
 fn main() {
     let bytes = std::fs::read("app.plan").unwrap();
+    abandoned_mouse(&bytes);
     for (w,h) in [(320.,667.), (507.,768.), (768.,1024.), (834.,1194.), (1194.,834.), (1366.,1024.)] {
         for rtl in [false,true] {
             let mut r = Runner::boot(Plan::decode(&bytes).unwrap(), (), Kernel::with_monospace(), Default::default(), "/").unwrap();
