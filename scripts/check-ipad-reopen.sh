@@ -26,7 +26,7 @@ unset EXACT_AGENT_STORAGE_FRESH SIMCTL_CHILD_EXACT_AGENT_STORAGE_FRESH
 
 first=(
   'clock data' 'clock until state writing.canvasMounted == true within 5000'
-  'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000'
+  'tap pages' 'tap new-page' 'clock data' 'clock until state activeTitle == "Page 2" within 5000'
   'tap pages' 'tap "Page 1"' 'clock data' 'clock until state activeTitle == "Page 1" within 5000'
   'clock until state writing.canvasMounted == true within 5000'
 )
@@ -34,7 +34,7 @@ if [[ $mode == --live ]]; then
   first+=(
     'tap pen-favorite-1e52ad' 'clock data'
     'clock until state writing.tool.color == "#1e52ad" within 5000'
-    'tap pen-preset-bold' 'clock data'
+    'tap pen-width-toggle' 'tap pen-preset-bold' 'clock data'
     'clock until state writing.tool.width == 6.2 within 5000'
     'tap folio-ink drag 125 45 from 100 120 over 240' 'clock data'
     'clock until state writing.visibleStrokeCount == 1 within 5000'

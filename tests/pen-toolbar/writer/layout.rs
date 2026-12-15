@@ -47,6 +47,7 @@ fn layout(r: &mut Runner<()>, w: f32, h: f32, pending: bool) -> Vec<Frame> {
     assert!(paper.height > h * 0.6);
     let mut frames: Vec<Frame> = vec![];
     for (id, label) in KEYS {
+        if w < 600. && id.starts_with("pen-favorite-") { continue; }
         let n = node(r, id);
         assert_eq!(n.props.str(PropId::AccessibilityLabel), Some(label), "{id}");
         assert_eq!(n.props.bool(PropId::Disabled).unwrap_or(false), pending || id == "redo", "{id}");
@@ -70,7 +71,7 @@ fn layout(r: &mut Runner<()>, w: f32, h: f32, pending: bool) -> Vec<Frame> {
     frames
 }
 
-fn contacts(r: &mut Runner<()>) {
+fn contacts(r: &mut Runner<()>, w: f32) {
     let ptr = |id: u8, buttons: u8| PointerEvent::parse(&format!("12,12,0,{buttons},0.5,touch,{id},12,12")).unwrap();
     let press = || Event::PressWith(MouseEvent::parse("12,12,,1,touch").unwrap());
     let eraser = "eraser";
@@ -103,7 +104,7 @@ fn contacts(r: &mut Runner<()>) {
     send(r, eraser, press());
     send(r, eraser, Event::Pointerdown(ptr(4, 1)));
     send(r, eraser, Event::Pointerup(ptr(4, 0)));
-    send(r, "pen-favorite-1e52ad", press());
+    send(r, if w < 600. { "pen-palette-toggle" } else { "pen-favorite-1e52ad" }, press());
     key(r, "F2");
     key(r, "F3");
     key(r, "F1");
@@ -180,11 +181,13 @@ fn main() {
                 let blocked = state != "F1";
                 assert_eq!(baseline,layout(&mut r,w,h,blocked));
                 if blocked {
-                    for (id,_) in KEYS { send(&mut r,id,Event::Press); }
+                    for (id,_) in KEYS {
+                        if w >= 600. || !id.starts_with("pen-favorite-") { send(&mut r,id,Event::Press); }
+                    }
                     assert_eq!(r.slot("changes"),Some(&Value::Number(0.)));
                 }
             }
-            contacts(&mut r);
+            contacts(&mut r, w);
             println!("{w}x{h} rtl={rtl} toolbar and contacts ok");
         }
     }
