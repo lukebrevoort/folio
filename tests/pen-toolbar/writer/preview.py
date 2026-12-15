@@ -90,17 +90,18 @@ def measurements(page):
             b = frames[other]
             assert (x >= b["x"] + b["width"] or y >= b["y"] + b["height"]
                     or b["x"] >= x + dx or b["y"] >= y + dy), (name, other)
-    # Test every CSS-pixel centre at the first full row and both vertical edges,
-    # including transparent space beneath and on either side of the palette.
+    # Chromium rounds the last half-pixel to a point outside the viewport.
+    # Test every integer coordinate through the last column and row. Also
+    # tap the fractional right edge below, using the actual touch dispatcher.
     samples = page.get_by_test_id("paper").evaluate("""paper => {
-        const b=paper.getBoundingClientRect(), top=Math.ceil(b.top)+.5;
+        const b=paper.getBoundingClientRect(), top=Math.ceil(b.top);
         let samples=0;
         function hit(x,y) {
             if (!paper.contains(document.elementFromPoint(x,y))) throw Error([x,y]);
             samples++;
         }
-        for(let x=.5;x<b.right;x++) hit(x,top);
-        for(let y=top;y<b.bottom;y++) { hit(.5,y);hit(b.right-.5,y); }
+        for(let x=0;x<b.right;x++) hit(x,top);
+        for(let y=top;y<b.bottom;y++) { hit(0,y);hit(b.right-1,y); }
         return samples;
     }""")
     return frames, samples
@@ -162,7 +163,8 @@ def geometry(page, url, w, h, dark=False, large_rtl=False):
     for x, top in [(2, y), (w - 2, y), (2, h - 2), (w - 2, h - 2)] + [
             (frames[t]["x"] + frames[t]["width"]/2, y) for t in TOOLS]:
         page.touchscreen.tap(x, top)
-    assert state(page)["hits"] == 11 and state(page)["changes"] == 0
+    page.touchscreen.tap(w - .5, y)
+    assert state(page)["hits"] == 12 and state(page)["changes"] == 0
     loc("eraser").tap()
     selection(page, "eraser", dark)
     assert measurements(page)[0] == expected
@@ -254,6 +256,28 @@ def settings(page, url):
     page.set_viewport_size({"width": 320, "height": 667})
     page.goto(url)
     loc = page.get_by_test_id
+    # ToggleEvent can be coalesced. Open, close and reopen within one task
+    # before it is delivered. Observe the real popup, ARIA and focus together.
+    for name, dialog, initial in [
+            ("pen-palette", "pen-palette", "pen-palette-close"),
+            ("pen-width", "pen-width-settings", "pen-width-slider")]:
+        trigger = name + "-toggle"
+        result = loc(trigger).evaluate("""(button, ids) => {
+            const popup = document.getElementById(ids.dialog);
+            const read = () => [popup.matches(":popover-open"),
+                button.getAttribute("aria-expanded"), document.activeElement.id];
+            button.click();
+            const opened = read();
+            document.getElementById(ids.close).click();
+            const closed = read();
+            button.click();
+            return [opened, closed, read()];
+        }""", {"dialog": dialog, "close": name + "-close"})
+        assert result == [[True, "true", initial], [False, "false", trigger],
+                          [True, "true", initial]], result
+        page.keyboard.press("Escape")
+        focus(page, trigger)
+
     loc("pen-palette-toggle").press("Enter")
     focus(page, "pen-palette-close")
     loc("pen-older-356e8c").click()

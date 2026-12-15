@@ -304,19 +304,30 @@ component WriterPalette
   derive sliderTicket = `${scope}/${sliderEpoch}`
   derive shownWidth = previewTicket == sliderTicket ? preview : width
 
+  // The host may coalesce toggle events. Set intent in the same action as
+  // focus so a rapid reopen and first key see the correct menu immediately.
+  // Keep toggle listeners for light dismissal and host-driven changes.
   action openColors(ticket: string)
     if not blocked and ticket == scope
-      dialogVisit = visit
-      editing = false
-      togglePopover("pen-palette", source="pen-palette-anchor")
-      if not colorsOpen
+      if colorsOpen
+        dismissColors()
+      else
+        dialogVisit = visit
+        editing = false
+        colorsOpen = true
+        widthsOpen = false
+        showPopover("pen-palette", source="pen-palette-anchor")
         focus("pen-palette-close", preventScroll=true)
 
   action openWidths(ticket: string)
     if not blocked and ticket == scope
-      dialogVisit = visit
-      togglePopover("pen-width-settings", source="pen-width-anchor")
-      if not widthsOpen
+      if widthsOpen
+        dismissWidth()
+      else
+        dialogVisit = visit
+        colorsOpen = false
+        widthsOpen = true
+        showPopover("pen-width-settings", source="pen-width-anchor")
         focus("pen-width-slider", preventScroll=true)
 
   action colorToggle(e: ToggleEvent)
@@ -328,10 +339,12 @@ component WriterPalette
       retireSlider()
 
   action dismissColors
+    colorsOpen = false
     hidePopover("pen-palette")
     focus("pen-palette-toggle", preventScroll=true)
 
   action dismissWidth
+    widthsOpen = false
     retireSlider()
     hidePopover("pen-width-settings")
     focus("pen-width-toggle", preventScroll=true)
@@ -359,6 +372,7 @@ component WriterPalette
     if not blocked and ticket == scope and visit == dialogVisit and colorsOpen and next != ""
       let adding = favorite and not quick.includes(next) and not favorites.includes(next)
       if adding or next != color or erasing
+        colorsOpen = false
         hidePopover("pen-palette")
         waitForButton("pen-palette")
         if adding
@@ -371,6 +385,8 @@ component WriterPalette
   action preset(next: number, ticket: string)
     if not blocked and ticket == scope and visit == dialogVisit and widthsOpen
       if next != width
+        widthsOpen = false
+        retireSlider()
         hidePopover("pen-width-settings")
         waitForButton("pen-width")
         chooseWidth(ticket, next)
@@ -460,6 +476,8 @@ component WriterPalette
       hidePopover("pen-palette")
     if widthsOpen
       hidePopover("pen-width-settings")
+    colorsOpen = false
+    widthsOpen = false
     draft = ""
 
   view
