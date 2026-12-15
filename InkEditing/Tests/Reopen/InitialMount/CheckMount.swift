@@ -42,7 +42,14 @@ import Foundation
         let first = ids.first.uuidString, prior = root.appendingPathComponent("prior-projection")
         let file = r.url(ids.a, ids.first), before = try Data(contentsOf: file)
         let host = NativeViews(r.module)
-        let early = phase == "early" ? host.createNode(1) : nil
+        var early: NodeView?
+        if phase == "early" { early = host.createNode(1) }
+        if ["priorEarly", "wrongEarlyBook", "wrongEarlyPage"].contains(phase) {
+            var firstProps = try fields(String(contentsOf: prior, encoding: .utf8))
+            if phase == "wrongEarlyBook" { firstProps["notebookId"] = ids.b.uuidString }
+            if phase == "wrongEarlyPage" { firstProps["pageId"] = ids.neighbor.uuidString }
+            early = host.createNode(1, try json(firstProps))
+        }
         let state = await r.request("state")
         let raw = try projection(state, blocked: true), props = try fields(raw)
         let scope = state["scope"] as! Payload
@@ -115,7 +122,16 @@ import Foundation
             let peer = host.createNode(3, other)
             expect(host.canvas(peer)?.drawing.strokes == [99], "peer did not attach")
             host.destroy(id: peer.id)
-        case "late", "prior", "early":
+        case "wrongEarlyBook", "wrongEarlyPage":
+            let node = early!
+            await unmounted(node, phase)
+            host.send(node, raw)
+            await unmounted(node, "unrelated early projection")
+            host.destroy(id: node.id)
+            let actual = host.createNode(2, raw)
+            expect(host.canvas(actual)?.drawing.strokes == [11], "a stale node poisoned the real open")
+            host.destroy(id: actual.id)
+        case "late", "prior", "early", "priorEarly":
             let old = try String(contentsOf: prior, encoding: .utf8)
             expect(try fields(old)["visitId"] != props["visitId"], "stale visit control was current")
             let node = early ?? host.createNode(1, phase == "prior" ? old : nil)
@@ -130,6 +146,7 @@ import Foundation
             await unmounted(node, "incomplete correction")
             host.send(node, raw)
             let ink = try await attached(node, phase)
+            expect(host.entries[node.id]?.error == nil, "correction left a host error")
             expect(ink.drawing.strokes == [11], "wrong recovered drawing")
             await r.perform("showPages", first)
             await r.perform("dismissPages", first)

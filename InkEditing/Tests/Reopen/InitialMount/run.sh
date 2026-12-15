@@ -24,7 +24,7 @@ cp -R "$d/seed" "$d/first"
 timeout 30 "$d/test" current "$d/first"
 cp "$d/first/prior-projection" "$d/seed/"
 result=0
-for phase in refused destroy closed recovery race early prior late retry; do
+for phase in refused destroy closed recovery race wrongEarlyBook wrongEarlyPage early prior priorEarly late retry; do
   # Separate processes and fresh copies; only retry -> cold shares a store.
   cp -R "$d/seed" "$d/$phase"
   if ! timeout 30 "$d/test" "$phase" "$d/$phase"; then
