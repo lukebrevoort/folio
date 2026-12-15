@@ -206,7 +206,7 @@ component Folio
                 text "Saving ink…" testId="saving" color="light-dark(#486257, #c1e5d4)"
               else if not waiting and writing.canvasMounted and not showingPages and writing.scope.page == writing.active and writing.scope.edit == "" and error == "" and not failed(operation)
                 if writing.scope.revision != "" and writing.scope.revision != "0" and writing.visibleStrokeCount > 0
-                  text "Ink saved" testId="ink-saved" font-size=16 color="light-dark(#486257, #c1e5d4)"
+                  text "Last save complete" testId="last-save" font-size=16 color="light-dark(#486257, #c1e5d4)"
                 else if writing.visibleStrokeCount == 0 and writing.scope.revision == "0"
                   text "Write with Apple Pencil" testId="paper-hint" font-size=16 color="light-dark(#486257, #c1e5d4)"
             WriterHistory(scope=actionScope, undoBlocked=undoBlocked, redoBlocked=redoBlocked, rtl=writing.rtl, undo=control("undo"), redo=control("redo"))
