@@ -1,0 +1,47 @@
+test "a tool choice changes new input and paired history remains available" on web
+  size 834x1194
+  tap "eraser"
+  expect state erasing == true
+  tap "paper"
+  expect state strokes == 0
+  tap "pen-favorite-1e52ad"
+  expect state color == "#1e52ad"
+  expect state erasing == false
+  tap "paper"
+  tap "undo"
+  expect state strokes == 0
+  expect state undone == 1
+  tap "redo"
+  expect state strokes == 1
+  expect state changes == 4
+
+test "narrow layout keeps older favorites and the current color in the palette" on web
+  size 320x667
+  tap "pen-palette-toggle"
+  expect open "pen-palette"
+  tap "pen-older-356e8c"
+  expect state color == "#356e8c"
+  expect closed "pen-palette"
+  tap "pen-palette-toggle"
+  tap "pen-add-color"
+  type "pen-hex" "#abcxyz"
+  expect tree has "pen-hex-error"
+  expect state color == "#356e8c"
+  type "pen-hex" "#A3C"
+  tap "pen-add-favorite"
+  expect state color == "#aa33cc"
+  tap "pen-palette-toggle"
+  expect tree has "pen-older-aa33cc"
+
+test "the width popover stays open for a second adjustment" on web
+  size 1194x834
+  tap "pen-width-toggle"
+  expect open "pen-width-settings"
+  type "pen-width-slider" key "ArrowRight"
+  expect state width == 3.4
+  type "pen-width-slider" key "ArrowRight"
+  expect state width == 3.45
+  expect state writes == 2
+  expect open "pen-width-settings"
+  tap "pen-width-close"
+  expect closed "pen-width-settings"
