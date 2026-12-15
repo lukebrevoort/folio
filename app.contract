@@ -165,30 +165,30 @@ component Folio
       if host.platform == "ios"
         if writing.ready and writing.inLibrary
           if writing.draftKind != ""
-            scroll flex=1 width="100%" min-height=0 background-color="light-dark(#f7f6f1, #202623)"
+            scroll flex=1 width="100%" min-height=0 background-color="light-dark(#F8F5ED, #211F1C)"
               column width="100%" max-width=520 margin="0 auto" padding="56px 20px" box-sizing="border-box"
-                column gap=18 padding=24 background-color="light-dark(#ffffff, #314139)" border-radius=20 testId="creation-sheet"
+                column gap=18 padding=24 background-color="light-dark(#FFFEFA, #302D29)" border-radius=20 testId="creation-sheet"
                   column gap=6
-                    text (writing.draftKind == "folder" ? "New folder" : "New notebook") role="heading" font-size=26 font-weight=700 color="light-dark(#23372f, #eff5ee)"
-                    text `In ${location}` testId="creation-location" color="light-dark(#486257, #c1e5d4)" font-size=17 overflow-wrap="anywhere"
+                    text (writing.draftKind == "folder" ? "New folder" : "New notebook") role="heading" font-family="Georgia, serif" font-size=26 font-weight=700 color="light-dark(#292722, #FAF6ED)"
+                    text `In ${location}` testId="creation-location" color="light-dark(#913B26, #FFB499)" font-size=17 overflow-wrap="anywhere"
                   column gap=8
-                    text (writing.draftKind == "folder" ? "Folder name" : "Notebook name") testId="creation-label" font-size=16 font-weight=600 color="light-dark(#23372f, #eff5ee)"
-                    input type="text" value=name input=editName(writing.scope.visit) aria-label=(writing.draftKind == "folder" ? "Folder name" : "Notebook name") testId="creation-name" autocorrect="off" spellcheck=false min-height=54 width="100%" box-sizing="border-box" font-size=18 padding=12 border-radius=12 border="1px solid light-dark(#68766c, #a6b8aa)" color="light-dark(#23372f, #eff5ee)" background-color="light-dark(#f7f6f1, #202623)"
+                    text (writing.draftKind == "folder" ? "Folder name" : "Notebook name") testId="creation-label" font-size=16 font-weight=600 color="light-dark(#292722, #FAF6ED)"
+                    input type="text" value=name input=editName(writing.scope.visit) aria-label=(writing.draftKind == "folder" ? "Folder name" : "Notebook name") testId="creation-name" autocorrect="off" spellcheck=false min-height=54 width="100%" box-sizing="border-box" font-size=18 padding=12 border-radius=12 border="1px solid light-dark(#746B60, #B6AFA4)" color="light-dark(#292722, #FAF6ED)" background-color="light-dark(#F8F5ED, #211F1C)"
                   if failed(operation) or error != ""
                     text (error == "" ? "Couldn’t create that item." : error) role="status" color="light-dark(#a73542, #ffacb6)" testId="creation-error" overflow-wrap="anywhere"
                   row gap=12 align-items="center" justify-content="flex-end" flex-wrap="wrap"
-                    button "Cancel" press=finishSheet(writing.scope.visit, false) disabled=blocked testId="creation-cancel" appearance="none" min-width=86 min-height=48 font-size=17 color="light-dark(#285348, #c1e5d4)" background-color="transparent"
-                    button "Create" press=finishSheet(writing.scope.visit, true) disabled=(blocked or name.trim() == "") testId="creation-submit" appearance="none" min-width=104 min-height=48 font-size=17 font-weight=600 border-radius=24 color="#ffffff" background-color=(name.trim() == "" ? "#687873" : "#285c50")
+                    button "Cancel" press=finishSheet(writing.scope.visit, false) disabled=blocked testId="creation-cancel" appearance="none" min-width=86 min-height=48 font-size=17 color="light-dark(#913B26, #FFB499)" background-color="transparent"
+                    button "Create" press=finishSheet(writing.scope.visit, true) disabled=(blocked or name.trim() == "") testId="creation-submit" appearance="none" min-width=104 min-height=48 font-size=17 font-weight=600 border-radius=24 color="#ffffff" background-color=(name.trim() == "" ? "#746B60" : "#913B26")
           else
-            column background-color="light-dark(#f7f6f1, #202623)" flex-shrink=0
+            column background-color="light-dark(#F8F5ED, #211F1C)" flex-shrink=0
               row width="100%" max-width=980 margin="0 auto" padding="20px 20px 0" box-sizing="border-box" gap=10 align-items="center" flex-wrap="wrap" justify-content="flex-end"
                 if writing.canCreate
                   if writing.items.filter(item => item.parentID == writing.folderID).length == 0
-                    text (writing.folderID == none ? "Choose New notebook to start writing." : "Choose New notebook to write in this folder.") testId="start-hint" flex=1 min-width=220 font-size=17 font-weight=500 color="light-dark(#285348, #c1e5d4)" overflow-wrap="anywhere"
-                  button "New folder" testId="new-folder" press=present(writing.scope.visit, "folder") disabled=blocked appearance="none" min-height=48 min-width=124 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="light-dark(#285348, #c1e5d4)" background-color="light-dark(#e1ede6, #30463c)"
-                  button "New notebook" testId="new-notebook" press=present(writing.scope.visit, "notebook") disabled=blocked appearance="none" min-height=48 min-width=150 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="#ffffff" background-color="#285c50"
+                    text (writing.folderID == none ? "Choose New notebook to start writing." : "Choose New notebook to write in this folder.") testId="start-hint" flex=1 min-width=220 font-size=17 font-weight=500 color="light-dark(#913B26, #FFB499)" overflow-wrap="anywhere"
+                  button "New folder" testId="new-folder" press=present(writing.scope.visit, "folder") disabled=blocked appearance="none" min-height=48 min-width=124 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="light-dark(#913B26, #FFB499)" background-color="light-dark(#EEE6D7, #3D352C)"
+                  button "New notebook" testId="new-notebook" press=present(writing.scope.visit, "notebook") disabled=blocked appearance="none" min-height=48 min-width=150 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="#ffffff" background-color="#913B26"
                 else
-                  text placementHint role="status" testId="creation-pending" font-size=16 overflow-wrap="anywhere" color="light-dark(#285348, #c1e5d4)"
+                  text placementHint role="status" testId="creation-pending" font-size=16 overflow-wrap="anywhere" color="light-dark(#913B26, #FFB499)"
             NotebookLibraryWithFirstPage(firstPage=writing.firstPage, openFirstPage=enterFirst(writing.scope.visit), canManage=false, items=writing.items, positions=writing.positions, recentID=writing.recentID, folderID=writing.folderID, browse=browse(writing.scope.visit), openNotebook=enter(writing.scope.visit), createNotebook=unavailableFolder, createFolder=unavailableFolder, renameItem=unavailableItem, moveItem=unavailableItem)
         else if writing.ready
           row gap=6 align-items="center" flex-wrap="wrap" padding="4px 8px" flex-shrink=0 testId="page-controls"
