@@ -12,9 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 UDID = "00000000-1111222233334444"
 DEMO = "com.lukebrevoort.folio.ipaddemo"
 PIN = "26396c4acb2ac22328b0f72f84af28f460e73c75"
-FILES = ("app.contract", "toolbar.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
-         "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
-         "Storage/Sources/FolioStorage/PageStore.swift")
+FILES = ("app.contract", "toolbar.contract", "pages-organizer.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
+         "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift", "modules/apple/PageThumbnails.swift",
+         "Storage/Sources/FolioStorage/PageStore.swift", "library.contract",
+         "modules/apple/NotebookActivation.swift", "modules/apple/CatalogBook.swift",
+         "Viewport/PaperViewport.swift", "Viewport/PageSwipe.swift",
+         "Viewport/Navigation/NotebookNavigation.swift", "FolioLibrary/Sources/FolioLibrary/LibraryStore.swift",
+         "FolioLibrary/Sources/FolioLibrary/LibraryPlacement.swift", "NotebookPages/Sources/NotebookPages/NotebookPages.swift",
+         "NotebookPages/Sources/NotebookPages/CatalogCreation.swift")
 
 
 def ipad(udid=UDID, name="Test tablet", *, kind="physical", model="iPad Air", paired="paired", tunnel="connected"):
@@ -91,14 +96,15 @@ else:
 
 
 class DirectIPad(unittest.TestCase):
-    def invoke(self, *args, devices=None, **overrides):
+    def invoke(self, *args, devices=None, missing=None, **overrides):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = Path(tmp.name) / "folder with spaces"
         tools = d/"tools"
         for path in (tools, d/"scripts", d/"exact", d/"tmp",d/"verification"):
             path.mkdir(parents=True)
-        for rel in (*FILES, "scripts/run-ios.sh"):
+        for rel in (*FILES, "scripts/run-ios.sh", "scripts/ios_inputs.py"):
+            if rel == missing: continue
             (d/rel).parent.mkdir(exist_ok=True, parents=True)
             shutil.copy(ROOT/rel,d/rel)
         if (ROOT/"scripts/ipad.py").exists():
@@ -130,6 +136,15 @@ exec "$PY" "$@"
         self.assertNotIn("Test tablet",p.stdout+p.stderr)
         return d,p,trace.read_text().splitlines()
 
+    def test_missing_input_never_reaches_host_or_native(self):
+        for rel in FILES:
+            for mode in (("--ipad",UDID), ("--build-only",)):
+                with self.subTest(missing=rel, mode=mode[0]):
+                    _,p,calls=self.invoke(*mode, missing=rel)
+                    self.assertEqual(calls, [], p.stderr)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertIn(rel, p.stderr)
+
     def test_physical_target_and_isolated_staging(self):
         d,p,calls=self.invoke("--ipad",UDID,devices=[ipad("11111111-5555666677778888"),ipad()])
         self.assertEqual(p.returncode,0,p.stderr)
@@ -146,8 +161,21 @@ exec "$PY" "$@"
         self.assertEqual((d/"app.json").read_bytes(),(ROOT/"app.json").read_bytes())
         for rel in FILES:
             if rel != "app.json":
-                dst="modules/apple/PageStore.swift" if rel.startswith("Storage/") else rel
+                dst="modules/apple/"+Path(rel).name if rel.endswith(".swift") else rel
                 self.assertEqual((stage/dst).read_bytes(),(ROOT/rel).read_bytes())
+
+    def test_both_wrappers_stage_the_same_sources(self):
+        for mode in (("--ipad", UDID), ("--build-only",)):
+            d,p,calls = self.invoke(*mode)
+            self.assertEqual(p.returncode, 0 if mode[0] == "--ipad" else 42, p.stderr)
+            self.assertEqual(calls[0], "health")
+            stage = next((d/"tmp").rglob("app.json")).parent if mode[0] == "--ipad" else d/".exact/folio-ios"
+            swift = [Path(r).name for r in FILES if r.endswith(".swift")]
+            self.assertEqual(sorted(swift), sorted(f.name for f in (stage/"modules/apple").rglob("*.swift")))
+            for rel in FILES:
+                if rel == "app.json" and mode[0] == "--ipad": continue
+                dst = "modules/apple/"+Path(rel).name if rel.endswith(".swift") else rel
+                self.assertEqual((stage/dst).read_bytes(), (ROOT/rel).read_bytes())
 
     def test_helper_refuses_the_repository_as_a_device_stage(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -47,4 +47,4 @@ component ReadOnlyWriterPages
     else if not current
       text "The notebook changed. Reopen Pages." role="status" testId="pages-stale"
     else
-      PagesOrganizer(catalog=catalog, openPage=choose, addPage=refuseDestination, importPages=refuseDestination, exportPages=refuseBatch, requestTrashConfirmation=refuseBatch)
+      PagesOrganizer(catalog=catalog, previews=[], openPage=choose, addPage=refuseDestination, importPages=refuseDestination, exportPages=refuseBatch, requestTrashConfirmation=refuseBatch)

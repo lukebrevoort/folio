@@ -10,6 +10,17 @@ shape PageCatalog
   canExport: bool
   canTrash: bool
 
+// Only the shared writer supplies these. A missing or refused preview may
+// never be substituted with a blank page or another notebook's ink.
+shape PagePreview
+  book: string
+  page: string
+  revision: string
+  image: string
+  blank: bool
+
+fn hasPageImage(images: PagePreview[], book: string, id: string): bool = images.filter(p => p.page == id).length == 1 and images.filter(p => p.book == book and p.page == id and p.revision != "" and ((p.blank and p.image == "") or (not p.blank and p.image.startsWith("data:image/png;base64,")))).length == 1
+
 shape PageBatch
   notebookID: string
   membershipRevision: number
@@ -22,6 +33,7 @@ shape PageDestination
 component PagesOrganizer
   props
     catalog: PageCatalog
+    previews: PagePreview[]
     openPage: action
     addPage: action
     importPages: action
@@ -39,11 +51,12 @@ component PagesOrganizer
       text "Pages are unavailable. Refresh this notebook." role="status" testId="invalid-pages"
     else
       for session in [`${catalog.notebookID}:${catalog.membershipRevision}:${permissions}`] key=session
-        PageGrid(catalog=catalog, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=requestTrashConfirmation)
+        PageGrid(catalog=catalog, previews=previews, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=requestTrashConfirmation)
 
 component PageGrid
   props
     catalog: PageCatalog
+    previews: PagePreview[]
     openPage: action
     addPage: action
     importPages: action
@@ -80,7 +93,7 @@ component PageGrid
       picked = all ? [] : ids
 
   action tapPage(id: string)
-    if ids.includes(id)
+    if ids.includes(id) and (previews.length == 0 or hasPageImage(previews, catalog.notebookID, id))
       if active
         picked = ordered.includes(id) ? ordered.filter(p => p != id) : ordered.concat([id])
       else
@@ -147,14 +160,25 @@ component PageGrid
         scroll flex=1 min-height=0 testId="page-scroll"
           view display="grid" grid-template-columns="repeat(auto-fill, minmax(124px, 1fr))" gap=12 padding=16 width="100%" box-sizing="border-box" testId="page-grid"
             for id, index in ids key=id
-              button press=tapPage(id) testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? some(ordered.includes(id)) : none) aria-current=(not active and catalog.currentID == some(id) ? "page" : "false") appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
-                column width=80 height=100 align-items="center" justify-content="center" gap=8 background-color="light-dark(#fffefa, #303b36)" border="1px solid -exact-separator" border-radius=5
-                  if active
-                    text (ordered.includes(id) ? "✓" : "○") testId=`mark-${id}` font-size=23 color="light-dark(#285348, #c1e5d4)"
-                  else if catalog.currentID == some(id)
-                    text "Current" testId="current-page" font-size=14 color="light-dark(#285348, #c1e5d4)"
-                  column gap=6
-                    view width=46 height=2 background-color="light-dark(#d9ded7, #56645d)"
-                    view width=46 height=2 background-color="light-dark(#d9ded7, #56645d)"
-                    view width=30 height=2 background-color="light-dark(#d9ded7, #56645d)"
-                text `Page ${index + 1}` font-size=16 testId=`label-${id}` color="light-dark(#23372f, #eff5ee)"
+              if previews.length == 0 or previews.map(p => p.page).includes(id)
+                button press=tapPage(id) disabled=(previews.length > 0 and not hasPageImage(previews, catalog.notebookID, id)) testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? some(ordered.includes(id)) : none) aria-current=(not active and catalog.currentID == some(id) ? "page" : "false") appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
+                  column width=80 height=100 align-items="center" justify-content="center" gap=8 background-color="light-dark(#fffefa, #303b36)" border="1px solid -exact-separator" border-radius=5
+                    if previews.length > 0
+                      if hasPageImage(previews, catalog.notebookID, id)
+                        for preview in previews.filter(p => p.book == catalog.notebookID and p.page == id) key=`${preview.book}:${preview.page}:${preview.revision}`
+                          if preview.blank
+                            text "Blank" font-size=13 testId=`blank-${id}` color="light-dark(#58615a, #b8c5bb)"
+                          else
+                            image preview.image width=74 height=94 object-fit="contain" aria-hidden=true testId=`ink-${id}`
+                      else
+                        text "Unavailable" font-size=12 testId=`unavailable-${id}`
+                    else
+                      if active
+                        text (ordered.includes(id) ? "✓" : "○") testId=`mark-${id}` font-size=23 color="light-dark(#285348, #c1e5d4)"
+                      else if catalog.currentID == some(id)
+                        text "Current" testId="current-page" font-size=14 color="light-dark(#285348, #c1e5d4)"
+                      column gap=6
+                        view width=46 height=2 background-color="light-dark(#d9ded7, #56645d)"
+                        view width=46 height=2 background-color="light-dark(#d9ded7, #56645d)"
+                        view width=30 height=2 background-color="light-dark(#d9ded7, #56645d)"
+                  text `Page ${index + 1}` font-size=16 testId=`label-${id}` color="light-dark(#23372f, #eff5ee)"

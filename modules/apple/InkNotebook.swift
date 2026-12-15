@@ -56,6 +56,11 @@ final class InkNotebook {
     private var index: Index
     private let writeIndex: (Data, URL) throws -> Void
     var active: UUID? { index.active }
+    var orderedIDs: [UUID] { index.order }
+    var tool: PenSettings { index.tool }
+    var referencedPageIDs: Set<UUID> {
+        Set(index.order + [index.active, index.pendingCreation].compactMap { $0 })
+    }
 
     init(directory: URL, writeIndex: @escaping (Data, URL) throws -> Void = {
         try $0.write(to: $1, options: .atomic)
@@ -82,7 +87,7 @@ final class InkNotebook {
         if next != index { try save(next) }
     }
 
-    func create(blank: Data) async throws {
+    func create(blank: Data, current: () -> Bool = { true }) async throws {
         try ensureSaved()
         let id = index.pendingCreation ?? UUID()
         if index.pendingCreation == nil {
@@ -91,6 +96,9 @@ final class InkNotebook {
             try save(reserved)
         }
         try await pages.prepareCreation(id: id, archive: blank)
+        // Keep any reserved ID for a fresh retry if the canvas changed
+        // while preparing the archive. Do not publish a stale selection.
+        guard current() else { throw InkNotebookError.unsavedInk }
         try ensureSaved()
         var next = index
         next.order.append(id)

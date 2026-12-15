@@ -107,7 +107,10 @@ class Runner(unittest.TestCase):
             d = Path(tmp)
             for folder in ("bin", "scripts", "verification", "exact"):
                 (d/folder).mkdir()
-            for rel in ("scripts/run-ios.sh", "verification/simulator_host.py"):
+            import runpy
+            INPUTS = runpy.run_path(str(ROOT/"scripts/ios_inputs.py"))["INPUTS"]
+            for rel in ("scripts/run-ios.sh", "scripts/ios_inputs.py", "verification/simulator_host.py", *INPUTS):
+                (d/rel).parent.mkdir(exist_ok=True, parents=True)
                 shutil.copy(ROOT/rel, d/rel)
             (d/"probe.py").write_text(PROBE)
             trace = d/"calls"
@@ -116,7 +119,7 @@ class Runner(unittest.TestCase):
                 p = d/"bin"/name
                 p.write_text("#!/bin/bash\n" + code + "\n")
                 p.chmod(0o700)
-            stub("python3", '[[ $1 == -I && $2 == -B ]] || exit 99\nexec "$PY" -I -B probe.py "$3"')
+            stub("python3", '[[ $1 == -I && $2 == -B ]] || exit 99\n[[ $3 != */scripts/ios_inputs.py ]] || exec "$PY" "$@"\nexec "$PY" -I -B probe.py "$3"')
             # Never put a general shell on the closed PATH. Trace even refused calls.
             stub("bash", """
 echo bash >> "$TRACE"

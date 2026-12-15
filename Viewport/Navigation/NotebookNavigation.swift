@@ -1,6 +1,34 @@
 import Foundation
 
-/// One owner for the existing notebook's mounted selection, inside the writer's input fence.
+/// Only the selection interface is shared. Catalog books publish via NotebookPages.
+@MainActor
+protocol NavigationBook: AnyObject {
+    var active: UUID? { get }
+    var pages: InkPages { get }
+    var orderedIDs: [UUID] { get }
+    var paperSession: UUID { get }
+    func selectForNavigation(_ id: UUID, current: () -> Bool) async throws
+    func requestAppend(edit: NotebookNavigation.Edit?, revision: UInt64,
+                       needsSave: Bool) async throws -> NotebookNavigation.Append
+}
+extension InkNotebook: NavigationBook {
+    func selectForNavigation(_ id: UUID, current: () -> Bool) async throws {
+        guard current() else { throw InkNotebookError.unsavedInk }
+        let previous = paperSession
+        try select(id)
+        if paperSession == previous { renewPaperSession() }
+    }
+
+    func requestAppend(edit: NotebookNavigation.Edit?, revision: UInt64,
+                       needsSave: Bool) async throws -> NotebookNavigation.Append {
+        .init(refuse: {}, publish: { [self] _, _, current in
+            guard current() else { throw InkNotebookError.unsavedInk }
+            try await create(blank: Data(), current: current)
+        })
+    }
+}
+
+/// One owner for the mounted selection, inside the writer's input fence.
 /// The writer supplies live state, its existing save queue and its drawing decoder.
 @MainActor
 final class NotebookNavigation {
@@ -10,8 +38,15 @@ final class NotebookNavigation {
         var pageID: UUID { original.pageID }
     }
 
+    // The request is captured once at release. Only a matching creation
+    // decision gets the publisher, even if a save completes after cancellation.
+    struct Append {
+        let refuse: @MainActor () async -> Void
+        let publish: @MainActor (Edit?, UInt64, () -> Bool) async throws -> Void
+    }
+
     typealias Swipe = PageSwipe<Edit>
-    struct Grid: Equatable { fileprivate let id = UUID() }
+    struct Grid: Equatable { let id = UUID() }
     enum Refusal: Equatable { case save, stale, unavailable }
     enum Reply: Equatable {
         case ignored
@@ -20,12 +55,12 @@ final class NotebookNavigation {
         case reconcile // No more requests until the owner reloads the authoritative notebook.
     }
 
-    typealias Current = @MainActor () -> (InkNotebook, Swipe.Context)?
+    typealias Current = @MainActor () -> (any NavigationBook, Swipe.Context)?
     typealias Save = @MainActor (Edit) async throws -> Edit?
     private let live: Current
     private let save: Save
     private let decode: @MainActor (Data) throws -> Void
-    private let book: InkNotebook
+    private let book: any NavigationBook
     private let session, source, activation: UUID
     private let order: [UUID]
     private let swipe = Swipe(allowCreation: true)
@@ -37,10 +72,10 @@ final class NotebookNavigation {
     // A second surface must wait for detach or acknowledgment. Keep an uncertain
     // write blocked for this exact notebook object, even if its surface goes away.
     private final class Gate {
-        weak var book: InkNotebook?
+        weak var book: (any NavigationBook)?
         weak var owner: NotebookNavigation?
         var uncertain = false
-        init(_ book: InkNotebook) { self.book = book }
+        init(_ book: any NavigationBook) { self.book = book }
     }
     private static var gates: [ObjectIdentifier: Gate] = [:]
     private let gate: Gate
@@ -68,10 +103,9 @@ final class NotebookNavigation {
         gate.owner = self
     }
 
-    private static func order(in book: InkNotebook) -> [UUID]? {
-        guard let rows = book.state(saving: false)["pages"] as? [[String: String]] else { return nil }
-        let ids = rows.compactMap { $0["id"].flatMap(UUID.init(uuidString:)) }
-        return Set(ids).count == rows.count ? ids : nil
+    private static func order(in book: any NavigationBook) -> [UUID]? {
+        let ids = book.orderedIDs
+        return Set(ids).count == ids.count ? ids : nil
     }
 
     private struct State {
@@ -153,26 +187,50 @@ final class NotebookNavigation {
         }
         let request = generation
         var decision = swipe.release(token, at: point, singleDirectFinger: singleDirectFinger, in: state.context)
+        var append: Append?
+        if swipe.pendingAppend(token) {
+            let captured: Edit?
+            let needsSave: Bool
+            switch state.context.ink {
+            case .saved(let latest): captured = latest; needsSave = false
+            case .needsCommit(let draft): captured = draft; needsSave = true
+            case .blocked: return .refused(.save)
+            }
+            do {
+                append = try await book.requestAppend(edit: captured, revision: state.revision, needsSave: needsSave)
+            } catch {
+                swipe.cancel(token)
+                swipe.finishCreation(token, published: false)
+                return .refused(.stale)
+            }
+        }
         if case .requestCommit(let edit) = decision {
-            guard let saved = await commit(edit, after: state.revision, during: request) else {
+            guard generation == request, !Task.isCancelled,
+                  let saved = await commit(edit, after: state.revision, during: request) else {
+                await append?.refuse()
                 swipe.cancel(token)
                 return generation == request ? .refused(.save) : .ignored
             }
             state = saved
             decision = swipe.complete(token, committed: edit, in: saved.context)
         }
+        if append != nil, !swipe.pendingAppend(token) {
+            await append?.refuse()
+            return .ignored
+        }
         switch decision {
         case .open(let id):
             return await open(id, revision: nil, from: state, during: request)
         case .requestCreation(let after, let issued):
-            guard after == source, order.last == source, issued == token,
-                  valid(state, during: request) else {
+            guard let append, after == source, order.last == source, issued == token,
+                  case .saved(let edit) = state.context.ink, valid(state, during: request) else {
+                await append?.refuse()
                 swipe.finishCreation(issued, published: false)
                 return .refused(.stale)
             }
-            // The public decoder accepts empty Data as a blank drawing.
-            do { try await book.create(blank: Data()) }
-            catch { return uncertain() }
+            do {
+                try await append.publish(edit, state.revision, { self.valid(state, during: request) })
+            } catch { return uncertain() }
             guard let added = book.active, !order.contains(added), Self.order(in: book) == order + [added],
                   let blank = book.pages.snapshot(for: added), blank.archive.isEmpty, blank.revision == 0,
                   book.pages.pendingPageIDs.isEmpty else { return uncertain() }
@@ -249,7 +307,7 @@ final class NotebookNavigation {
               book.pages.snapshot(for: id)?.revision == target.revision else {
             return generation == request ? .refused(.stale) : .ignored
         }
-        do { try book.select(id) }
+        do { try await book.selectForNavigation(id, current: { self.valid(saved, during: request) }) }
         catch { return uncertain() }
         guard book.active == id else { return uncertain() }
         return acknowledge(id, during: request)

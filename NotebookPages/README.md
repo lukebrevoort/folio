@@ -47,6 +47,20 @@ A new notebook starts empty. Use the reservation protocol below for a separate f
 
 The library lock, private append path and actor guard serialize publication. A catalog failure leaves the reserved archive unlisted. No distributed transaction or second copy of ink is needed. Unexpected owner, bytes, revision or malformed state require explicit recovery. No destructive repair is attempted. Archive and catalog atomic writes protect individual replacements. This does not promise power-loss durability.
 
+## Publishing a blank from the final page
+
+Use one `NotebookPages` actor. Only a fresh, admitted forward swipe in the writer can request a blank. Opening the first page, resuming a book and viewing a creation receipt have no such effect. Keep first-page creation on its existing route.
+
+1. On the serialized writer queue, call `openVisit(in:pageID:order:)` with the validated catalog selection. Give Ink **that same** `visit.store` instead of opening its directory again. Use `visit.id` for the swipe session. On departure, stop new input, drain outstanding work and call `detach(_:)`. If busy, wait for the operation to settle before replacing the visit.
+2. Keep the original edit in a value conforming to `CatalogSwipeEdit` and `PageSwipeEdit`. Capture its notebook, page and visit at creation. Equality must include the exact edit identity. On the final page only, pair one `requestBlank(in:after:edit:revision:needsSave:)` with the admitted swipe token. Use the source revision at release. Keep the input fence through publication. Creating this request writes nothing.
+3. For a dirty source, commit the original edit on the same queue. Require the exact live Ink acknowledgment, a newer stored revision and no pending replacement. For a clean source use its unchanged revision. Only the matching `.requestCreation` from `PageSwipe` permits `publishBlank(_:in:savedEdit:savedRevision:)`. Consume a refusal with a nil revision. A subsequent save cannot revive the old swipe. The publisher checks stored revision and identity. Only the host can prove the canvas has no newer draft.
+4. On success, check the returned `PublishedBlank.visitID` and `order`, acknowledge the same gesture once, and activate `ticket.pageID` with a fresh visit. Delivery owns the reading position. A disk `PageCreation` cannot substitute for this acknowledgment.
+5. On uncertainty, block further turns and compare the authoritative catalog with `lastCreation()`. A published ID is already attached. For a known unpublished attempt use `recoverBlank(_:in:following:savedRevision:)` with the original ticket, prior order and confirmed source revision. Use the same source visit or a freshly validated binding after restart. Never infer the prior order or the user's intent from the two-UUID receipt. If those observations are unavailable, stop for explicit recovery. Never reserve again to resolve a lost reply.
+
+**Mount prerequisite.** Inject `visit.store` at catalog writer construction. The directory-only `InkPages` initializer would contend for the same writer. Keep the queue exclusive from the final capture until the visit has changed. A prepared but uncommitted save cannot be seen by `PageStore.load`, and releasing a visit does not revoke previously issued store saves. If the host cannot confirm the exact edit and drain pending work, refuse the turn.
+
+Run `bash NotebookPages/SwipeCheck/run.sh` for a portable replay with the real fitted-page policy and temporary synthetic files. Separate processes verify both publication and interrupted attachment. This check exercises no UI, PencilKit callbacks or reading-position persistence.
+
 ## Verification
 
 Run `bash NotebookPages/check.sh` and `bash NotebookPages/check.sh -c release`. On Linux the script changes only the Darwin import to Glibc in a temporary copy of PageStore. On Apple platforms it uses the original sources. Tests reopen actors at deterministic interruption points, force real filesystem failures and compare bytes. Native PencilKit decoding, process termination and Exact integration require separate device checks.

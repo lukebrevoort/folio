@@ -13,7 +13,7 @@ final class InkPages {
 
     struct Edit: Equatable {
         let pageID: UUID
-        fileprivate let id = UUID()
+        let id = UUID()
     }
 
     private struct Draft {
@@ -25,6 +25,7 @@ final class InkPages {
         var archive: Data
         var revision: UInt64
         var pending: Draft?
+        var lastSave: (edit: Edit, revision: UInt64)?
         var undo: [Data] = []
         var redo: [Data] = []
 
@@ -52,6 +53,24 @@ final class InkPages {
         store = try PageStore(directory: directory)
     }
 
+    init(store: PageStore) {
+        self.store = store
+    }
+
+    func pendingEdit(on id: UUID) -> Edit? { pages[id]?.pending?.edit }
+
+    /// Read through this writer's lock. Never admit grid-only drawings to
+    /// editing history or substitute the cached drawing for a missing file.
+    func committedPage(_ id: UUID) async throws -> StoredPage {
+        let stored = try await store.load(id)
+        if let page = pages[id] {
+            guard page.pending == nil, page.revision == stored.revision, page.archive == stored.ink else {
+                throw PageStoreError.invalidRecord
+            }
+        }
+        return stored
+    }
+
     func create(archive: Data) async throws -> UUID {
         let stored = try await store.create(ink: archive)
         pages[stored.id] = Page(stored)
@@ -77,6 +96,14 @@ final class InkPages {
     }
 
     func snapshot(for id: UUID) -> Snapshot? { pages[id]?.snapshot }
+
+    /// Only the latest committed edit in this writer can acknowledge a save.
+    /// A reopened page has no receipt. The caller still owns selection and visit checks.
+    func savedRevision(for edit: Edit) -> UInt64? {
+        guard let page = pages[edit.pageID], page.pending == nil,
+              let saved = page.lastSave, saved.edit == edit, saved.revision == page.revision else { return nil }
+        return saved.revision
+    }
 
     func replace(_ archive: Data, on id: UUID) -> Edit? {
         guard var page = pages[id], page.archive != archive else { return nil }
@@ -119,7 +146,10 @@ final class InkPages {
         }
         guard try await store.commit(save), var current = pages[id] else { return false }
         current.revision = save.revision
-        if current.pending?.edit == edit { current.pending = nil }
+        if current.pending?.edit == edit {
+            current.lastSave = (edit, save.revision)
+            current.pending = nil
+        }
         pages[id] = current
         return true
     }

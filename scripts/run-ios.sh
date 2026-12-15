@@ -19,6 +19,7 @@ esac
 runner=${BASH_SOURCE[0]}
 [[ $runner == */* ]] || runner="./$runner"
 root=$(cd -- "${runner%/*}/.." && pwd -P)
+python3 -I -B "$root/scripts/ios_inputs.py" --check
 # Keep the resource guard for both native builds. Even build-only can probe a Simulator.
 python3 -I -B "$root/verification/simulator_host.py"
 exact=$(cd -- "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout.}" && pwd -P)
@@ -38,11 +39,7 @@ if [[ $mode == --ipad ]]; then
 else
   stage="$root/.exact/folio-ios"
 fi
-mkdir -p "$stage/modules/apple" "$stage/assets"
-cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
-cp "$root/assets/folio-app-icon.png" "$stage/assets/"
-cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
-cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
+python3 -I -B "$root/scripts/ios_inputs.py" --stage "$stage"
 
 if [[ $mode == --ipad ]]; then
   export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0

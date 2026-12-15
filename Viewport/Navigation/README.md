@@ -1,6 +1,6 @@
 # One page turn per acknowledged request
 
-`NotebookNavigation` consumes the opt-in [page swipe policy](../PageSwipe.md) for the existing `InkNotebook`. It is an isolated Swift adapter. The app, Exact grid and `WriterViewport` are unchanged. Do not pass a Library catalog notebook or its files here. Catalog creation uses the separate [NotebookPages](../../NotebookPages) reservation API.
+`NotebookNavigation` consumes the opt-in [page swipe policy](../PageSwipe.md). The [writer bridge](../../tests/activation) uses its ticketed page selection. The Swift `NavigationBook` interface keeps legacy and catalog storage separate. Only the catalog writer may create catalog pages, through the [NotebookPages](../../NotebookPages) reservation API. The mounted #30 grid reads committed previews through the active writer. Its synthetic Linux checks cover ticket and file identity. Native thumbnail rendering and a direct swipe gesture remain unverified.
 
 ## Delivery handoff
 

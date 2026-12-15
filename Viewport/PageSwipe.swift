@@ -176,6 +176,16 @@ final class PageSwipe<Edit: PageSwipeEdit> {
         }
     }
 
+    /// Query the admitted destination without interpreting gesture direction again.
+    /// This never authorizes a write. Only requestCreation can do that.
+    func pendingAppend(_ token: Token) -> Bool {
+        guard let current = pending, current.token == token else { return false }
+        switch current.phase {
+        case .awaitingCommit(.append), .creating: return true
+        default: return false
+        }
+    }
+
     /// Report false only for a definite refusal. Keep uncertain outcomes blocked.
     func finishCreation(_ token: Token, published: Bool) {
         guard let current = pending, current.token == token, case .creating = current.phase else { return }

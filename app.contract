@@ -1,4 +1,6 @@
-use PaperToolbar from "./toolbar.contract"
+use LibraryItem, ReadingPosition, FirstPageOffer, NotebookLibraryWithFirstPage, canOpenLibraryPage, firstPageTarget, libraryLocation from "./library.contract"
+use WriterHistory, WriterPalette from "./toolbar.contract"
+use PagesOrganizer, PagePreview, PageCatalog, PageDestination, PageBatch, hasPageImage from "./pages-organizer.contract"
 
 shape HostPage
   platform: string
@@ -6,6 +8,15 @@ shape HostPage
 shape Page
   id: string
   title: string
+  revision: string
+
+shape WritingScope
+  book: string
+  page: string
+  visit: string
+  revision: string
+  edit: string
+  grid: string
 
 shape PenSettings
   color: string
@@ -15,10 +26,27 @@ shape PenSettings
 
 shape WritingState
   ready: bool
+  inLibrary: bool
+  canCreate: bool
+  draftKind: string
+  folderID: option<string>
+  folderPath: string[]
+  items: LibraryItem[]
+  positions: ReadingPosition[]
+  recentID: option<string>
+  firstPage: option<FirstPageOffer>
+  scope: WritingScope
+  recovery: bool
   canvasMounted: bool
   visibleStrokeCount: number
   error: string
   pages: Page[]
+  previews: PagePreview[]
+  previewStart: number
+  canvasVisit: string
+  ticket: string
+  erasing: bool
+  rtl: bool
   active: string
   tool: PenSettings
   dirty: bool
@@ -31,82 +59,172 @@ shape WriteReply
   error: string
 
 component Folio
-  state showingPages = false
+  state name = ""
   resource host = exactPage() as shape HostPage
   resource writing = writingState(host.platform) as shape WritingState else empty()
   mutation operation as shape WriteReply refreshes writing
-  derive blocked = pending(operation) or pending(writing) or not writing.ready
+  derive waiting = pending(operation) or pending(writing) or not writing.ready
+  derive blocked = waiting or writing.recovery
+  derive showingPages = writing.scope.grid != ""
+  derive busy = blocked or writing.dirty or not writing.canvasMounted
+  derive controlsBlocked = busy or showingPages or writing.failed or writing.ticket == "" or writing.canvasVisit == ""
+  derive actionScope = controlsBlocked ? "" : writing.ticket
+  derive undoBlocked = controlsBlocked or not writing.canUndo
+  derive redoBlocked = controlsBlocked or not writing.canRedo
+  derive catalog = PageCatalog(notebookID=writing.scope.book, membershipRevision=writing.pages.length, pageIDs=writing.pages.map(p => p.id), currentID=some(writing.active), canAdd=false, canImport=false, canExport=false, canTrash=false)
   derive error = match operation { case some(reply) => reply.error, case none => "" }
+  derive location = match first(writing.items.filter(item => some(item.id) == writing.folderID and item.kind == "folder")) { case some(item) => item.title, case none => "Library" }
+  derive pendingBook = match writing.firstPage { case some(offer) => offer.notebookID, case none => "" }
+  derive placementHint = match first(writing.items.filter(item => item.id == pendingBook)) { case some(item) => `Open “${item.title}” in ${libraryLocation(writing.items, item)} to finish its first page.`, case none => "Creation is unavailable until the last change is resolved." }
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
-
-  action togglePages
-    showingPages = not showingPages
 
   action refreshWriting
     refresh writing
 
-  action run(op: string, page: string)
-    if not blocked
-      send operation = write(op, page, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents)
+  action browse(visit: string, id: option<string>)
+    if writing.inLibrary and not blocked and visit == writing.scope.visit and writing.draftKind == ""
+      let destination = match id { case some(value) => value, case none => "" }
+      send operation = catalogAction("browse", "", destination, "", writing.folderPath, writing.scope)
 
-  action openPage(id: string)
-    showingPages = false
-    run("openPage", id)
+  action present(visit: string, kind: string)
+    if writing.inLibrary and not blocked and visit == writing.scope.visit and writing.canCreate and writing.draftKind == ""
+      name = ""
+      send operation = catalogAction("begin", kind, "", "", writing.folderPath, writing.scope)
 
-  action chooseColor(color: string)
-    if not blocked
+  action editName(visit: string, value: string)
+    if writing.inLibrary and visit == writing.scope.visit and writing.draftKind != "" and not blocked
+      name = value
+
+  action finishSheet(visit: string, submit: bool)
+    if writing.inLibrary and visit == writing.scope.visit and writing.draftKind != "" and not blocked and (not submit or name.trim() != "")
+      send operation = catalogAction(submit ? "submit" : "cancel", writing.draftKind, "", submit ? name.trim() : "", writing.folderPath, writing.scope)
+
+  action unavailableFolder(id: option<string>)
+    if false
+      refresh writing
+
+  action unavailableItem(id: string)
+    if false
+      refresh writing
+
+  action enter(visit: string, id: string, requested: option<string>)
+    if writing.inLibrary and not blocked and visit == writing.scope.visit and writing.draftKind == "" and canOpenLibraryPage(writing.items, writing.positions, id, requested)
+      let page = match requested { case some(value) => value, case none => "" }
+      send operation = write("openNotebook", id, page, "", writing.scope, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents, "", false)
+
+  action enterFirst(visit: string, id: string, requested: option<string>)
+    let offered = match writing.firstPage { case some(value) => value.notebookID == id and value.pageID == requested, case none => false }
+    if writing.inLibrary and not blocked and visit == writing.scope.visit and writing.draftKind == "" and offered and firstPageTarget(writing.items, writing.positions, writing.recentID, writing.firstPage) == some(id)
+      let page = match requested { case some(value) => value, case none => "" }
+      send operation = write("openFirstPage", id, page, "", writing.scope, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents, "", false)
+
+  action run(op: string, page: string, revision: string)
+    if not waiting and not writing.inLibrary and (op == "retry" or not writing.recovery)
+      send operation = write(op, writing.scope.book, page, revision, writing.scope, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents, "", false)
+
+  action togglePages
+    run(showingPages ? "dismissPages" : "showPages", writing.active, "")
+
+  // Capture the displayed grid even when a later presentation has the same IDs.
+  action choosePage(grid: string, book: string, id: string)
+    if not busy and showingPages and grid == writing.scope.grid and book == writing.scope.book and hasPageImage(writing.previews, book, id)
+      let revision = writing.previews.filter(p => p.book == book and p.page == id).map(p => p.revision).join("")
+      if writing.pages.filter(p => p.id == id and p.revision == revision).length == 1
+        run("openPage", id, revision)
+
+  action moveGrid(grid: string, op: string)
+    if not busy and showingPages and grid == writing.scope.grid
+      run(op, writing.active, "")
+
+  action unavailableImport(target: PageDestination)
+    if false
+      refresh writing
+
+  action unavailableBatch(batch: PageBatch)
+    if false
+      refresh writing
+
+  action control(op: string, ticket: string)
+    if not controlsBlocked and ticket == writing.ticket and (op != "undo" or not undoBlocked) and (op != "redo" or not redoBlocked)
+      send operation = write(op, writing.scope.book, writing.active, "", writing.scope, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents, ticket, false)
+
+  action selectColor(favorite: bool, ticket: string, color: string)
+    if not controlsBlocked and ticket == writing.ticket
       let old = writing.tool
       let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
-      send operation = write("saveTool", writing.active, color, old.width, old.custom, recents)
+      let custom = favorite ? [color].concat(old.custom.filter(c => c != color)) : old.custom
+      send operation = write("saveTool", writing.scope.book, writing.active, "", writing.scope, color, old.width, custom, recents, ticket, false)
 
-  action addFavorite(color: string)
-    if not blocked
+  action chooseWidth(ticket: string, width: number)
+    if not controlsBlocked and ticket == writing.ticket
       let old = writing.tool
-      let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
-      let custom = [color].concat(old.custom.filter(c => c != color))
-      send operation = write("saveTool", writing.active, color, old.width, custom, recents)
-
-  action chooseWidth(width: number)
-    if not blocked
-      let old = writing.tool
-      send operation = write("saveTool", writing.active, old.color, max(1, min(10, width)), old.custom, old.recents)
+      send operation = write("saveTool", writing.scope.book, writing.active, "", writing.scope, old.color, max(1, min(10, width)), old.custom, old.recents, ticket, writing.erasing)
 
   view
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
-        row gap=4 align-items="center" flex-wrap="wrap" padding=4 testId="page-controls"
-          button press=togglePages disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="pages"
-            text (activeTitle == "" ? "Pages" : activeTitle)
-          button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page"
-            text "New page"
-          button press=run("undo", writing.active) disabled=(blocked or not writing.canUndo) min-width=44 min-height=44 testId="undo"
-            text "Undo"
-          button press=run("redo", writing.active) disabled=(blocked or not writing.canRedo) min-width=44 min-height=44 testId="redo"
-            text "Redo"
-        if writing.ready
-          PaperToolbar(color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, disabled=blocked, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
-        if showingPages
-          scroll max-height=180 testId="page-list"
-            column
-              for page in writing.pages key=page.id
-                button press=openPage(page.id) disabled=(blocked or writing.failed) min-height=44 testId=`open-page-${page.id}`
-                  text page.title
-        if writing.ready
-          if writing.failed
-            row align-items="center" gap=8
-              text "Unsaved ink. Retry before switching pages." testId="unsaved-ink"
-              button press=run("retry", writing.active) disabled=blocked min-height=44 testId="retry-save"
-                text "Retry save"
-          else if writing.dirty
-            text "Saving…" testId="saving"
+        if writing.ready and writing.inLibrary
+          if writing.draftKind != ""
+            scroll flex=1 width="100%" min-height=0 background-color="light-dark(#f7f6f1, #202623)"
+              column width="100%" max-width=520 margin="0 auto" padding="56px 20px" box-sizing="border-box"
+                column gap=18 padding=24 background-color="light-dark(#ffffff, #314139)" border-radius=20 testId="creation-sheet"
+                  column gap=6
+                    text (writing.draftKind == "folder" ? "New folder" : "New notebook") role="heading" font-size=26 font-weight=700 color="light-dark(#23372f, #eff5ee)"
+                    text `In ${location}` testId="creation-location" color="light-dark(#486257, #c1e5d4)" font-size=17 overflow-wrap="anywhere"
+                  column gap=8
+                    text (writing.draftKind == "folder" ? "Folder name" : "Notebook name") testId="creation-label" font-size=16 font-weight=600 color="light-dark(#23372f, #eff5ee)"
+                    input type="text" value=name input=editName(writing.scope.visit) aria-label=(writing.draftKind == "folder" ? "Folder name" : "Notebook name") testId="creation-name" autocorrect="off" spellcheck=false min-height=54 width="100%" box-sizing="border-box" font-size=18 padding=12 border-radius=12 border="1px solid light-dark(#68766c, #a6b8aa)" color="light-dark(#23372f, #eff5ee)" background-color="light-dark(#f7f6f1, #202623)"
+                  if failed(operation) or error != ""
+                    text (error == "" ? "Couldn’t create that item." : error) role="status" color="light-dark(#a73542, #ffacb6)" testId="creation-error" overflow-wrap="anywhere"
+                  row gap=12 align-items="center" justify-content="flex-end" flex-wrap="wrap"
+                    button "Cancel" press=finishSheet(writing.scope.visit, false) disabled=blocked testId="creation-cancel" appearance="none" min-width=86 min-height=48 font-size=17 color="light-dark(#285348, #c1e5d4)" background-color="transparent"
+                    button "Create" press=finishSheet(writing.scope.visit, true) disabled=(blocked or name.trim() == "") testId="creation-submit" appearance="none" min-width=104 min-height=48 font-size=17 font-weight=600 border-radius=24 color="#ffffff" background-color=(name.trim() == "" ? "#687873" : "#285c50")
+          else
+            column background-color="light-dark(#f7f6f1, #202623)" flex-shrink=0
+              row width="100%" max-width=980 margin="0 auto" padding="20px 20px 0" box-sizing="border-box" gap=10 align-items="center" flex-wrap="wrap" justify-content="flex-end"
+                if writing.canCreate
+                  button "New folder" testId="new-folder" press=present(writing.scope.visit, "folder") disabled=blocked appearance="none" min-height=48 min-width=124 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="light-dark(#285348, #c1e5d4)" background-color="light-dark(#e1ede6, #30463c)"
+                  button "New notebook" testId="new-notebook" press=present(writing.scope.visit, "notebook") disabled=blocked appearance="none" min-height=48 min-width=150 box-sizing="border-box" padding="8px 16px" border-radius=24 font-size=17 font-weight=600 color="#ffffff" background-color="#285c50"
+                else
+                  text placementHint role="status" testId="creation-pending" font-size=16 overflow-wrap="anywhere" color="light-dark(#285348, #c1e5d4)"
+            NotebookLibraryWithFirstPage(firstPage=writing.firstPage, openFirstPage=enterFirst(writing.scope.visit), canManage=false, items=writing.items, positions=writing.positions, recentID=writing.recentID, folderID=writing.folderID, browse=browse(writing.scope.visit), openNotebook=enter(writing.scope.visit), createNotebook=unavailableFolder, createFolder=unavailableFolder, renameItem=unavailableItem, moveItem=unavailableItem)
+        else if writing.ready
+          row gap=6 align-items="center" flex-wrap="wrap" padding="4px 8px" flex-shrink=0 testId="page-controls"
+            button "‹ Library" press=run("library", writing.active, "") disabled=(busy or showingPages) min-width=44 min-height=44 testId="back-library"
+            button press=togglePages disabled=busy min-width=44 min-height=44 testId="pages" aria-label=(showingPages ? "Done" : `Pages, ${activeTitle}`)
+              text (showingPages ? "Done" : activeTitle == "" ? "Pages" : activeTitle)
+            row role="status" testId="save-status" align-items="center" justify-content="center" gap=6 flex=1 min-height=44
+              if writing.recovery and not writing.failed
+                text "Reopen Folio to check the last page change." testId="recovery"
+              else if writing.failed
+                text "Unsaved ink. Retry before switching pages." testId="unsaved-ink" font-size="0.875rem"
+                button press=run("retry", writing.active, "") disabled=(waiting or not writing.canvasMounted) min-height=44 testId="retry-save"
+                  text "Retry save"
+              else if writing.dirty
+                text "Saving…" testId="saving"
+            WriterHistory(scope=actionScope, undoBlocked=undoBlocked, redoBlocked=redoBlocked, rtl=writing.rtl, undo=control("undo"), redo=control("redo"))
+          WriterPalette(scope=actionScope, visit=writing.canvasVisit, disabled=controlsBlocked, erasing=writing.erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=control("usePen"), useEraser=control("useEraser"), chooseColor=selectColor(false), addFavorite=selectColor(true), chooseWidth=chooseWidth)
+          column flex=1 min-height=0 width="100%" position="relative" testId="paper-region"
+            folio-ink notebookId=writing.scope.book visitId=writing.scope.visit pageId=writing.active inkTool=(writing.erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" aria-hidden=showingPages opacity=(showingPages ? 0 : 1) testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+            if showingPages
+              column position="absolute" inset=0 testId="page-list" background-color="light-dark(#f7f6f1, #202623)"
+                if writing.previews.length > 0
+                  for grid in [writing.scope.grid] key=grid
+                    if writing.previews.length < writing.pages.length
+                      row gap=12 padding=8 align-items="center" justify-content="center"
+                        button "Previous" press=moveGrid(grid, "earlierPages") disabled=(busy or writing.previewStart == 0) min-width=44 min-height=44 testId="earlier-pages"
+                        text `${writing.previewStart + 1}–${writing.previewStart + writing.previews.length} of ${writing.pages.length}` testId="page-range"
+                        button "Next" press=moveGrid(grid, "laterPages") disabled=(busy or writing.previewStart + writing.previews.length >= writing.pages.length) min-width=44 min-height=44 testId="later-pages"
+                    PagesOrganizer(catalog=catalog, previews=writing.previews, openPage=choosePage(grid), addPage=unavailableImport, importPages=unavailableImport, exportPages=unavailableBatch, requestTrashConfirmation=unavailableBatch)
+                else
+                  text "Previews unavailable. Reopen Pages." role="status" testId="preview-error"
         else if pending(writing)
           text "Opening notebook…" testId="opening"
         else
           text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
           button press=refreshWriting min-height=44 testId="reopen"
             text "Try again"
-        folio-ink pageId=writing.active penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
-        if failed(operation) or error != ""
+        if writing.draftKind == "" and (failed(operation) or error != "")
           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
       else
         text "Folio writing requires an iPad."

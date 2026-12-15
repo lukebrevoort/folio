@@ -60,7 +60,7 @@ component App
           text "The host must offer Undo and recovery from Trash. No pages have been changed." testId="recovery"
           button "Cancel" press=cancel testId="cancel" min-height=48 min-width=84
       else
-        PagesOrganizer(catalog=catalog, openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=confirm)
+        PagesOrganizer(catalog=catalog, previews=[], openPage=openPage, addPage=addPage, importPages=importPages, exportPages=exportPages, requestTrashConfirmation=confirm)
         row gap=4 flex-wrap="wrap"
           button "Reorder" press=reorder testId="reorder" min-height=48 min-width=74
           button "Stale" press=stale testId="stale" min-height=48 min-width=62
