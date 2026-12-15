@@ -1,5 +1,5 @@
 use LibraryItem, ReadingPosition, FirstPageOffer, NotebookLibraryWithFirstPage, canOpenLibraryPage, firstPageTarget, libraryLocation from "./library.contract"
-use WriterHistory, WriterPalette from "./toolbar.contract"
+use WriterHistory, WriterPalette, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
 use PagesOrganizer, PagePreview, PageCatalog, PageDestination, PageBatch, hasPageImage from "./pages-organizer.contract"
 
 shape HostPage
@@ -57,6 +57,12 @@ shape WritingState
 shape WriteReply
   ok: bool
   error: string
+
+style WriterAction
+  appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=10
+  background-color="transparent" color="light-dark(#292722, #FAF6ED)" font-weight=600
+  :focus-visible
+    outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=2
 
 component Folio
   state name = ""
@@ -191,30 +197,33 @@ component Folio
                   text placementHint role="status" testId="creation-pending" font-size=16 overflow-wrap="anywhere" color="light-dark(#913B26, #FFB499)"
             NotebookLibraryWithFirstPage(firstPage=writing.firstPage, openFirstPage=enterFirst(writing.scope.visit), canManage=false, items=writing.items, positions=writing.positions, recentID=writing.recentID, folderID=writing.folderID, browse=browse(writing.scope.visit), openNotebook=enter(writing.scope.visit), createNotebook=unavailableFolder, createFolder=unavailableFolder, renameItem=unavailableItem, moveItem=unavailableItem)
         else if writing.ready
-          row gap=6 align-items="center" flex-wrap="wrap" padding="4px 8px" flex-shrink=0 testId="page-controls"
-            button "‹ Library" press=run("library", writing.active, "") disabled=(busy or showingPages) min-width=44 min-height=44 testId="back-library"
-            button press=togglePages disabled=busy min-width=44 min-height=44 testId="pages" aria-label=(showingPages ? "Done" : `Pages, ${activeTitle}`)
-              text (showingPages ? "Done" : activeTitle == "" ? "Pages" : activeTitle)
+          row gap=6 align-items="center" flex-wrap="wrap" padding="6px 8px 0" flex-shrink=0 testId="page-controls" background-color=chalk() color=lettering()
+            button "‹ Library" class=WriterAction press=run("library", writing.active, "") disabled=(busy or showingPages) min-width=44 min-height=44 testId="back-library"
+            button class=WriterAction aria-expanded=showingPages press=togglePages disabled=busy min-width=44 min-height=44 testId="pages" aria-label=(showingPages ? "Done" : `Pages, ${activeTitle}`)
+              svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
+                path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
+              text (showingPages ? "Done" : activeTitle == "" ? "Pages" : activeTitle) font-family="Georgia, serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             row role="status" testId="save-status" align-items="center" justify-content="center" gap=8 flex=1 min-width=190 min-height=44 flex-wrap="wrap"
               if writing.recovery and not writing.failed
                 text "Reopen Folio to check the last page change." testId="recovery"
               else if writing.failed
                 text "Ink not saved. Stay on this page." testId="unsaved-ink" font-size=16 font-weight=600 color="light-dark(#a73542, #ffacb6)"
-                button press=run("retry", writing.active, "") disabled=(waiting or not writing.canvasMounted) min-height=44 testId="retry-save" appearance="none" border-radius=22 padding="8px 16px" background-color="light-dark(#285c50, #c1e5d4)" color="light-dark(#ffffff, #20382e)" font-weight=600
+                button class=WriterAction aria-label="Unsaved ink. Retry save" press=run("retry", writing.active, "") disabled=(waiting or not writing.canvasMounted) min-height=44 testId="retry-save" padding="8px 16px" background-color=oxide() color=onOxide() font-size="min(1rem, 18px)"
                   text "Retry save"
               else if writing.dirty
-                text "Saving ink…" testId="saving" color="light-dark(#486257, #c1e5d4)"
+                text "Saving ink…" testId="saving" color=lettering()
               else if not waiting and writing.canvasMounted and not showingPages and writing.scope.page == writing.active and writing.scope.edit == "" and error == "" and not failed(operation)
                 if writing.scope.revision != "" and writing.scope.revision != "0" and writing.visibleStrokeCount > 0
-                  text "Last save complete" testId="last-save" font-size=16 color="light-dark(#486257, #c1e5d4)"
+                  text "Last save complete" testId="last-save" font-size=16 color=lettering()
                 else if writing.visibleStrokeCount == 0 and writing.scope.revision == "0"
-                  text "Write with Apple Pencil" testId="paper-hint" font-size=16 color="light-dark(#486257, #c1e5d4)"
+                  text "Write with Apple Pencil" testId="paper-hint" font-size=16 color=lettering()
             WriterHistory(scope=actionScope, undoBlocked=undoBlocked, redoBlocked=redoBlocked, rtl=writing.rtl, undo=control("undo"), redo=control("redo"))
-          WriterPalette(scope=actionScope, visit=writing.canvasVisit, disabled=controlsBlocked, erasing=writing.erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=control("usePen"), useEraser=control("useEraser"), chooseColor=selectColor(false), addFavorite=selectColor(true), chooseWidth=chooseWidth)
+          column testId="pen-toolbar" flex-shrink=0 background-color=chalk()
+            WriterPalette(scope=actionScope, visit=writing.canvasVisit, disabled=controlsBlocked, erasing=writing.erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=control("usePen"), useEraser=control("useEraser"), chooseColor=selectColor(false), addFavorite=selectColor(true), chooseWidth=chooseWidth)
           column flex=1 min-height=0 width="100%" position="relative" testId="paper-region"
             folio-ink notebookId=writing.scope.book visitId=writing.scope.visit pageId=writing.active inkTool=(writing.erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" aria-hidden=showingPages opacity=(showingPages ? 0 : 1) testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
             if showingPages
-              column position="absolute" inset=0 testId="page-list" background-color="light-dark(#f7f6f1, #202623)"
+              column position="absolute" inset=0 testId="page-list" background-color=board()
                 if writing.previews.length > 0
                   for grid in [writing.scope.grid] key=grid
                     if writing.previews.length < writing.pages.length
