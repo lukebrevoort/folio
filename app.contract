@@ -1,4 +1,4 @@
-use WriterPalette, WriterHistory, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
+use WriterSize, WriterPalette, WriterHistory, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
 
 shape HostPage
   platform: string
@@ -41,6 +41,7 @@ component Folio
   state revision = 0
   state visitID = 0
   state showingPages = false
+  resource viewport = exactViewport() as shape WriterSize
   resource host = exactPage() as shape HostPage
   resource writing = writingState(host.platform) as shape WritingState else empty()
   mutation operation as shape WriteReply refreshes writing
@@ -123,8 +124,10 @@ component Folio
               path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
             text (activeTitle == "" ? "Pages" : activeTitle) font-family="serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if writing.ready and writing.failed
+            if viewport.width >= 507
+              text "Unsaved ink" role="alert" testId="unsaved-ink" color=lettering() font-size="min(0.9375rem, 17px)"
             button class=WriterAction press=run("retry", writing.active) disabled=blocked testId="retry-save" aria-label="Unsaved ink. Retry save" background-color=oxide() color=onOxide() font-size="min(1rem, 18px)"
-              text "Retry save" testId="unsaved-ink"
+              text "Retry save"
           else if writing.ready and writing.dirty
             text "Saving…" testId="saving" role="status" font-size="min(0.875rem, 18px)"
           WriterHistory(scope=scope, undoBlocked=(locked or not writing.canUndo), redoBlocked=(locked or not writing.canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
