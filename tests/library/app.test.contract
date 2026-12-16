@@ -292,3 +292,50 @@ test "portrait still fits the long and short titles beside their covers" on linu
   size 768x1024
   expect layout "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" width == layout "library-name-936592E4-4ECE-4B97-880F-2466DDC6D789" width within 0.5
   expect layout "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" right <= layout "library-open-FD9C867F-FAE3-4AEB-977F-05541DDAE457" right
+
+test "keyboard entry focuses Back and restores each folder on the way out" on web, linux
+  size 320x768
+  type "library-open-FE87C081-99CA-422F-A310-BD9974D56278" key "Enter"
+  expect text "library-title" == "Studio"
+  expect focused "library-back"
+  type "library-back" key "Tab"
+  expect focused "library-add"
+  type "library-add" key "Tab"
+  expect focused "library-open-9D1B2749-2778-49E7-B5ED-47025315F966"
+  type "library-open-9D1B2749-2778-49E7-B5ED-47025315F966" key "Tab"
+  expect focused "library-more-9D1B2749-2778-49E7-B5ED-47025315F966"
+  type "library-more-9D1B2749-2778-49E7-B5ED-47025315F966" key "Tab"
+  expect focused "library-open-94E2EF01-4853-4296-AE58-374EB54675EB"
+  type "library-open-94E2EF01-4853-4296-AE58-374EB54675EB" key "Enter"
+  expect text "library-title" == "Ideas"
+  expect focused "library-back"
+  type "library-back" key "Tab"
+  expect focused "library-add"
+  type "library-add" key "Shift+Tab"
+  expect focused "library-back"
+  type "library-back" key "Enter"
+  expect focused "library-open-94E2EF01-4853-4296-AE58-374EB54675EB"
+  type "library-open-94E2EF01-4853-4296-AE58-374EB54675EB" key "Shift+Tab"
+  expect focused "library-more-9D1B2749-2778-49E7-B5ED-47025315F966"
+  type "library-more-9D1B2749-2778-49E7-B5ED-47025315F966" key "Shift+Tab"
+  expect focused "library-open-9D1B2749-2778-49E7-B5ED-47025315F966"
+  type "library-open-9D1B2749-2778-49E7-B5ED-47025315F966" key "Shift+Tab"
+  expect focused "library-add"
+  type "library-add" key "Shift+Tab"
+  expect focused "library-back"
+  type "library-back" key "Enter"
+  expect text "library-title" == "Library"
+  expect focused "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  type "library-open-FE87C081-99CA-422F-A310-BD9974D56278" key "Tab"
+  expect focused "library-more-FE87C081-99CA-422F-A310-BD9974D56278"
+  expect tree missing "opened"
+
+test "holding Enter on Back goes up only one folder" on web
+  size 768x1024
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  tap "library-open-94E2EF01-4853-4296-AE58-374EB54675EB"
+  expect text "library-title" == "Ideas"
+  type "library-back" key "Enter" for 550
+  expect text "library-title" == "Studio"
+  expect tree has "library-open-94E2EF01-4853-4296-AE58-374EB54675EB"
+  expect tree missing "opened"
