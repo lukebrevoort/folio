@@ -1,4 +1,4 @@
-"""Bind a portable Exact receipt to the nine authored Folio Demo inputs. No device access."""
+"""Compare a portable Exact receipt with the authored Folio Demo stage. No device access."""
 
 import argparse
 import hashlib
@@ -20,6 +20,19 @@ from staged_launch import Blocked, manifest
 INPUTS = ("app.contract", "app.ts", "app.json", "toolbar.contract", "assets/folio-app-icon.png",
           "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
           "Storage/Sources/FolioStorage/PageStore.swift")
+# The catalog's direct wrapper flattens seven Swift sources into one module.
+# Never select a roster from the files or receipt supplied by the producer.
+CATALOG_COMMIT = "7399ad28f86a2a17f1fa6448c1bb2f0650a5768c"
+CATALOG_TREE = "c5eac4c4a5000393966b9df0164f1b1fe42e116b"
+CATALOG_INPUTS = (
+    "app.contract", "app.ts", "app.json", "toolbar.contract", "assets/folio-app-icon.png",
+    "library.contract", "pages-organizer.contract", "Storage/Sources/FolioStorage/PageStore.swift",
+    "FolioLibrary/Sources/FolioLibrary/LibraryStore.swift",
+    "FolioLibrary/Sources/FolioLibrary/LibraryPlacement.swift",
+    "NotebookPages/Sources/NotebookPages/NotebookPages.swift",
+    "NotebookPages/Sources/NotebookPages/CatalogReceiver.swift",
+    "NotebookPages/Apple/CatalogAdapter.swift", "NotebookPages/Apple/CatalogModule.swift",
+)
 DEMO = "com.lukebrevoort.folio.ipaddemo"
 
 
@@ -40,22 +53,29 @@ def demo_config(data):
     return json.dumps(config).encode()
 
 
-def capture(candidate, stage, pins):
+def capture(candidate, stage, pins, *, catalog=False):
     commit = pins["commit"]
+    if catalog:
+        if (commit, pins["tree"]) != (CATALOG_COMMIT, CATALOG_TREE):
+            raise ValueError("wrong public catalog commit or tree")
+    elif commit == CATALOG_COMMIT or pins["tree"] == CATALOG_TREE:
+        raise ValueError("catalog source requires --pinned-catalog")
     identity = git(candidate, "rev-parse", "--show-toplevel", "HEAD", "HEAD^{tree}").decode().splitlines()
     if identity != [str(candidate), commit, pins["tree"]]:
         raise ValueError("checkout does not match the independently pinned commit and tree")
     if git(candidate, "status", "--porcelain", "--untracked-files=all"):
         raise ValueError("use a clean checkout")
     expected = {".": None, "assets": None, "modules": None, "modules/apple": None}
-    for source in INPUTS:
+    for source in CATALOG_INPUTS if catalog else INPUTS:
         data = git(candidate, "cat-file", "blob", commit + ":" + source)
         path = candidate / source
+        if catalog and (path.resolve(strict=True) != path or path.lstat().st_nlink != 1):
+            raise ValueError("aliased catalog source")
         if not stat.S_ISREG(path.lstat().st_mode) or path.read_bytes() != data:
             raise ValueError("checkout input drift")
         if source == "app.json":
             data = demo_config(data)
-        dest = "modules/apple/PageStore.swift" if source.startswith("Storage/") else source
+        dest = "modules/apple/" + path.name if source.endswith(".swift") else source
         expected[dest] = (False, hashlib.sha256(data).digest())
     if manifest(stage) != expected:
         raise ValueError("staged roster, modes or bytes differ from the pinned demo")
@@ -85,6 +105,8 @@ def main():
     parser.add_argument("mode", choices=("record", "check"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("--candidate", type=Path, default=ROOT)
+    parser.add_argument("--pinned-catalog", action="store_true",
+                        help="require the exact 7399ad2 catalog --ipad stage")
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--tree", required=True)
@@ -95,11 +117,17 @@ def main():
     pins = dict(commit=args.commit, tree=args.tree, run=args.run)
     report = dict(pins, status="refused", native_verified=False, ipad_verified=False)
     try:
+        if args.pinned_catalog:
+            for path in (args.candidate, args.stage, args.directory):
+                if any(part.is_symlink() for part in (path, *path.parents)):
+                    raise ValueError("use physical catalog paths without aliases")
         candidate = args.candidate.resolve(strict=True)
         output = args.directory.resolve(strict=True)
         if output.is_relative_to(candidate) or output.is_relative_to(args.stage.resolve(strict=True)):
             raise ValueError("keep evidence outside the checkout and stage")
-        inputs = capture(candidate, args.stage, pins)
+        inputs = capture(candidate, args.stage, pins, catalog=args.pinned_catalog)
+        if args.pinned_catalog:
+            inputs["profile"] = report["profile"] = "catalog-7399ad2"
         if args.mode == "record":
             with (args.directory / "inputs.json").open("x") as output:
                 json.dump(inputs, output, sort_keys=True)

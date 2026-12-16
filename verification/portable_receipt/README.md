@@ -147,3 +147,22 @@ receipt after a run. These samples cannot authenticate a producer, detect
 a change undone between reads, or prove which binary was installed. Keep
 native and iPad verification false until separate physical evidence exists.
 No signing, installation, launch or scheduling is authorized by a match.
+
+### Pinned public catalog
+
+For commit `7399ad28f86a2a17f1fa6448c1bb2f0650a5768c` and tree
+`c5eac4c4a5000393966b9df0164f1b1fe42e116b`, add `--pinned-catalog` to
+**both** commands above. Point `--candidate` at that separate, clean public
+checkout and use physical paths. This profile requires the direct wrapper’s
+seven shared files and seven flattened Swift files. It refuses the nine-file
+writer layout, the Simulator layout and any other revision.
+
+Use a fresh evidence directory. The browser replay’s `inputs.json` lacks the
+commit, tree and run binding required here. Never replace it or use it to
+reconstruct a missing receipt. The Linux-only control below uses the public
+checkout’s closed command doubles and an existing log fixture. It grants
+no native or installed-build verification.
+
+```sh
+python3 -I -B verification/portable_receipt/replay_catalog.py "$CANDIDATE"
+```
