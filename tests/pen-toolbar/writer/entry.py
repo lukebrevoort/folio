@@ -62,6 +62,54 @@ export const answer: Answer = (name,args,s,t,n) => sources[name](args,s,t,n);
 """)
 
 
+def color_editor(page, key):
+    loc = page.get_by_test_id
+    loc('pen-palette-toggle').tap()
+    loc('pen-add-color').tap()
+    field, use, favorite = (loc(t) for t in ('pen-hex', 'pen-use-color', 'pen-add-favorite'))
+    back = page.get_by_role('button', name='Palette', exact=True)
+    expect(field).to_be_focused()
+    expect(favorite).to_be_disabled()  # Blue is already a quick color.
+    field.fill('invalid')
+    expect(use).to_be_disabled()
+    expect(favorite).to_be_disabled()
+    field.fill('#A3C')
+    expect(use).to_be_enabled()
+    expect(favorite).to_be_enabled()
+    page.screenshot(path=out / f'{key}-editor.png', animations='disabled')
+    buttons = [back, use, favorite]
+    boxes = [button.bounding_box() for button in buttons]
+    assert boxes[2]['y'] >= max(b['y'] + b['height'] for b in boxes[:2]) + 6, (key, boxes)
+    assert use.evaluate('b => getComputedStyle(b).backgroundColor') != back.evaluate(
+        'b => getComputedStyle(b).backgroundColor')
+    for button, box in zip(buttons, boxes):
+        assert min(box['width'], box['height']) >= 44, (key, box)
+        assert button.evaluate("""b => {
+            const r = b.getBoundingClientRect();
+            return b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight &&
+                b.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        }"""), (key, box)
+        page.keyboard.press('Tab')
+        expect(button).to_be_focused()
+        assert button.evaluate("b => getComputedStyle(b).outlineWidth === '2px'")
+    page.keyboard.press('Shift+Tab')
+    expect(use).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(loc('pen-palette-toggle')).to_have_attribute('aria-label', 'Color palette, Custom ink #AA33CC')
+    expect(loc('pen-palette')).not_to_be_visible()
+    # Use color must not silently add a favorite. Only the third button does that.
+    loc('pen-palette-toggle').tap()
+    expect(loc('pen-older-aa33cc')).to_have_count(0)
+    loc('pen-add-color').tap()
+    back.tap()
+    expect(loc('pen-add-color')).to_be_focused()
+    loc('pen-add-color').tap()
+    favorite.tap()
+    expect(loc('pen-palette')).not_to_be_visible()
+    loc('pen-palette-toggle').tap()
+    expect(loc('pen-older-aa33cc')).to_have_attribute('aria-pressed', 'true')
+
+
 def exercise(browser, url, w, h, large):
     page = browser.new_page(viewport={"width":w, "height":h}, has_touch=True)
     page.set_default_timeout(4500)
@@ -135,6 +183,8 @@ def exercise(browser, url, w, h, large):
     expect(loc('pages')).to_have_attribute('aria-label', 'Pages, Page 2')
     if w >= 400:
         expect(loc('pages')).to_have_text('Page 2')
+    page.emulate_media(color_scheme='dark' if large else 'light')
+    color_editor(page, key)
     print(key, positions, flush=True)
     page.close()
 

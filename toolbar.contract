@@ -179,6 +179,12 @@ style WriterButton
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
 
+style WriterColorAction
+  appearance="none" display="flex" align-items="center" justify-content="center" box-sizing="border-box"
+  flex-grow=1 min-width=44 min-height=44 padding="6px 10px" border-radius=10 font-weight=600
+  :focus-visible
+    outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
+
 // The caller rotates scope on every availability or selection change, including
 // a failed save followed by recovery on the same page. A press has no pointer
 // ID in Exact. Pair the preceding down and up here, then consume them once.
@@ -564,9 +570,9 @@ component WriterPalette
             if valid == ""
               text "Enter a 3- or 6-digit hex color." role="status" testId="pen-hex-error" color="light-dark(#a73542, #ff9da5)" font-size="0.8125rem"
             row gap=6 flex-wrap="wrap" flex-shrink=0
-              button "Palette" press=back min-height=44
-              button "Use color" press=selectInk(valid, false, ticket) testId="pen-use-color" disabled=(blocked or valid == "") min-height=44
-              button press=selectInk(valid, true, ticket) testId="pen-add-favorite" disabled=(blocked or valid == "" or known) min-height=44
+              button "Palette" class=WriterColorAction press=back background-color="light-dark(#EEE6D7, #3D352C)" color=lettering()
+              button "Use color" class=WriterColorAction press=selectInk(valid, false, ticket) testId="pen-use-color" disabled=(blocked or valid == "") background-color=oxide() color=onOxide()
+              button class=WriterColorAction press=selectInk(valid, true, ticket) testId="pen-add-favorite" disabled=(blocked or valid == "" or known) width="100%" background-color=board() color=lettering() border="1px solid -exact-separator"
                 text (known ? "Already a favorite" : "Add to favorites")
           else
             row role="group" aria-label="Colors by hue" flex-wrap="wrap" flex-shrink=0
