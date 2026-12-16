@@ -11,7 +11,10 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export EXACT_APP_DIR="$scratch/pages-organizer"
 mkdir "$EXACT_APP_DIR"
-cp "$root/pages-organizer.contract" "$root/tests/pages-organizer/"{app.contract,app.json,app.test.contract} "$EXACT_APP_DIR/"
+cp "$root/pages-organizer.contract" "$root/tests/pages-organizer/"{app.contract,app.json} "$EXACT_APP_DIR/"
+suite=app
+if [[ ${1:-} == web ]]; then suite=keyboard; fi
+cp "$root/tests/pages-organizer/$suite.test.contract" "$EXACT_APP_DIR/app.test.contract"
 
 cd "$EXACT_ROOT"
 cargo +1.100.1 build --locked -p contract --bin contract --target-dir "$EXACT_ROOT/target" --message-format=json > "$scratch/build.jsonl"
@@ -44,12 +47,12 @@ case "${1:-portable}" in
     rustc +1.100.1 --edition 2024 "$root/tests/pages-organizer/replay.rs" @args -o replay
     ./replay
     ;;
-  ios|linux)
+  ios|linux|web)
     cd "$EXACT_APP_DIR"
     bun -e '
       const { run } = await import(`${process.env.EXACT_ROOT}/scripts/app-cli.mjs`);
       process.exit(await run({ dir: process.cwd(), name: "pages-organizer", exact2: process.env.EXACT_ROOT, args: ["test", process.argv[1]] }));
     ' "$1"
     ;;
-  *) echo "Usage: bash tests/pages-organizer/run.sh [portable|ios|linux]" >&2; exit 2 ;;
+  *) echo "Usage: bash tests/pages-organizer/run.sh [portable|ios|linux|web]" >&2; exit 2 ;;
 esac
