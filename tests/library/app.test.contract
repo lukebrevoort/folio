@@ -329,3 +329,13 @@ test "keyboard entry focuses Back and restores each folder on the way out" on we
   type "library-open-FE87C081-99CA-422F-A310-BD9974D56278" key "Tab"
   expect focused "library-more-FE87C081-99CA-422F-A310-BD9974D56278"
   expect tree missing "opened"
+
+test "holding Enter on Back goes up only one folder" on web
+  size 768x1024
+  tap "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  tap "library-open-94E2EF01-4853-4296-AE58-374EB54675EB"
+  expect text "library-title" == "Ideas"
+  type "library-back" key "Enter" for 550
+  expect text "library-title" == "Studio"
+  expect tree has "library-open-94E2EF01-4853-4296-AE58-374EB54675EB"
+  expect tree missing "opened"
