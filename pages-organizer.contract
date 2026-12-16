@@ -51,7 +51,8 @@ component PageGrid
     requestTrashConfirmation: action
 
   state selecting = false
-  state escapeGeneration = 0
+  state tileGeneration = 0
+  state held: number[] = []
   state adding = false
   state picked: string[] = []
   derive ids = catalog.pageIDs
@@ -65,7 +66,16 @@ component PageGrid
   derive destination = PageDestination(notebookID=catalog.notebookID, membershipRevision=catalog.membershipRevision)
   derive deletion = count == 1 ? "Delete 1 page" : `Delete ${count} pages`
 
+  action holdTile(event: PointerEvent)
+    if active and not held.includes(event.pointerId)
+      held = held.concat([event.pointerId])
+
+  action releaseTile(event: PointerEvent)
+    if held.includes(event.pointerId)
+      held = held.filter(contact => contact != event.pointerId)
+
   action finish
+    held = []
     selecting = false
     adding = false
     picked = []
@@ -78,14 +88,17 @@ component PageGrid
       if activation.detail == 0 and activation.pointerType == ""
         focus(`pages-done-${catalog.notebookID}`)
 
-  action cancelSelection(restoreFocus: bool)
+  action cancelSelection(restoreFocus: bool, retireTiles: bool)
     if active
+      // A press begun in selection must not become an open on release.
+      if retireTiles
+        tileGeneration = tileGeneration + 1
       finish()
       if restoreFocus
         focus(`pages-select-${catalog.notebookID}`)
 
   action done(activation: MouseEvent)
-    cancelSelection(activation.detail == 0 and activation.pointerType == "")
+    cancelSelection(activation.detail == 0 and activation.pointerType == "", held.length > 0)
 
   // Holding Enter must not trigger the button that receives focus next.
   action modeKey(k: string, event: KeyboardEvent)
@@ -96,9 +109,7 @@ component PageGrid
     if active and k == "Escape" and not event.isComposing
       preventDefault()
       stopPropagation()
-      // Retire any held tile before its release can open a page.
-      escapeGeneration = escapeGeneration + 1
-      cancelSelection(true)
+      cancelSelection(true, true)
 
   action toggleAll
     if active
@@ -171,8 +182,8 @@ component PageGrid
       else
         scroll flex=1 min-height=0 testId="page-scroll"
           view display="grid" grid-template-columns="repeat(auto-fill, minmax(124px, 1fr))" gap=12 padding=16 width="100%" box-sizing="border-box" testId="page-grid"
-            for id, index in ids key=`${escapeGeneration}:${id}`
-              button press=tapPage(id) testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? some(ordered.includes(id)) : none) aria-current=(not active and catalog.currentID == some(id) ? "page" : "false") appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
+            for id, index in ids key=`${tileGeneration}:${id}`
+              button press=tapPage(id) pointerdown=holdTile pointerup=releaseTile pointercancel=releaseTile testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? some(ordered.includes(id)) : none) aria-current=(not active and catalog.currentID == some(id) ? "page" : "false") appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
                 column width=80 height=100 align-items="center" justify-content="center" gap=8 background-color="light-dark(#fffefa, #303b36)" border="1px solid -exact-separator" border-radius=5
                   if active
                     text (ordered.includes(id) ? "✓" : "○") testId=`mark-${id}` font-size=23 color="light-dark(#285348, #c1e5d4)"

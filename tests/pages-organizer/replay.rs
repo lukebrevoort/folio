@@ -2,7 +2,7 @@
 // It bypasses host scrolling, physical hit testing and accessibility services.
 use exact_kernel::{Kernel, PropId};
 use exact_plan::Plan;
-use exact_runner::{Event, KeyboardEvent, Runner};
+use exact_runner::{Event, KeyboardEvent, PointerEvent, Runner};
 
 fn boot(bytes: &[u8]) -> Runner<()> {
     Runner::boot(
@@ -198,7 +198,7 @@ fn check_page_accessibility(bytes: &[u8]) {
 }
 
 // Repeating Enter on the replacement button must not switch modes again.
-// A tile press already in flight at Escape must not become an open.
+// A tile press already in flight at Escape or Done must not become an open.
 fn check_cancelled_press(bytes: &[u8]) {
     let mut r = boot(bytes);
     let key = |r: &Runner<()>, name: &str| r.kernel().find_first_by_test_id(name).expect(name);
@@ -219,17 +219,35 @@ fn check_cancelled_press(bytes: &[u8]) {
             r.dispatch(view(&r, button), Event::Press).unwrap();
         }
     }
-    let old = view(&r, "tile-r4");
-    r.dispatch(
-        view(&r, "pages-organizer"),
-        Event::Keycapture(KeyboardEvent::chord("Escape")),
-    )
-    .unwrap();
-    check_text(&r, "pages-heading", "Pages");
-    let _ = r.dispatch(old, Event::Press);
-    check_text(&r, "count", "0 requests");
-    r.dispatch(view(&r, "tile-r4"), Event::Press).unwrap();
-    check_text(&r, "count", "1 requests");
-    check_text(&r, "receipt", "open/book-A/r4");
-    println!("Passed held Enter, cancelled tile press and fresh open");
+    for (exit, held) in [
+        ("Escape", false),
+        ("Escape", true),
+        ("Enter", true),
+        ("Space", true),
+    ] {
+        let mut r = boot(bytes);
+        r.dispatch(view(&r, "select"), Event::Press).unwrap();
+        let old = view(&r, "tile-r4");
+        if held {
+            let down = PointerEvent::parse("8,8,0,1,0.5,mouse,1,200,240").unwrap();
+            r.dispatch(old, Event::Pointerdown(down)).unwrap();
+        }
+        let key = KeyboardEvent::chord(exit);
+        if exit == "Escape" {
+            r.dispatch(view(&r, "pages-organizer"), Event::Keycapture(key))
+                .unwrap();
+        } else {
+            let done = view(&r, "done");
+            r.dispatch(done, Event::Key(key)).unwrap();
+            assert!(!r.take_commands().iter().any(|c| c.name == "preventDefault"));
+            r.dispatch(done, Event::Press).unwrap();
+        }
+        check_text(&r, "pages-heading", "Pages");
+        let _ = r.dispatch(old, Event::Press);
+        check_text(&r, "count", "0 requests");
+        r.dispatch(view(&r, "tile-r4"), Event::Press).unwrap();
+        check_text(&r, "count", "1 requests");
+        check_text(&r, "receipt", "open/book-A/r4");
+        println!("Passed delayed tile through {exit} (pointer held={held}) and fresh open");
+    }
 }
