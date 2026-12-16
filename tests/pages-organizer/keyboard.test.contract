@@ -49,3 +49,49 @@ test "a read-only grid leaves Escape and fresh activation alone" on web
   type "tile-r4" key "Enter"
   expect text "receipt" == "open/book-A/r4"
   expect text "count" == "1 requests"
+
+test "a returning long grid reveals the current page without moving keyboard focus" on web
+  size 834x1194
+  tap "many"
+  clock settle
+  expect tree missing "current-page"
+  expect layout "tile-sheet-100" top >= layout "page-scroll" top
+  type "tile-sheet-149" key "Enter"
+  expect text "receipt" == "open/book-A/sheet-149"
+  type "many" key "Enter"
+  clock settle
+  expect focused "many"
+  expect name "tile-sheet-149" == "Open page 50 of 50, current page"
+  expect layout "tile-sheet-149" top >= layout "page-scroll" top
+  expect layout "tile-sheet-149" bottom <= layout "page-scroll" bottom
+  expect text "count" == "1 requests"
+  type "tile-sheet-100" key "Escape"
+  expect focused "tile-sheet-100"
+  resize 1194x834
+  clock settle
+  expect focused "tile-sheet-100"
+  expect layout "tile-sheet-100" top >= layout "page-scroll" top
+  expect layout "tile-sheet-100" bottom <= layout "page-scroll" bottom
+  expect text "count" == "1 requests"
+
+test "canceling confirmation reveals the current tile instead of the selection" on web
+  size 1194x834
+  tap "many"
+  type "tile-sheet-125" key "Enter"
+  tap "select"
+  tap "tile-sheet-100"
+  tap "delete"
+  expect text "confirmation" == "Move 1 selected to Trash?"
+  tap "cancel"
+  clock settle
+  expect text "count" == "2 requests"
+  expect text "receipt" == "confirm/book-A/sheet-100"
+  expect name "tile-sheet-125" == "Open page 26 of 50, current page"
+  expect layout "tile-sheet-125" top >= layout "page-scroll" top
+  expect layout "tile-sheet-125" bottom <= layout "page-scroll" bottom
+  type "pages-heading" key "Tab"
+  expect focused "select"
+  type "select" key "Enter"
+  expect focused "done"
+  expect text "pages-heading" == "0 selected"
+  expect text "count" == "2 requests"
