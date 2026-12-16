@@ -119,7 +119,7 @@ def main():
     try:
         if args.pinned_catalog:
             for path in (args.candidate, args.stage, args.directory):
-                if path.resolve(strict=True) != Path(os.path.abspath(path)):
+                if any(part.is_symlink() for part in (path, *path.parents)):
                     raise ValueError("use physical catalog paths without aliases")
         candidate = args.candidate.resolve(strict=True)
         output = args.directory.resolve(strict=True)

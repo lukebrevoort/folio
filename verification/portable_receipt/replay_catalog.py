@@ -67,6 +67,9 @@ def replay(repo, temp):
         shutil.copy(stage / source if source == "app.json" else repo / source, destination)
     check("wrong nine", mode="record", path=stale, error="staged roster")
     check("no legacy fallback", mode="record", path=stale, catalog=False, error="requires --pinned-catalog")
+    loop = temp / "loop"
+    loop.symlink_to(loop)
+    check("unresolvable stage", mode="record", path=loop, error="without aliases")
     assert not receipt.exists()
 
     captured = check("catalog", mode="record")
