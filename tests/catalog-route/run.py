@@ -42,10 +42,10 @@ def stage(tmp, output):
     assert set(roster) == {str(p.relative_to(app)) for p in app.rglob("*") if p.is_file()}
 
     # Stage Swift packages next to the app, outside Exact's flat native module.
-    # This is an inventory for the missing receiver, not a build or linkage claim.
+    # The receiver is tested separately. The Apple module does not link it.
     packages = {}
     for name, module, required in (
-        ("NotebookPages", "NotebookPages", ["NotebookPages"]),
+        ("NotebookPages", "NotebookPages", ["NotebookPages", "CatalogReceiver"]),
         ("FolioLibrary", "FolioLibrary", ["LibraryStore", "LibraryPlacement", "LibraryFind", "LibrarySearch"]),
         ("Storage", "FolioStorage", ["PageStore"]),
     ):

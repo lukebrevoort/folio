@@ -17,7 +17,30 @@ expected for the iOS-only tag. The test checks emitted view props, visible contr
 requests. A fresh web document receives another scripted snapshot. Stroke counts,
 save replies and reading positions are inputs. No ink, disk or device result follows.
 
-## Receiver needed before activation
+## File-backed receiver on Linux
+
+Run these with a Swift 6 toolchain, Bun, Python 3 and GNU timeout, as an
+unprivileged Linux user. Both use private temporary data only.
+
+```sh
+bash tests/catalog-route/receiver/check.sh 5
+bash tests/catalog-route/receiver/check.sh 6
+```
+
+The first builds Swift 5 language mode unoptimized. The second uses Swift 6
+and optimization. To reproduce the missing receiver first, copy only the
+`tests/catalog-route/receiver` directory into a clean export of the routing
+parent and run the same commands. Both should fail at the two-notebook
+assertion. The legacy host is a separate control in the passing runs.
+
+The fixture calls the real `app.ts` with the Swift receiver over test-only
+standard I/O. The catalog, reservations, positions, page files, locks, failed
+save and Retry are real. Marks are synthetic opaque bytes. The test host
+simulates surface attachment and settlement. New processes must recover
+the exact page and bytes without carrying over pending edits or handles.
+The shell and visual replay above still use their previous hosts.
+
+## Receiver contract before Apple activation
 
 The public FolioInk module only supports the default notebook. Keep that host on the
 legacy path. A compatible host must explicitly supply `state.catalog` with protocol
@@ -40,6 +63,20 @@ legacy startup. Use the exact request and response fields in `app.ts` and `flow.
   UUID catalog directory to the legacy orphan importer. Require settled pen input
   before transitions. Keep tool changes, management and swipe creation disabled.
 
-The nine Swift package files in inputs.json are a separate source inventory.
-The eleven-file wrapper still has the public default-notebook module. No catalog
-receiver is linked. Pages cards show numbers and a selection marker only.
+The original nine-file package inventory had four required runtime inputs.
+The receiver adds one. The Linux check links exactly these five source units.
+
+| Module | Required sources | Other inventory |
+|---|---|---|
+| FolioLibrary | LibraryStore.swift, LibraryPlacement.swift | LibraryFind.swift and LibrarySearch.swift are unused here |
+| FolioStorage | PageStore.swift | Share one module with the host |
+| NotebookPages | NotebookPages.swift, CatalogReceiver.swift | One receiver per catalog root |
+
+The three Package.swift manifests describe the build. The full packages
+include the two search files. All ten inputs are inventoried separately.
+Keep the eleven-file legacy wrapper unchanged until a catalog-aware Apple
+adapter can use this same FolioStorage type in place of a second flat copy.
+The adapter must supply a reproducible valid blank, attach a matching
+surface, fence input and retain any refused capture. An old surface or a
+JSON field cannot assert settlement. No Apple receiver is linked. Pages
+cards show numbers and a selection marker only.

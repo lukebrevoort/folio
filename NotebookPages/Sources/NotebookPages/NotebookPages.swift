@@ -109,6 +109,19 @@ public actor NotebookPages {
         return true
     }
 
+    nonisolated var readingPositionsURL: URL { root.appendingPathComponent("reading-positions.plist") }
+
+    // Activation must never create a missing file or adopt a page by scanning a directory.
+    func existingDirectory(for book: UUID, page: UUID) async throws -> URL {
+        let state = await library.snapshot()
+        guard state.items.contains(where: { $0.id == book && $0.kind == .notebook && $0.pageIDs.contains(page) })
+        else { throw PageCreationError.wrongOwner }
+        let directory = try pageDirectory(book)
+        let file = directory.appendingPathComponent(page.uuidString + ".folio-page", isDirectory: false)
+        guard try Self.check(file, type: .typeRegular) else { throw PageCreationError.archiveConflict }
+        return directory
+    }
+
     private func pageDirectory(_ id: UUID) throws -> URL {
         let directory = root.appendingPathComponent(id.uuidString, isDirectory: false)
         try Self.check(root, type: .typeDirectory)
@@ -119,7 +132,7 @@ public actor NotebookPages {
 
     /// Do not follow aliases into the default notebook or another notebook's directory.
     @discardableResult
-    private static func check(_ url: URL, type: FileAttributeType) throws -> Bool {
+    static func check(_ url: URL, type: FileAttributeType) throws -> Bool {
         do {
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             guard attrs[.type] as? FileAttributeType == type else { throw PageCreationError.unsafePath }
