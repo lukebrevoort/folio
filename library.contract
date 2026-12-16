@@ -196,16 +196,17 @@ component NotebookLibraryWithFirstPage
               for item in childrenHere key=item.id
                 column min-width=0 border-radius=(item.kind == "folder" ? 28 : 12) background-color=(item.kind == "folder" ? sand : paper) padding=8 box-sizing="border-box"
                   row flex-grow=1 align-items="flex-start"
-                    button press=enter(item) aria-label=(initial == some(item.id) ? (item.pageIDs.length == 0 ? `Create first page in ${item.title}` : `Open page 1 in ${item.title}`) : item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
+                    button press=enter(item) aria-label=(initial == some(item.id) ? (item.pageIDs.length == 0 ? `Create first page in ${item.title}` : `Open page 1 in ${item.title}`) : item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" flex-wrap="wrap" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
                       if item.kind == "folder"
                         column width=38 flex-shrink=0
                           view width=18 height=5 border-radius=2 background-color="#96422B"
                           view width=38 height=27 border-radius=4 background-color="#C56B48"
                       else
                         LibraryCover(identity=item.id, featured=false)
-                      column flex=1 min-width=0 gap=4
-                        text item.title testId=`library-name-${item.id}` font-size=19 font-family=editorial font-weight=600 overflow-wrap="anywhere" color=ink
-                        text (initial == some(item.id) ? (item.pageIDs.length == 0 ? "Create first page" : "Open Page 1") : item.kind == "folder" ? "Folder" : item.pageIDs.length == 0 ? "New notebook" : item.pageIDs.length == 1 ? "1 page" : `${item.pageIDs.length} pages`) testId=`library-detail-${item.id}` font-size=14 overflow-wrap="anywhere" color="light-dark(#625B50, #D6CBB9)"
+                      // Keep each word intact beside the cover when it fits. Use the next row before breaking a word.
+                      column flex="1 1 min-content" min-width=0 gap=4
+                        text item.title testId=`library-name-${item.id}` font-size=19 font-family=editorial font-weight=600 overflow-wrap="break-word" max-width="100%" hyphens="none" color=ink
+                        text (initial == some(item.id) ? (item.pageIDs.length == 0 ? "Create first page" : "Open Page 1") : item.kind == "folder" ? "Folder" : item.pageIDs.length == 0 ? "New notebook" : item.pageIDs.length == 1 ? "1 page" : `${item.pageIDs.length} pages`) testId=`library-detail-${item.id}` font-size=14 overflow-wrap="break-word" max-width="100%" color="light-dark(#625B50, #D6CBB9)"
                     if canManage
                       button "•••" press=toggleMenu(item.id) testId=`library-more-${item.id}` aria-label=`Actions for ${item.title}` aria-expanded=(menu == some(item.id)) width=48 height=48 appearance="none" background-color="transparent" color=oxide
                   if canManage and menu == some(item.id)
