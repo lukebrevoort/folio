@@ -80,10 +80,10 @@ def verify_source(entry, check, repository, parse_json):
     """Return a blocking reason or None for a corroborated same-head observation."""
     rule = check["evidence"].get("ci")
     source = entry.get("ci")
+    if not rule or not repository:
+        return "This plan does not designate a CI producer for this check. Manual observations cannot qualify readiness."
     if not source:
         return "Manual observations require independent CI evidence for readiness."
-    if not rule or not repository:
-        return "This plan does not designate a CI producer for this check."
     if not isinstance(source, dict) or source.keys() != {
         "run_id", "run_attempt", "job_id", "runner_id", "url", "log_sha256",
     }:

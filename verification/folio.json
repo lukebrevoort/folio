@@ -192,13 +192,7 @@
           "toolbar mounted",
           "page navigation worked",
           "rotation retained toolbar"
-        ],
-        "ci": {
-          "workflow": ".github/workflows/portable.yml",
-          "job": "folio-ipad-smoke",
-          "step": "Mount Folio and exercise its Exact page controls",
-          "runner_label": "xcode-27"
-        }
+        ]
       }
     },
     {
