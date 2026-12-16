@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT / "verification")]
 from flow import run
-from test_direct_ipad import DEMO, DirectIPad, FILES, PIN, UDID
+from test_direct_ipad import DEMO, DirectIPad, FILES, PIN, UDID, staged_name
 
 
 def stage(tmp, output):
@@ -35,14 +35,14 @@ def stage(tmp, output):
     assert json.loads((app / "app.json").read_text()) == expected
     roster = {}
     for source in FILES:
-        dest = "modules/apple/PageStore.swift" if source.startswith("Storage/") else source
+        dest = staged_name(source)
         data = (app / dest).read_bytes()
         assert source == "app.json" or data == (ROOT / source).read_bytes(), source
         roster[dest] = hashlib.sha256(data).hexdigest()
     assert set(roster) == {str(p.relative_to(app)) for p in app.rglob("*") if p.is_file()}
 
     # Stage Swift packages next to the app, outside Exact's flat native module.
-    # The receiver is tested separately. The Apple module does not link it.
+    # Track the flat receiver sources and the package-only inventory separately.
     packages = {}
     for name, module, required in (
         ("NotebookPages", "NotebookPages", ["NotebookPages", "CatalogReceiver"]),
@@ -59,10 +59,13 @@ def stage(tmp, output):
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, to)
             packages[str(rel)] = hashlib.sha256(to.read_bytes()).hexdigest()
-    receipt = dict(exact=PIN, scope="Linux Exact with scripted replies", wrapper=roster,
-                   unlinkedCatalogSources=packages, nativeEvidence=False)
+    linked = {name: digest for name, digest in packages.items() if name in FILES}
+    assert len(linked) == 5 and all(roster[staged_name(src)] == digest for src, digest in linked.items())
+    receipt = dict(exact=PIN, scope="Linux Exact staging", wrapper=roster,
+                   stagedCatalogSources=linked, packageOnly={k: v for k, v in packages.items() if k not in linked},
+                   nativeEvidence=False)
     (output / "inputs.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-    print(f"PASS {len(roster)} wrapper inputs, {len(packages)} separate catalog sources (unlinked)", flush=True)
+    print(f"PASS {len(roster)} direct inputs, {len(linked)} flat catalog sources, no Apple build", flush=True)
     return app
 
 

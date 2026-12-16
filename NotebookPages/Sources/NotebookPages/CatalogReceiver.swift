@@ -1,10 +1,15 @@
 import Foundation
+#if canImport(FolioLibrary)
 import FolioLibrary
 import FolioStorage
+#endif
 
 /// Explicit catalog mode only. A failed open never selects a default notebook.
 /// One actor owns both catalog membership and the current PageStore.
 public actor CatalogReceiver {
+    /// The host can lose its view or session across a disk read or decoding.
+    public typealias Admission = @MainActor @Sendable () -> Bool
+
     public enum Refusal: Error { case invalid, stale, busy, pending, conflict }
 
     /// Issued only to the host. No JSON message can mint or confirm a surface.
@@ -57,6 +62,7 @@ public actor CatalogReceiver {
 
     private let pages: NotebookPages
     private let blank: Data
+    private let validateArchive: @MainActor @Sendable (Data) throws -> Void
     private var catalog: LibrarySnapshot
     private var history: History
     private var first: (book: UUID, page: UUID?)?
@@ -70,12 +76,15 @@ public actor CatalogReceiver {
     private var completed: Int?
 
     /// The host supplies its own reproducible blank archive, including on recovery.
-    public init(appData: URL, blank: Data) async throws {
+    public init(appData: URL, blank: Data,
+                validateArchive: @escaping @MainActor @Sendable (Data) throws -> Void) async throws {
+        try await validateArchive(blank)
         let pages = try NotebookPages(appData: appData)
         let catalog = await pages.snapshot()
         let history = try History.load(pages.readingPositionsURL, catalog: catalog)
         self.pages = pages
         self.blank = blank
+        self.validateArchive = validateArchive
         self.catalog = catalog
         self.history = history
 
@@ -106,7 +115,9 @@ public actor CatalogReceiver {
     public func prepareSurface(notebook: String, page: String, visitID: String) throws -> Surface {
         guard !busy, let current = active, current.token == nil, current.owner.book.uuidString == notebook,
               current.owner.page.uuidString == page, visit.uuidString == visitID else { throw Refusal.stale }
-        let surface = Surface(archive: current.archive, revision: current.revision)
+        // A destroyed surface can leave an unacknowledged edit in this exact
+        // visit. Keep the durable revision until the replacement retries it.
+        let surface = Surface(archive: pending?.archive ?? current.archive, revision: current.revision)
         active?.token = surface.token
         admitted = nil
         return surface
@@ -120,7 +131,14 @@ public actor CatalogReceiver {
     }
 
     public func detach(_ surface: Surface) throws {
-        guard !busy, active?.token == surface.token, pending == nil else { throw Refusal.stale }
+        guard pending == nil else { throw Refusal.stale }
+        try retireForReplacement(surface)
+    }
+
+    // Host lifecycle only. Drop the capability, never the active owner, edit,
+    // save ticket or revision. A replacement must repeat prepare + attached.
+    func retireForReplacement(_ surface: Surface) throws {
+        guard !busy, active?.token == surface.token else { throw Refusal.stale }
         active?.token = nil
         active?.visible = nil
         admitted = nil
@@ -136,23 +154,26 @@ public actor CatalogReceiver {
         return edit.id
     }
 
-    public func save(_ edit: UUID, on surface: Surface) async throws -> UInt64 {
+    public func save(_ edit: UUID, on surface: Surface,
+                     admittedBy owner: Admission = { true }) async throws -> UInt64 {
         guard !busy, matches(surface), pending?.id == edit else { throw Refusal.stale }
         busy = true
         defer { busy = false }
         admitted = nil
-        return try await persist()
+        return try await persist(admittedBy: owner)
     }
 
-    private func persist() async throws -> UInt64 {
+    private func persist(admittedBy owner: Admission) async throws -> UInt64 {
         guard let current = active, var edit = pending else { throw Refusal.stale }
         do {
             let id = current.owner.page
+            try await validateArchive(edit.archive)
             _ = try await pages.existingDirectory(for: current.owner.book, page: id)
             let stored = try await current.store.load(id)
             guard stored.revision == current.revision && stored.ink == current.archive else { throw Refusal.conflict }
             if edit.save == nil { edit.save = try await current.store.prepare(page: id, ink: edit.archive) }
-            guard let save = edit.save, try await current.store.commit(save) else { throw Refusal.stale }
+            guard let save = edit.save, await owner(), try await current.store.commit(save)
+            else { throw Refusal.stale }
             active?.archive = edit.archive
             active?.revision = save.revision
             pending = nil
@@ -164,12 +185,16 @@ public actor CatalogReceiver {
         }
     }
 
-    private func activate(_ owner: Position, in folder: String) async throws {
+    private func activate(_ owner: Position, in folder: String, admittedBy valid: Admission) async throws {
         let directory = try await pages.existingDirectory(for: owner.book, page: owner.page)
         let store: PageStore
         if let current = active, current.owner.book == owner.book { store = current.store }
         else { store = try PageStore(directory: directory) }
         let record = try await store.load(owner.page)
+        // A structurally valid page can still contain an unreadable drawing.
+        // Do not advance the durable reading position until it decodes.
+        try await validateArchive(record.ink)
+        guard await valid() else { throw Refusal.stale }
         var next = history
         next.recent = owner.book
         next.positions.removeAll { $0.book == owner.book }
@@ -209,7 +234,7 @@ public actor CatalogReceiver {
         return result.reversed()
     }
 
-    private func perform(_ q: Intent, settled: Surface?) async throws {
+    private func perform(_ q: Intent, settled: Surface?, admittedBy owner: Admission) async throws {
         guard q.fromVisit == visit.uuidString, q.book == bookID, q.page == pageID,
               q.edit == editID, q.revision == revision,
               q.action == "createNotebook" || q.title.isEmpty else { throw Refusal.stale }
@@ -219,6 +244,7 @@ public actor CatalogReceiver {
         guard pending == nil || q.action == "retry" else { throw Refusal.pending }
         guard try History.load(pages.readingPositionsURL, catalog: catalog) == history else { throw Refusal.conflict }
 
+        guard await owner() else { throw Refusal.stale }
         switch q.action {
         case "createNotebook":
             guard active == nil, first == nil, q.target.isEmpty, q.destination.isEmpty,
@@ -236,36 +262,36 @@ public actor CatalogReceiver {
                   item.pageIDs == (offer.page.map { [$0] } ?? [])
             else { throw Refusal.invalid }
             if let page = offer.page {
-                try await activate(Position(book: offer.book, page: page), in: q.folder)
+                try await activate(Position(book: offer.book, page: page), in: q.folder, admittedBy: owner)
             } else {
                 // A failed activation can leave a committed page behind. Keep its
                 // reservation until the position is durable. Never reserve twice.
                 if reservation == nil { reservation = try await pages.reserve(in: offer.book) }
                 guard let ticket = reservation, ticket.notebookID == offer.book else { throw Refusal.conflict }
                 let updated = try await pages.finish(ticket, initialArchive: blank)
-                try await activate(Position(book: offer.book, page: ticket.pageID), in: q.folder)
+                try await activate(Position(book: offer.book, page: ticket.pageID), in: q.folder, admittedBy: owner)
                 catalog = updated
             }
         case "openNotebook":
             guard active == nil,
                   let item = catalog.items.first(where: { $0.id.uuidString == q.target && $0.kind == .notebook }),
                   (item.parentID?.uuidString ?? "") == q.folder || (q.folder.isEmpty && history.recent == item.id),
-                  let owner = history.positions.first(where: { $0.book == item.id && $0.page.uuidString == q.destination })
+                  let position = history.positions.first(where: { $0.book == item.id && $0.page.uuidString == q.destination })
             else { throw Refusal.invalid }
-            try await activate(owner, in: q.folder)
+            try await activate(position, in: q.folder, admittedBy: owner)
         case "openPage":
             guard let current = active, q.target == q.book,
                   let item = catalog.items.first(where: { $0.id == current.owner.book }),
                   let page = item.pageIDs.first(where: { $0.uuidString == q.destination })
             else { throw Refusal.invalid }
-            try await activate(Position(book: current.owner.book, page: page), in: q.folder)
+            try await activate(Position(book: current.owner.book, page: page), in: q.folder, admittedBy: owner)
         case "returnToLibrary":
             guard active != nil, q.target.isEmpty, q.destination.isEmpty else { throw Refusal.invalid }
             active = nil
         case "retry":
             guard active != nil, pending?.failed == true, q.target == q.book, q.destination == q.page
             else { throw Refusal.invalid }
-            _ = try await persist()
+            _ = try await persist(admittedBy: owner)
             return
         default: throw Refusal.invalid
         }
@@ -311,7 +337,8 @@ public actor CatalogReceiver {
 
     /// Host-only settlement is required again for each writer action. The caller
     /// must fence input through the result. No surface is inferred from JSON.
-    public func receive(_ packet: Data, settled: Surface? = nil) async throws -> Data {
+    public func receive(_ packet: Data, settled: Surface? = nil,
+                        admittedBy owner: Admission = { true }) async throws -> Data {
         guard !busy else { throw Refusal.busy }
         busy = true
         defer { busy = false }
@@ -348,7 +375,7 @@ public actor CatalogReceiver {
             let intent = try JSONDecoder().decode(Intent.self, from: packet)
             guard admitted == intent.serial else { throw Refusal.stale }
             admitted = nil
-            try await perform(intent, settled: settled)
+            try await perform(intent, settled: settled, admittedBy: owner)
             completed = intent.serial
             result = ["ok": true, "serial": intent.serial, "fromVisit": intent.fromVisit,
                       "toVisit": visit.uuidString, "action": intent.action, "book": bookID,

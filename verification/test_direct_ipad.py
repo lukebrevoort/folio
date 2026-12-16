@@ -12,10 +12,18 @@ ROOT = Path(__file__).resolve().parents[1]
 UDID = "00000000-1111222233334444"
 DEMO = "com.lukebrevoort.folio.ipaddemo"
 PIN = "26396c4acb2ac22328b0f72f84af28f460e73c75"
-FILES = ("app.contract", "toolbar.contract", "library.contract", "pages-organizer.contract",
-         "app.json", "app.ts", "assets/folio-app-icon.png",
-         "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
-         "Storage/Sources/FolioStorage/PageStore.swift")
+COMMON = ("app.contract", "toolbar.contract", "library.contract", "pages-organizer.contract",
+          "app.json", "app.ts", "assets/folio-app-icon.png", "Storage/Sources/FolioStorage/PageStore.swift")
+LEGACY = COMMON + ("modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift")
+FILES = COMMON + ("FolioLibrary/Sources/FolioLibrary/LibraryStore.swift",
+                  "FolioLibrary/Sources/FolioLibrary/LibraryPlacement.swift",
+                  "NotebookPages/Sources/NotebookPages/NotebookPages.swift",
+                  "NotebookPages/Sources/NotebookPages/CatalogReceiver.swift",
+                  "NotebookPages/Apple/CatalogAdapter.swift", "NotebookPages/Apple/CatalogModule.swift")
+
+
+def staged_name(rel):
+    return "modules/apple/" + Path(rel).name if rel.endswith(".swift") else rel
 
 
 def ipad(udid=UDID, name="Test tablet", *, kind="physical", model="iPad Air", paired="paired", tunnel="connected"):
@@ -92,18 +100,21 @@ else:
 
 
 class DirectIPad(unittest.TestCase):
-    def invoke(self, *args, devices=None, missing=None, **overrides):
+    def invoke(self, *args, devices=None, missing=None, alias=None, **overrides):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = Path(tmp.name) / "folder with spaces"
         tools = d/"tools"
         for path in (tools, d/"scripts", d/"exact", d/"tmp",d/"verification"):
             path.mkdir(parents=True)
-        for rel in (*FILES, "scripts/run-ios.sh"):
+        for rel in (*dict.fromkeys(FILES + LEGACY), "scripts/run-ios.sh"):
             if rel == missing:
                 continue
             (d/rel).parent.mkdir(exist_ok=True, parents=True)
-            shutil.copy(ROOT/rel,d/rel)
+            if alias == rel:
+                (d/rel).symlink_to(ROOT/rel)
+            else:
+                shutil.copy(ROOT/rel,d/rel)
         if (ROOT/"scripts/ipad.py").exists():
             shutil.copy(ROOT/"scripts/ipad.py",d/"scripts")
         for cmd in ("mkdir","cp","mktemp"):
@@ -141,6 +152,25 @@ exec "$PY" "$@"
                     self.assertEqual((result.returncode, calls), (1, []))
                     self.assertIn(name, result.stderr)
 
+    def test_direct_missing_or_aliased_module_stops_before_admission(self):
+        for rel in FILES:
+            if not rel.endswith(".swift"):
+                continue
+            for problem in ("missing", "alias"):
+                with self.subTest(rel=rel, problem=problem):
+                    _, result, calls = self.invoke("--ipad", UDID, **{problem: rel})
+                    self.assertEqual((result.returncode, calls), (1, []))
+                    self.assertIn(rel, result.stderr)
+
+    def check_files(self, stage, files):
+        self.assertEqual({str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file()},
+                         {staged_name(rel) for rel in files})
+        for rel in files:
+            if rel != "app.json":
+                path = stage / staged_name(rel)
+                self.assertFalse(path.is_symlink())
+                self.assertEqual(path.read_bytes(), (ROOT / rel).read_bytes())
+
     def test_physical_target_and_isolated_staging(self):
         d,p,calls=self.invoke("--ipad",UDID,devices=[ipad("11111111-5555666677778888"),ipad()])
         self.assertEqual(p.returncode,0,p.stderr)
@@ -155,10 +185,7 @@ exec "$PY" "$@"
         expected["app"]["name"]=expected["name"]="Folio Demo"
         self.assertEqual(json.loads(config.read_text()),expected)
         self.assertEqual((d/"app.json").read_bytes(),(ROOT/"app.json").read_bytes())
-        for rel in FILES:
-            if rel != "app.json":
-                dst="modules/apple/PageStore.swift" if rel.startswith("Storage/") else rel
-                self.assertEqual((stage/dst).read_bytes(),(ROOT/rel).read_bytes())
+        self.check_files(stage, FILES)
 
     def test_helper_refuses_the_repository_as_a_device_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -232,6 +259,7 @@ exec "$PY" "$@"
         d,p,calls=self.invoke("--build-only")
         self.assertEqual((p.returncode,calls),(42,["health","bun --ios --no-install --json"]))
         self.assertEqual((d/".exact/folio-ios/app.json").read_bytes(),(ROOT/"app.json").read_bytes())
+        self.check_files(d/".exact/folio-ios", LEGACY)
 
 
 if __name__=="__main__":

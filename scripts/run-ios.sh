@@ -22,8 +22,23 @@ root=$(cd -- "${runner%/*}/.." && pwd -P)
 # Resolve the authored UI closure before admission. Neither path may fall
 # back to a leftover component when the checkout is incomplete.
 contracts=(app.contract toolbar.contract library.contract pages-organizer.contract)
-for file in "${contracts[@]}"; do
+store=Storage/Sources/FolioStorage/PageStore.swift
+if [[ $mode == --ipad ]]; then
+  # Exact compiles one flat Swift module. The direct demo has exactly one
+  # catalog owner and no default-notebook module or orphan importer.
+  swift=("$store" FolioLibrary/Sources/FolioLibrary/{LibraryStore,LibraryPlacement}.swift
+         NotebookPages/Sources/NotebookPages/{NotebookPages,CatalogReceiver}.swift
+         NotebookPages/Apple/{CatalogAdapter,CatalogModule}.swift)
+else
+  swift=("$store" modules/apple/{FolioInk,InkNotebook,InkPages}.swift)
+fi
+for file in "${contracts[@]}" app.json app.ts assets/folio-app-icon.png "${swift[@]}"; do
   [[ -f "$root/$file" && ! -L "$root/$file" ]] || { echo "Missing authored input: $file" >&2; exit 1; }
+  parent=$file
+  while [[ $parent == */* ]]; do
+    parent=${parent%/*}
+    [[ ! -L "$root/$parent" ]] || { echo "Aliased input: $file" >&2; exit 1; }
+  done
 done
 # Keep the resource guard for both native builds. Even build-only can probe a Simulator.
 python3 -I -B "$root/verification/simulator_host.py"
@@ -48,8 +63,7 @@ mkdir -p "$stage/modules/apple" "$stage/assets"
 for file in "${contracts[@]}"; do cp "$root/$file" "$stage/"; done
 cp "$root/app.json" "$root/app.ts" "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
-cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
-cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
+for file in "${swift[@]}"; do cp "$root/$file" "$stage/modules/apple/"; done
 
 if [[ $mode == --ipad ]]; then
   export EXACT_ROOT="$exact" EXACT_APP_DIR="$stage" EXACT_FEEDBACK=0

@@ -19,28 +19,30 @@ save replies and reading positions are inputs. No ink, disk or device result fol
 
 ## File-backed receiver on Linux
 
-Run these with a Swift 6 toolchain, Bun, Python 3 and GNU timeout, as an
-unprivileged Linux user. Both use private temporary data only.
+Use Swift 6, Bun 1.4.2, Python 3 and GNU timeout as an unprivileged Linux user.
+The app and all notebooks in these commands are disposable.
 
-```sh
-bash tests/catalog-route/receiver/check.sh 5
-bash tests/catalog-route/receiver/check.sh 6
-```
+    bash tests/catalog-route/receiver/check.sh 5 staged
+    bash tests/catalog-route/receiver/check.sh 6 staged
 
-The first builds Swift 5 language mode unoptimized. The second uses Swift 6
-and optimization. To reproduce the missing receiver first, copy only the
-`tests/catalog-route/receiver` directory into a clean export of the routing
-parent and run the same commands. Both should fail at the two-notebook
-assertion. The legacy host is a separate control in the passing runs.
+Both checks use the direct wrapper with closed command doubles. They compile
+its flat Swift file set and a test-only host. A compile-only probe checks
+the iOS session declaration and its nested self reference with Foundation
+stand-ins for the drawing codec and context. Linux substitutes Glibc for
+Darwin in a temporary PageStore copy. Swift 5 runs unoptimized and Swift 6
+uses optimization. Omit the staged argument to test the package alone.
+The actual TypeScript dispatch calls Swift over standard I/O. The marks,
+archive validator, attachment and input fence are synthetic. The storage,
+serial queue, save failures, reading positions and process restarts are real.
+The browser command above continues to use scripted replies.
 
-The fixture calls the real `app.ts` with the Swift receiver over test-only
-standard I/O. The catalog, reservations, positions, page files, locks, failed
-save and Retry are real. Marks are synthetic opaque bytes. The test host
-simulates surface attachment and settlement. New processes must recover
-the exact page and bytes without carrying over pending edits or handles.
-The shell and visual replay above still use their previous hosts.
+To reproduce the previous stage failure, copy only receiver/stage.py into
+the same location on the parent and run it with a fresh destination. It
+must report the four legacy files instead of the seven demo files. To
+reproduce the unreadable archive advancing the position, use just the new
+receiver/check.mjs on that parent and run the package check without staged.
 
-## Receiver contract before Apple activation
+## Receiver contract for the direct demo
 
 The public FolioInk module only supports the default notebook. Keep that host on the
 legacy path. A compatible host must explicitly supply `state.catalog` with protocol
@@ -63,20 +65,31 @@ legacy startup. Use the exact request and response fields in `app.ts` and `flow.
   UUID catalog directory to the legacy orphan importer. Require settled pen input
   before transitions. Keep tool changes, management and swipe creation disabled.
 
-The original nine-file package inventory had four required runtime inputs.
-The receiver adds one. The Linux check links exactly these five source units.
+The direct demo stages the seven shared app inputs plus exactly these
+seven Swift sources. Exact compiles the top level of modules/apple as a
+single module. The shared PageStore appears once.
 
-| Module | Required sources | Other inventory |
-|---|---|---|
-| FolioLibrary | LibraryStore.swift, LibraryPlacement.swift | LibraryFind.swift and LibrarySearch.swift are unused here |
-| FolioStorage | PageStore.swift | Share one module with the host |
-| NotebookPages | NotebookPages.swift, CatalogReceiver.swift | One receiver per catalog root |
+| Source area | Swift files |
+|---|---|
+| FolioLibrary | LibraryStore.swift, LibraryPlacement.swift |
+| Storage | PageStore.swift |
+| NotebookPages | NotebookPages.swift, CatalogReceiver.swift |
+| NotebookPages/Apple | CatalogAdapter.swift, CatalogModule.swift |
 
-The three Package.swift manifests describe the build. The full packages
-include the two search files. All ten inputs are inventoried separately.
-Keep the eleven-file legacy wrapper unchanged until a catalog-aware Apple
-adapter can use this same FolioStorage type in place of a second flat copy.
-The adapter must supply a reproducible valid blank, attach a matching
-surface, fence input and retain any refused capture. An old surface or a
-JSON field cannot assert settlement. No Apple receiver is linked. Pages
-cards show numbers and a selection marker only.
+The three Package.swift files and two search files remain package-only.
+The Simulator path retains its previous eleven inputs. The direct adapter
+requires the Folio Demo ID and opens only CatalogDemo-v1 inside the app’s
+data root. A failure cannot select the previous notebook. An existing
+demo’s root-level notes are left alone and do not appear in this catalog.
+
+The iOS-only view and PencilKit codec still need an Apple build and
+physical verification. The input fence is for ordinary pen navigation.
+It confers no eraser, history, color, width, swipe or management authority.
+A revoked fence or closed session during decoding must preserve the old
+position. A file replacement that has begun cannot be rolled back. Page
+cards show numbers and a selection marker without ink thumbnails.
+
+The view retirement check keeps a failed edit in the same running process.
+A replacement must match the notebook, page and visit and attach before
+Retry. A cold process sees only the last durable revision. Verify actual
+view replacement during a refused write and after Retry on a device.

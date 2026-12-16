@@ -1,6 +1,8 @@
 import Foundation
+#if canImport(FolioLibrary)
 import FolioLibrary
 import FolioStorage
+#endif
 
 public struct PageCreation: Codable, Equatable, Sendable {
     public let notebookID: UUID
