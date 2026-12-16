@@ -49,3 +49,51 @@ The default command never certifies native same-notebook identity. Every termina
 The screenshot must explicitly report JSON Boolean true for front. The active page must have the sole current marker, visible before capture and at confirmation. Pixel checks trace one connected white component through both arms of the check against a green surround. Four disconnected highlights cannot satisfy it. The cropped image is a fixture-specific check and requires separate native calibration.
 
 The candidate exposes a legacy display key and page IDs. A changed key, ordered membership or active ID fails. A cloned notebook with identical IDs and content cannot be distinguished without a durable notebook identity. The test does not infer that identity, inspect storage, or change app code. Native protocol, pixel calibration and timing still require an observed Simulator replay.
+
+## Catalog writer frame regression
+
+This separate Linux test covers a red triangle on synthetic paper. It checks the writer itself.
+The legacy preview test above checks a blue thumbnail and a selection badge.
+
+With Python 3.10+ and Pillow 9.1+, run from the repository root.
+
+~~~sh
+python3 -IB verification/pages-readiness/test_catalog_frames.py -v
+~~~
+
+Only `visible-pair` is a clean result. It requires two or more consecutive, non-overlapping
+samples, each with the expected mark. Identical PNG bytes are fine on separate requests.
+Every sample must start and end on the same clean, mounted notebook, page, visit and revision
+with a reachable position, one model stroke and the original ink bytes in the stored page.
+The tests supply the request sequence and times. They cannot authenticate a capture.
+
+| Observations | Interpretation |
+| --- | --- |
+| One blank or one visible | One sample cannot establish persistence |
+| Repeated blanks | No visible mark in the sampled frames |
+| Blank then two visible | Late appearance, retaining the initial failure |
+| A wrong mark, lost visibility or incomplete recovery | No clean result |
+| Different owner, archive, revision or visit | Reject the comparison |
+
+### Exercise the public bind code
+
+With a Swift 6 Linux toolchain, set CATALOG to a separate clean checkout of the
+[pinned public catalog](https://github.com/lukebrevoort/folio/commit/7399ad28f86a2a17f1fa6448c1bb2f0650a5768c).
+For a new checkout outside this repository, run the first line once.
+
+~~~sh
+git clone --single-branch --no-tags --branch retest/catalog-demo-7399ad2 https://github.com/lukebrevoort/folio.git "$CATALOG"
+python3 -IB verification/pages-readiness/replay_bind.py "$CATALOG" --swift-version 5
+python3 -IB verification/pages-readiness/replay_bind.py "$CATALOG" --swift-version 6
+~~~
+
+The replay reads Git blobs using the [catalog pins and manifest](../portable_receipt/ipad_inputs.py).
+It compiles the original CatalogCanvas class with its adapter, session, receiver and file-backed
+storage in a temporary directory. The Linux build substitutes Glibc for Darwin in PageStore.
+View geometry, the module host, stroke codec and paper crops are test doubles.
+A stale visit, absent window, zero bounds and hidden paper must each remain unmounted.
+Repeated layout must attach just once. The same four mounted reads then accompany a blank
+pair, a different red mark and a matching pair. Only the matching pair qualifies.
+
+These tests do not measure presentation latency or run Exact, UIKit or PencilKit.
+They cannot verify an installed app, grant device access or diagnose why a frame was blank.
