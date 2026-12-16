@@ -2,22 +2,28 @@
 // It bypasses host scrolling, physical hit testing and accessibility services.
 use exact_kernel::{Kernel, PropId};
 use exact_plan::Plan;
-use exact_runner::{Event, Runner};
+use exact_runner::{Event, KeyboardEvent, Runner};
+
+fn boot(bytes: &[u8]) -> Runner<()> {
+    Runner::boot(
+        Plan::decode(bytes).unwrap(),
+        (),
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap()
+}
+
 fn main() {
     let bytes = std::fs::read("app.plan").unwrap();
     check_page_accessibility(&bytes);
+    check_cancelled_press(&bytes);
     let tests: serde_json::Value =
         serde_json::from_slice(&std::fs::read("tests.json").unwrap()).unwrap();
     let (mut taps, mut checks) = (0, 0);
     for t in tests["tests"].as_array().unwrap() {
-        let mut r = Runner::boot(
-            Plan::decode(&bytes).unwrap(),
-            (),
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut r = boot(&bytes);
         for step in t["steps"].as_array().unwrap() {
             let target = step["target"].as_str().unwrap_or("");
             let root = r.roots()[0];
@@ -130,14 +136,7 @@ fn main() {
 // Inspect the generated kernel tree directly. A missing attribute and
 // an explicit false value represent different kinds of button.
 fn check_page_accessibility(bytes: &[u8]) {
-    let mut r = Runner::boot(
-        Plan::decode(bytes).unwrap(),
-        (),
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let mut r = boot(bytes);
     let tile = |r: &Runner<()>, name: &str| r.kernel().find_first_by_test_id(name).expect(name);
     let first = tile(&r, "tile-x2");
     let second = tile(&r, "tile-r4");
@@ -196,4 +195,41 @@ fn check_page_accessibility(bytes: &[u8]) {
         check(&r, 1, selected);
     }
     println!("Passed 7 page accessibility snapshots with stable tile identities");
+}
+
+// Repeating Enter on the replacement button must not switch modes again.
+// A tile press already in flight at Escape must not become an open.
+fn check_cancelled_press(bytes: &[u8]) {
+    let mut r = boot(bytes);
+    let key = |r: &Runner<()>, name: &str| r.kernel().find_first_by_test_id(name).expect(name);
+    let view = |r: &Runner<()>, name: &str| r.kernel().node_by_key(key(r, name)).unwrap().id;
+    let check_text = |r: &Runner<()>, name: &str, expected: &str| {
+        let node = r.kernel().node_by_key(key(r, name)).unwrap();
+        assert_eq!(node.props.str(PropId::Text), Some(expected), "{name}");
+    };
+    for button in ["select", "done"] {
+        for repeat in [false, true] {
+            let mut enter = KeyboardEvent::chord("Enter");
+            enter.repeat = repeat;
+            r.dispatch(view(&r, button), Event::Key(enter)).unwrap();
+            let prevented = r.take_commands().iter().any(|c| c.name == "preventDefault");
+            assert_eq!(prevented, repeat, "{button} repeat={repeat}");
+        }
+        if button == "select" {
+            r.dispatch(view(&r, button), Event::Press).unwrap();
+        }
+    }
+    let old = view(&r, "tile-r4");
+    r.dispatch(
+        view(&r, "pages-organizer"),
+        Event::Keycapture(KeyboardEvent::chord("Escape")),
+    )
+    .unwrap();
+    check_text(&r, "pages-heading", "Pages");
+    let _ = r.dispatch(old, Event::Press);
+    check_text(&r, "count", "0 requests");
+    r.dispatch(view(&r, "tile-r4"), Event::Press).unwrap();
+    check_text(&r, "count", "1 requests");
+    check_text(&r, "receipt", "open/book-A/r4");
+    println!("Passed held Enter, cancelled tile press and fresh open");
 }

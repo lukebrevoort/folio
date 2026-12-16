@@ -51,6 +51,7 @@ component PageGrid
     requestTrashConfirmation: action
 
   state selecting = false
+  state escapeGeneration = 0
   state adding = false
   state picked: string[] = []
   derive ids = catalog.pageIDs
@@ -69,11 +70,35 @@ component PageGrid
     adding = false
     picked = []
 
-  action begin
+  action begin(activation: MouseEvent)
     if canSelect
       adding = false
       picked = []
       selecting = true
+      if activation.detail == 0 and activation.pointerType == ""
+        focus(`pages-done-${catalog.notebookID}`)
+
+  action cancelSelection(restoreFocus: bool)
+    if active
+      finish()
+      if restoreFocus
+        focus(`pages-select-${catalog.notebookID}`)
+
+  action done(activation: MouseEvent)
+    cancelSelection(activation.detail == 0 and activation.pointerType == "")
+
+  // Holding Enter must not trigger the button that receives focus next.
+  action modeKey(k: string, event: KeyboardEvent)
+    if event.repeat and not event.isComposing and (k == "Enter" or k == " ")
+      preventDefault()
+
+  action selectionKey(k: string, event: KeyboardEvent)
+    if active and k == "Escape" and not event.isComposing
+      preventDefault()
+      stopPropagation()
+      // Retire any held tile before its release can open a page.
+      escapeGeneration = escapeGeneration + 1
+      cancelSelection(true)
 
   action toggleAll
     if active
@@ -113,15 +138,15 @@ component PageGrid
       finish()
 
   view
-    column flex=1 min-height=0 width="100%" background-color="light-dark(#f7f6f1, #202623)"
+    column testId="pages-organizer" keycapture=selectionKey flex=1 min-height=0 width="100%" background-color="light-dark(#f7f6f1, #202623)"
       column padding=16 gap=8 flex-shrink=0
         row align-items="center" gap=8 flex-wrap="wrap"
           text (active ? `${count} selected` : "Pages") font-size=23 font-weight=700 flex-grow=1 role="status" testId="pages-heading" color="light-dark(#23372f, #eff5ee)"
           if active
-            button "Done" press=finish testId="done" aria-label="End page selection" min-width=64 min-height=48
+            button "Done" id=`pages-done-${catalog.notebookID}` key=modeKey press=done testId="done" aria-label="End page selection" min-width=64 min-height=48
           else
             if canSelect
-              button "Select" press=begin testId="select" aria-label="Select pages" min-width=74 min-height=48
+              button "Select" id=`pages-select-${catalog.notebookID}` key=modeKey press=begin testId="select" aria-label="Select pages" min-width=74 min-height=48
             if catalog.canAdd or catalog.canImport
               button "+" press=toggleAdd testId="plus" aria-label="Add pages" aria-expanded=adding width=48 height=48 appearance="none" font-size=26 border-radius=24 color="#ffffff" background-color="#285c50"
         if active
@@ -146,7 +171,7 @@ component PageGrid
       else
         scroll flex=1 min-height=0 testId="page-scroll"
           view display="grid" grid-template-columns="repeat(auto-fill, minmax(124px, 1fr))" gap=12 padding=16 width="100%" box-sizing="border-box" testId="page-grid"
-            for id, index in ids key=id
+            for id, index in ids key=`${escapeGeneration}:${id}`
               button press=tapPage(id) testId=`tile-${id}` aria-label=`${active ? (ordered.includes(id) ? "Deselect" : "Select") : "Open"} page ${index + 1} of ${ids.length}${catalog.currentID == some(id) ? ", current page" : ""}` aria-pressed=(active ? some(ordered.includes(id)) : none) aria-current=(not active and catalog.currentID == some(id) ? "page" : "false") appearance="none" min-height=152 padding=8 display="flex" flex-direction="column" align-items="center" gap=8 border-radius=14 background-color=((active ? ordered.includes(id) : catalog.currentID == some(id)) ? "light-dark(#dcebe3, #354d41)" : "transparent")
                 column width=80 height=100 align-items="center" justify-content="center" gap=8 background-color="light-dark(#fffefa, #303b36)" border="1px solid -exact-separator" border-radius=5
                   if active
