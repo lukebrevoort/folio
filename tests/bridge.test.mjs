@@ -27,7 +27,7 @@ test('native state is observed and unsaved or undo state is preserved', async ()
     watch: topic => events.push(topic),
     later: request => { events.push(request); return state; },
   };
-  assert.deepEqual(await call('writingState', ['ios'], native), state);
+  assert.deepEqual(await call('writingState', ['ios'], native), { ...state, catalog: null });
   assert.deepEqual(events, ['writing', { op: 'state' }]);
 });
 

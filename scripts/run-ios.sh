@@ -19,6 +19,12 @@ esac
 runner=${BASH_SOURCE[0]}
 [[ $runner == */* ]] || runner="./$runner"
 root=$(cd -- "${runner%/*}/.." && pwd -P)
+# Resolve the authored UI closure before admission. Neither path may fall
+# back to a leftover component when the checkout is incomplete.
+contracts=(app.contract toolbar.contract library.contract pages-organizer.contract)
+for file in "${contracts[@]}"; do
+  [[ -f "$root/$file" && ! -L "$root/$file" ]] || { echo "Missing authored input: $file" >&2; exit 1; }
+done
 # Keep the resource guard for both native builds. Even build-only can probe a Simulator.
 python3 -I -B "$root/verification/simulator_host.py"
 exact=$(cd -- "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout.}" && pwd -P)
@@ -39,7 +45,8 @@ else
   stage="$root/.exact/folio-ios"
 fi
 mkdir -p "$stage/modules/apple" "$stage/assets"
-cp "$root/"{app.contract,toolbar.contract,app.json,app.ts} "$stage/"
+for file in "${contracts[@]}"; do cp "$root/$file" "$stage/"; done
+cp "$root/app.json" "$root/app.ts" "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"

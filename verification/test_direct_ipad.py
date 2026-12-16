@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 UDID = "00000000-1111222233334444"
 DEMO = "com.lukebrevoort.folio.ipaddemo"
 PIN = "26396c4acb2ac22328b0f72f84af28f460e73c75"
-FILES = ("app.contract", "toolbar.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
+FILES = ("app.contract", "toolbar.contract", "library.contract", "pages-organizer.contract",
+         "app.json", "app.ts", "assets/folio-app-icon.png",
          "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
          "Storage/Sources/FolioStorage/PageStore.swift")
 
@@ -91,7 +92,7 @@ else:
 
 
 class DirectIPad(unittest.TestCase):
-    def invoke(self, *args, devices=None, **overrides):
+    def invoke(self, *args, devices=None, missing=None, **overrides):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = Path(tmp.name) / "folder with spaces"
@@ -99,6 +100,8 @@ class DirectIPad(unittest.TestCase):
         for path in (tools, d/"scripts", d/"exact", d/"tmp",d/"verification"):
             path.mkdir(parents=True)
         for rel in (*FILES, "scripts/run-ios.sh"):
+            if rel == missing:
+                continue
             (d/rel).parent.mkdir(exist_ok=True, parents=True)
             shutil.copy(ROOT/rel,d/rel)
         if (ROOT/"scripts/ipad.py").exists():
@@ -129,6 +132,14 @@ exec "$PY" "$@"
         self.assertNotIn(UDID,p.stdout+p.stderr)
         self.assertNotIn("Test tablet",p.stdout+p.stderr)
         return d,p,trace.read_text().splitlines()
+
+    def test_missing_library_or_pages_stops_both_stages(self):
+        for args in [("--ipad", UDID), ("--build-only",)]:
+            for name in ("library.contract", "pages-organizer.contract"):
+                with self.subTest(args=args, name=name):
+                    _, result, calls = self.invoke(*args, missing=name)
+                    self.assertEqual((result.returncode, calls), (1, []))
+                    self.assertIn(name, result.stderr)
 
     def test_physical_target_and_isolated_staging(self):
         d,p,calls=self.invoke("--ipad",UDID,devices=[ipad("11111111-5555666677778888"),ipad()])
