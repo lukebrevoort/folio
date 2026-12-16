@@ -271,3 +271,24 @@ test "a wrapped notebook title keeps adjacent book and folder targets aligned" o
   expect text "opened" == "FD9C867F-FAE3-4AEB-977F-05541DDAE457"
   expect text "selected" == "AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"
   expect text "dispatch-count" == "1"
+
+test "a compact card gives a long title room without stealing the actions target" on linux, ios
+  size 280x768
+  expect text "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" == "Observations from the coastal field station"
+  expect layout "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" width >= 150
+  expect layout "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" right <= layout "library-open-FD9C867F-FAE3-4AEB-977F-05541DDAE457" right
+  expect layout "library-more-FD9C867F-FAE3-4AEB-977F-05541DDAE457" width >= 44
+  tap "library-more-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect tree has "library-rename-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect tree has "library-move-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect tree missing "opened"
+  tap "library-more-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  tap "library-open-FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect text "opened" == "FD9C867F-FAE3-4AEB-977F-05541DDAE457"
+  expect text "selected" == "AC29F43D-6161-45D1-A1FC-9ACEBB61CE89"
+  expect text "dispatch-count" == "1"
+
+test "portrait still fits the long and short titles beside their covers" on linux, ios
+  size 768x1024
+  expect layout "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" width == layout "library-name-936592E4-4ECE-4B97-880F-2466DDC6D789" width within 0.5
+  expect layout "library-name-FD9C867F-FAE3-4AEB-977F-05541DDAE457" right <= layout "library-open-FD9C867F-FAE3-4AEB-977F-05541DDAE457" right
