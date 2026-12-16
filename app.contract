@@ -90,10 +90,26 @@ component Folio
     showingPages = false
     run("openPage", id)
 
+  // A tool-write reply and the subsequent notebook refresh are separate.
+  // Keep Eraser until the same visit confirms the requested Pen color.
+  state requestedColor = ""
+  state colorVisit = ""
+
+  task settleColor when visit != colorVisit or (not pending(operation) and not pending(writing)) key=visit
+    change(finishColor)
+
+  action finishColor
+    if requestedColor != ""
+      let accepted = match operation { case some(reply) => reply.ok, case none => false }
+      if accepted and not failed(operation) and not failed(writing) and not locked and visit == colorVisit and writing.tool.color == requestedColor
+        erasing = false
+      requestedColor = ""
+
   action chooseColor(ticket: string, color: string)
     if ticket == scope and not locked
       retire()
-      erasing = false
+      requestedColor = color
+      colorVisit = visit
       let old = writing.tool
       let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
       send operation = write("saveTool", writing.active, color, old.width, old.custom, recents)
@@ -101,7 +117,8 @@ component Folio
   action addFavorite(ticket: string, color: string)
     if ticket == scope and not locked
       retire()
-      erasing = false
+      requestedColor = color
+      colorVisit = visit
       let old = writing.tool
       let recents = [color].concat(old.recents.filter(c => c != color)).slice(0, 8)
       let custom = [color].concat(old.custom.filter(c => c != color))

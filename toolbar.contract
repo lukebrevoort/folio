@@ -179,6 +179,12 @@ style WriterButton
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
 
+style WriterColorAction
+  appearance="none" display="flex" align-items="center" justify-content="center" box-sizing="border-box"
+  flex-grow=1 min-width=44 min-height=44 padding="6px 10px" border-radius=10 font-weight=600
+  :focus-visible
+    outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
+
 // The caller rotates scope on every availability or selection change, including
 // a failed save followed by recovery on the same page. A press has no pointer
 // ID in Exact. Pair the preceding down and up here, then consume them once.
@@ -203,6 +209,10 @@ component WriterKey
   resource size = exactViewport() as shape WriterSize
   derive tiny = size.width < 400
   derive toolKey = name == "pen" or name == "eraser"
+  derive swatch = name.startsWith("pen-hue-") or name.startsWith("pen-recent-") or name.startsWith("pen-older-")
+  derive useColor = name == "pen-use-color"
+  derive favorite = name == "pen-add-favorite"
+  derive keepFocus = toolKey or name == "undo" or name == "redo" or name.startsWith("pen-favorite-")
 
   action start(e: PointerEvent)
     // A primary mouse button cannot go down twice without a release. Recover
@@ -234,18 +244,38 @@ component WriterKey
     cancel()
     if not blocked and ticket == scope and fresh
       choose(ticket)
-      if e.detail == 0 and menu == "" and not name.startsWith("pen-preset-")
+      if e.detail == 0 and keepFocus
         focus(name, preventScroll=true)
 
   view
     for ticket in [scope] key=ticket
-      button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected
-        aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
-        disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
-        width=(name == "pen" ? (tiny ? 65 : 104) : name == "eraser" ? (tiny ? 91 : 128) : name == "pen-width-toggle" and size.width >= 600 ? 105 : name == "pen-width-toggle" or name == "pen-palette-toggle" ? 50 : 44)
-        border=(active and (toolKey or expanded) ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
-        background-color=(active and toolKey ? oxide() : active ? "light-dark(#EEE6D7, #3D352C)" : "transparent") opacity=(blocked ? 0.48 : 1)
-        children
+      if useColor or favorite
+        button class=WriterColorAction id=name testId=name disabled=blocked
+          key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
+          width=(favorite ? "100%" : "auto") background-color=(favorite ? board() : oxide()) color=(favorite ? lettering() : onOxide())
+          border=(favorite ? "1px solid -exact-separator" : "0px solid transparent")
+          text label
+      else
+        button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected border-radius=(swatch ? 8 : 10)
+          aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
+          disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
+          width=(name == "pen" ? (tiny ? 65 : 104) : name == "eraser" ? (tiny ? 91 : 128) : name == "pen-width-toggle" and size.width >= 600 ? 105 : name == "pen-width-toggle" or name == "pen-palette-toggle" ? 50 : 44)
+          border=(active and (toolKey or expanded) ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
+          background-color=(active and swatch ? "light-dark(#e7eee7, #364e3d)" : active and toolKey ? oxide() : active ? "light-dark(#EEE6D7, #3D352C)" : "transparent") opacity=(blocked ? 0.48 : 1)
+          children
+
+component WriterSwatch
+  props
+    scope: string
+    hex: string
+    selected: string
+    label: string
+    target: string
+    disabled: bool
+    onPick: action
+  view
+    WriterKey(scope=scope, name=target, label=label, disabled=disabled, selected=some(selected == hex), menu="", expanded=false, choose=onPick)
+      view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid light-dark(#68766c, #a6b8aa)")
 
 component WriterHistory
   props
@@ -560,28 +590,29 @@ component WriterPalette
           if editing
             row align-items="center" gap=8 flex-shrink=0
               view width=28 height=28 border-radius=8 background-color=(valid == "" ? "transparent" : valid) border="1px solid light-dark(#68766c, #a6b8aa)"
-              input type="text" id="pen-hex" testId="pen-hex" aria-label="Hex color" aria-invalid=(valid == "") value=draft input=typeColor disabled=blocked min-height=44 flex=1 min-width=0 autocapitalize="none" autocorrect="off" spellcheck=false
+              input type="text" id="pen-hex" testId="pen-hex" aria-label="Hex color" aria-invalid=(valid == "") value=draft input=typeColor disabled=blocked direction="ltr" min-height=44 flex=1 min-width=0 autocapitalize="none" autocorrect="off" spellcheck=false
             if valid == ""
               text "Enter a 3- or 6-digit hex color." role="status" testId="pen-hex-error" color="light-dark(#a73542, #ff9da5)" font-size="0.8125rem"
             row gap=6 flex-wrap="wrap" flex-shrink=0
-              button "Palette" press=back min-height=44
-              button "Use color" press=selectInk(valid, false, ticket) testId="pen-use-color" disabled=(blocked or valid == "") min-height=44
-              button press=selectInk(valid, true, ticket) testId="pen-add-favorite" disabled=(blocked or valid == "" or known) min-height=44
-                text (known ? "Already a favorite" : "Add to favorites")
+              button "Palette" class=WriterColorAction press=back background-color="light-dark(#EEE6D7, #3D352C)" color=lettering()
+              // A held action belongs to one draft. Editing leaves the field mounted but retires both actions.
+              for ink in [valid] key=ink
+                WriterKey(scope=ticket, name="pen-use-color", label="Use color", disabled=(blocked or ink == ""), selected=none, menu="", expanded=false, choose=selectInk(ink, false))
+                WriterKey(scope=ticket, name="pen-add-favorite", label=(known ? "Already a favorite" : "Add to favorites"), disabled=(blocked or ink == "" or known), selected=none, menu="", expanded=false, choose=selectInk(ink, true))
           else
             row role="group" aria-label="Colors by hue" flex-wrap="wrap" flex-shrink=0
               for swatch in hues key=swatch.hex
-                PenColorButton(hex=swatch.hex, selected=color, label=penInkLabel(hues, swatch.hex), target=`pen-hue-${swatch.hex.slice(1)}`, disabled=blocked, onPick=selectInk(swatch.hex, false, ticket))
+                WriterSwatch(scope=ticket, hex=swatch.hex, selected=color, label=penInkLabel(hues, swatch.hex), target=`pen-hue-${swatch.hex.slice(1)}`, disabled=blocked, onPick=selectInk(swatch.hex, false))
             if recents.length > 0
               text "Recents" font-size="0.8125rem" font-weight=600 flex-shrink=0
               row role="group" aria-label="Recents" flex-wrap="wrap" flex-shrink=0
                 for recent in recents.slice(0, 5) key=recent
-                  PenColorButton(hex=recent, selected=color, label=penInkLabel(hues, recent), target=`pen-recent-${recent.slice(1)}`, disabled=blocked, onPick=selectInk(recent, false, ticket))
+                  WriterSwatch(scope=ticket, hex=recent, selected=color, label=penInkLabel(hues, recent), target=`pen-recent-${recent.slice(1)}`, disabled=blocked, onPick=selectInk(recent, false))
             if favorites.length > 0
               text "More favorites" font-size="0.8125rem" font-weight=600 flex-shrink=0
               row role="group" aria-label="More favorites" flex-wrap="wrap" flex-shrink=0
                 for older in favorites key=older
-                  PenColorButton(hex=older, selected=color, label=penInkLabel(hues, older), target=`pen-older-${older.slice(1)}`, disabled=blocked, onPick=selectInk(older, false, ticket))
+                  WriterSwatch(scope=ticket, hex=older, selected=color, label=penInkLabel(hues, older), target=`pen-older-${older.slice(1)}`, disabled=blocked, onPick=selectInk(older, false))
             button "Add color" press=editColor disabled=blocked id="pen-add-color" testId="pen-add-color" min-height=44 align-self="flex-start" flex-shrink=0
 
       column popover="auto" id="pen-width-settings" testId="pen-width-settings" toggle=widthToggle key=escape role="dialog" aria-label="Stroke width"
