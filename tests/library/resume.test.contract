@@ -226,3 +226,18 @@ test "portrait keeps the location above the page even with space for both inline
   expect text "continue-label" == "Continue in Library"
   expect text "continue-target" == "Field notes · Page 1"
   expect layout "continue-label" bottom <= layout "continue-target" top
+
+test "declined keyboard navigation preserves focus and the pending open" on web, linux
+  size 768x1024
+  tap "delay"
+  tap "library-continue"
+  type "library-open-FE87C081-99CA-422F-A310-BD9974D56278" key "Enter"
+  expect focused "library-open-FE87C081-99CA-422F-A310-BD9974D56278"
+  expect text "library-title" == "Library"
+  expect tree missing "library-back"
+  expect tree has "finish"
+  expect text "open-count" == "0"
+  tap "finish"
+  expect text "opened" == "936592E4-4ECE-4B97-880F-2466DDC6D789"
+  expect text "selected" == "ED236735-B06F-47CA-89A9-370805EAAB4D"
+  expect text "open-count" == "1"

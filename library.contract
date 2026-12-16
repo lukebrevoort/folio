@@ -122,18 +122,25 @@ component NotebookLibraryWithFirstPage
     else
       createNotebook(folderID)
 
-  action navigate(destination: option<string>)
+  // A non-pointer activation should land on a control in the requested folder.
+  // Bind the target to that folder so a declined browse cannot focus a different Back.
+  action navigate(destination: option<string>, activation: MouseEvent)
+    let origin = match current { case some(folder) => folder.id, case none => "" }
     creating = false
     menu = none
     rejectedID = none
     browse(destination)
+    if activation.detail == 0 and activation.pointerType == "" and origin != ""
+      focus(`library-item-folder-${origin}`)
 
-  action enter(item: LibraryItem)
+  action enter(item: LibraryItem, activation: MouseEvent)
     creating = false
     menu = none
     rejectedID = none
     if item.kind == "folder"
       browse(some(item.id))
+      if activation.detail == 0 and activation.pointerType == ""
+        focus(`library-back-${item.id}`)
     else
       let requested = savedPage(positions, item)
       // The management host can recover a missing page in its overview.
@@ -160,7 +167,7 @@ component NotebookLibraryWithFirstPage
     scroll testId="library" flex=1 min-height=0 width="100%" background-color=chalk
       column testId="library-content" padding=20 gap=16 width="100%" max-width=980 margin="0 auto" box-sizing="border-box"
         if folderID != none
-          button press=navigate(parent) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" appearance="none" background-color="transparent"
+          button press=navigate(parent) id=(match folderID { case some(id) => `library-back-${id}`, case none => "" }) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" appearance="none" background-color="transparent"
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color=oxide font-size=17
         row gap=12 align-items="center"
           text heading testId="library-title" flex=1 min-width=0 font-family=editorial font-size=38 font-weight=600 color=ink overflow-wrap="anywhere"
@@ -196,7 +203,7 @@ component NotebookLibraryWithFirstPage
               for item in childrenHere key=item.id
                 column min-width=0 border-radius=(item.kind == "folder" ? 28 : 12) background-color=(item.kind == "folder" ? sand : paper) padding=8 box-sizing="border-box"
                   row flex-grow=1 align-items="flex-start"
-                    button press=enter(item) aria-label=(initial == some(item.id) ? (item.pageIDs.length == 0 ? `Create first page in ${item.title}` : `Open page 1 in ${item.title}`) : item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" flex-wrap="wrap" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
+                    button press=enter(item) id=`library-item-${item.kind}-${item.id}` aria-label=(initial == some(item.id) ? (item.pageIDs.length == 0 ? `Create first page in ${item.title}` : `Open page 1 in ${item.title}`) : item.kind == "folder" ? `Open folder ${item.title}` : `Open notebook ${item.title}`) testId=`library-open-${item.id}` appearance="none" flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" flex-wrap="wrap" align-items="center" gap=12 padding=8 background-color="transparent" text-align="start"
                       if item.kind == "folder"
                         column width=38 flex-shrink=0
                           view width=18 height=5 border-radius=2 background-color="#96422B"
