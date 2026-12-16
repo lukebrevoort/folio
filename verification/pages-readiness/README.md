@@ -64,7 +64,8 @@ python3 -IB verification/pages-readiness/test_catalog_frames.py -v
 Only `visible-pair` is a clean result. It requires two or more consecutive, non-overlapping
 samples, each with the expected mark. Identical PNG bytes are fine on separate requests.
 Every sample must start and end on the same clean, mounted notebook, page, visit and revision
-with a reachable position, one model stroke and the original ink bytes in the stored page.
+with matching catalog and writer page order, a reachable position, one model stroke and
+the original ink bytes in the stored page. Each crop must be one opaque PNG frame.
 The tests supply the request sequence and times. They cannot authenticate a capture.
 
 | Observations | Interpretation |

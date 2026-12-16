@@ -33,11 +33,21 @@ class Frame:
     after: Reading
 
 
+def identifier(value):
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
 def check_reading(owner, reading):
     """Bind both sides of a capture to the planned owner and the seeded ink."""
     state = reading.writing
     c = state["catalog"]
     positions = [p for p in c["positions"] if p["notebookID"] == owner.book]
+    books = [item for item in c["items"] if item["id"] == owner.book]
+    pages = [card["id"] for card in state["pages"]]
+    if not (len(books) == 1 and books[0]["kind"] == "notebook" and books[0]["pageIDs"] == pages
+            and not any(owner.page in item["pageIDs"] for item in c["items"] if item["id"] != owner.book)
+            and all(map(identifier, pages)) and len(set(pages)) == len(pages) and owner.page in pages):
+        raise ValueError("inconsistent page membership")
     if not (c["protocol"] == "folio-catalog/1" and c["visit"] == owner.visit
             and c["recent"] == c["book"] == owner.book and state["active"] == owner.page
             and len(positions) == 1 and positions[0]["pageID"] == owner.page
@@ -56,15 +66,18 @@ def check_reading(owner, reading):
 def pixels(png):
     """Check an opaque light paper crop. Allow small edge and antialias differences."""
     with Image.open(BytesIO(png), formats=["PNG"]) as image:
-        if image.size != SIZE or image.convert("RGBA").getchannel("A").getextrema() != (255, 255):
-            raise ValueError("wrong crop or transparency")
+        if (image.size != SIZE or image.n_frames != 1
+                or image.convert("RGBA").getchannel("A").getextrema() != (255, 255)):
+            raise ValueError("expected one opaque still at the fixture crop size")
         red, green, blue = image.convert("RGB").split()
     darkest = ImageChops.darker(red, ImageChops.darker(green, blue))
     dark = darkest.point(lambda n: 255 if n < 210 else 0)
     if not dark.getbbox():
         return "blank"
     contrast = ImageChops.subtract(red, ImageChops.lighter(green, blue))
-    red = contrast.point(lambda n: 255 if n > 55 else 0)
+    # The fixture red has similar green and blue channels. Exclude orange and violet.
+    balance = ImageChops.difference(green, blue).point(lambda n: 255 if n <= 24 else 0)
+    red = ImageChops.darker(contrast.point(lambda n: 255 if n > 55 else 0), balance)
     # Require connected support. Isolated dots can cover a dilated template.
     if not red.getbbox():
         return "wrong-mark"
@@ -84,7 +97,7 @@ def pixels(png):
 
 def classify(owner, frames):
     """Only 'visible-pair' supports a clean synthetic result. Never discard an earlier miss."""
-    if not (all(isinstance(s, str) and s for s in (owner.book, owner.page, owner.visit))
+    if not (all(map(identifier, (owner.book, owner.page, owner.visit)))
             and type(owner.revision) is int
             and 0 <= owner.revision < 2**64 and isinstance(owner.ink, bytes) and owner.ink):
         raise ValueError("invalid expected visit")

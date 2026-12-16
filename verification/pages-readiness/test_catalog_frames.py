@@ -14,13 +14,16 @@ from catalog_frames import Frame, Reading, SIZE, Visit, classify
 
 
 def crop(kind):
+    if kind not in {"root", "blank", "neighbor", "shift", "transparent", "blue", "orange",
+                    "clipped", "broken", "duplicate", "rotated"}:
+        raise ValueError("unknown fixture")
     # Independent high-resolution strokes give the detector antialiased input.
     image = Image.new("RGB", (360, 320), "white")
     draw = ImageDraw.Draw(image)
     if kind == "transparent":
         image = image.convert("RGBA")
         draw = ImageDraw.Draw(image)
-    color = "navy" if kind == "blue" else "#af3028"
+    color = {"blue": "navy", "orange": "#ffa500"}.get(kind, "#af3028")
     if kind == "neighbor":
         draw.rectangle((50, 50, 290, 274), outline=color, width=12)
         draw.line((50, 50, 290, 274), fill=color, width=10)
@@ -44,8 +47,9 @@ class TestFrames(unittest.TestCase):
     def setUp(self):
         self.owner = Visit("root", "one", "A1", 0, b"synthetic mark")
         self.state = dict(ready=True, active="one", canvasMounted=True, visibleStrokeCount=1,
-                          dirty=False, failed=False, error="", catalog=dict(
+                          dirty=False, failed=False, error="", pages=[dict(id="one")], catalog=dict(
                               protocol="folio-catalog/1", book="root", recent="root", visit="A1",
+                              items=[dict(id="root", kind="notebook", pageIDs=["one"])],
                               revision="0", edit="", positions=[
                                   dict(notebookID="root", pageID="one", reachable=True)]))
         self.disk = dict(id="one", format=1, revision=0, ink=self.owner.ink)
@@ -68,7 +72,7 @@ class TestFrames(unittest.TestCase):
                 self.assertEqual(classify(self.owner, self.series(*kinds)), expected)
 
     def test_shape_and_color(self):
-        for kind in ("blue", "neighbor", "duplicate", "clipped", "broken"):
+        for kind in ("blue", "orange", "neighbor", "duplicate", "clipped", "broken"):
             with self.subTest(kind=kind):
                 self.assertEqual(classify(self.owner, self.series(kind, "root", "root")), "wrong-mark")
 
@@ -76,6 +80,46 @@ class TestFrames(unittest.TestCase):
         for kind in ("transparent", "rotated"):
             with self.assertRaises(ValueError):
                 classify(self.owner, self.series("root", kind))
+
+    def test_unknown_fixture(self):
+        with self.assertRaises(ValueError):
+            crop("misspelled")
+
+    def test_animation_is_not_a_still(self):
+        a, b = self.series("root", "root")
+        animation = BytesIO()
+        with Image.open(BytesIO(b.png)) as first, Image.open(BytesIO(crop("blank"))) as last:
+            first.save(animation, format="PNG", save_all=True, append_images=[last], duration=[10, 1000])
+        with self.assertRaises(ValueError):
+            classify(self.owner, [a, replace(b, png=animation.getvalue())])
+
+    def test_empty_identity(self):
+        self.state["catalog"]["visit"] = " "
+        with self.assertRaises(ValueError):
+            classify(replace(self.owner, visit=" "), self.series("root", "root"))
+
+    def test_missing_or_contradictory_membership(self):
+        a, b = self.series("root", "root")
+        for ids, cards in [([], []), (["other"], ["other"]), (["one"], ["other"]),
+                           (["one", "one"], ["one", "one"]), (["one", "two"], ["two", "one"])]:
+            with self.subTest(ids=ids, cards=cards):
+                state = deepcopy(self.state)
+                state["catalog"]["items"][0]["pageIDs"] = ids
+                state["pages"] = [dict(id=page) for page in cards]
+                wrong = Reading(state, self.reading.stored_page)
+                with self.assertRaises(ValueError):
+                    classify(self.owner, [a, replace(b, after=wrong)])
+
+    def test_same_title_independent_notebooks(self):
+        catalog = self.state["catalog"]
+        catalog["items"][0]["title"] = "Sketch"
+        other = dict(id="studio", kind="notebook", title="Sketch", pageIDs=["two"])
+        catalog["items"].insert(0, other)
+        catalog["positions"].insert(0, dict(notebookID="studio", pageID="two", reachable=True))
+        self.assertEqual(classify(self.owner, self.series("root", "root")), "visible-pair")
+        other["pageIDs"].append("one")
+        with self.assertRaises(ValueError):
+            classify(self.owner, self.series("root", "root"))
 
     def test_independent_requests(self):
         a, b = self.series("root", "root")
@@ -88,7 +132,9 @@ class TestFrames(unittest.TestCase):
         wrong = []
         for key, value in [("book", "other"), ("visit", "A2"), ("recent", "other"),
                            ("revision", "1"), ("edit", "pending"), ("positions", []),
-                           ("positions", self.state["catalog"]["positions"] * 2)]:
+                           ("positions", self.state["catalog"]["positions"] * 2),
+                           ("items", []), ("items", self.state["catalog"]["items"] * 2),
+                           ("items", [dict(id="root", kind="folder", pageIDs=["one"])])]:
             state = deepcopy(self.state)
             state["catalog"][key] = value
             wrong.append(Reading(state, self.reading.stored_page))
