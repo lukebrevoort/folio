@@ -566,7 +566,7 @@ component WriterPalette
           if editing
             row align-items="center" gap=8 flex-shrink=0
               view width=28 height=28 border-radius=8 background-color=(valid == "" ? "transparent" : valid) border="1px solid light-dark(#68766c, #a6b8aa)"
-              input type="text" id="pen-hex" testId="pen-hex" aria-label="Hex color" aria-invalid=(valid == "") value=draft input=typeColor disabled=blocked min-height=44 flex=1 min-width=0 autocapitalize="none" autocorrect="off" spellcheck=false
+              input type="text" id="pen-hex" testId="pen-hex" aria-label="Hex color" aria-invalid=(valid == "") value=draft input=typeColor disabled=blocked direction="ltr" min-height=44 flex=1 min-width=0 autocapitalize="none" autocorrect="off" spellcheck=false
             if valid == ""
               text "Enter a 3- or 6-digit hex color." role="status" testId="pen-hex-error" color="light-dark(#a73542, #ff9da5)" font-size="0.8125rem"
             row gap=6 flex-wrap="wrap" flex-shrink=0

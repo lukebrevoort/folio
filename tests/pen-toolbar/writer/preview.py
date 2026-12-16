@@ -257,6 +257,30 @@ def focus(page, name):
     page.wait_for_function("(id) => document.activeElement.id === id", arg=name)
 
 
+def rtl_hex_editing(page, url):
+    page.set_viewport_size({"width": 507, "height": 768})
+    page.goto(url)
+    loc = page.get_by_test_id
+    signal_host(page, "F6")
+    loc("pen-palette-toggle").press("Enter")
+    loc("pen-add-color").press("Enter")
+    focus(page, "pen-hex")
+    assert loc("pen-palette").evaluate("e => getComputedStyle(e).direction") == "rtl"
+    field = loc("pen-hex")
+    for value in ("#A3C", "#123456", "#1A2B3C"):
+        field.fill(value)
+        # Move past the hash and replace only the first hex digit.
+        for key in ("Home", "ArrowRight", "Shift+ArrowRight", "f"):
+            page.keyboard.press(key)
+        assert field.input_value() == "#f" + value[2:], (value, field.input_value())
+    assert field.evaluate("e => getComputedStyle(e).direction") == "ltr"
+    assert state(page)["changes"] == 0
+    loc("pen-use-color").press("Enter")
+    focus(page, "pen-palette-toggle")
+    result = state(page)
+    assert (result["color"], result["changes"], result["hits"]) == ("#fa2b3c", 1, 0), result
+
+
 def settings(page, url):
     page.set_viewport_size({"width": 320, "height": 667})
     page.goto(url)
@@ -484,6 +508,7 @@ def main():
             interactions(page, url, w, h)
         settings(page, url)
         replaced_settings(page, url)
+        rtl_hex_editing(page, url)
         assert not errors, errors
         if OUTPUT:
             record = {"browser": browser.version, "geometry": results,
