@@ -95,3 +95,55 @@ For an actual decision, obtain a fresh job ID and candidate pins independently,
 then require an authorized receiver to verify its own clean checkout and bytes
 and return evidence bound to that job through a trusted channel. This exercise
 cannot authenticate a receiver, grant access or replace the host approval process.
+
+## Compare a direct iPad stage with a Linux Exact run
+
+Use this separate, opt-in check for the public nine-file Folio Demo wrapper.
+The legacy inventory above can accept a portable log even when a different
+revision supplied the stage. For example, #104 changed two Library files
+outside that stage. Its parent has the same nine input hashes.
+
+Run the regression in a clean Git checkout with Python 3.10+ on Linux.
+
+```sh
+python3 -I -B verification/portable_receipt/test_ipad_inputs.py
+```
+
+It exercises the existing wrapper with synthetic command doubles and replays
+the historical log fixture. It makes no native calls.
+
+For a real comparison, take the full commit, tree and unique run ID from the
+review assignment, independently of either producer. Use a clean checkout of
+that revision and a fresh private evidence directory outside the checkout and
+stage. Set STAGE to the isolated authored input directory after the Demo
+identity rewrite, before any generated files appear. Record once at staging
+time. Leave the directory intact and stop if any input or receipt is missing.
+
+```bash
+gate=verification/portable_receipt/ipad_inputs.py
+pins=(--commit "$COMMIT" --tree "$TREE" --run "$RUN_ID" --candidate "$CANDIDATE" --stage "$STAGE")
+python3 -I -B "$gate" record "$OUTPUT" "${pins[@]}"
+```
+
+Keep the Exact producer's original combined `exact.log` from
+`bash scripts/check-exact.sh` and its standalone `exact.json` in OUTPUT.
+Use the five fields of the `portable.exact` row above, including the actual
+producer exit and log SHA-256. Never re-label a prior result. Check again
+against the retained stage and the original `inputs.json`.
+
+```bash
+python3 -I -B "$gate" check "$OUTPUT" "${pins[@]}"
+```
+
+The check compares Git blobs, the relocated PageStore, the exact Demo JSON
+rewrite, the full stage roster, executable bits and file bytes. It refuses
+links, extra entries, dirty checkouts, stale receipts and failed or incomplete
+Exact logs. It reports the SHA-256 of the sorted JSON path-to-digest map.
+Exit 1 means refusal. Exit 2 means invalid arguments. Exit 0 on `check`
+only establishes portable consistency under the trusted producer assumption.
+
+The wrapper has no automatic capture hook. Never reconstruct a missing
+receipt after a run. These samples cannot authenticate a producer, detect
+a change undone between reads, or prove which binary was installed. Keep
+native and iPad verification false until separate physical evidence exists.
+No signing, installation, launch or scheduling is authorized by a match.
