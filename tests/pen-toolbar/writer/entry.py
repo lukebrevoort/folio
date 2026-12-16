@@ -97,6 +97,7 @@ def color_editor(page, key):
     page.keyboard.press('Enter')
     expect(loc('pen-palette-toggle')).to_have_attribute('aria-label', 'Color palette, Custom ink #AA33CC')
     expect(loc('pen-palette')).not_to_be_visible()
+    expect(loc("input-mode")).to_have_text("pen")
     # Use color must not silently add a favorite. Only the third button does that.
     loc('pen-palette-toggle').tap()
     expect(loc('pen-older-aa33cc')).to_have_count(0)
