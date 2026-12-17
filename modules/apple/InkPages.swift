@@ -16,6 +16,11 @@ final class InkPages {
         fileprivate let id = UUID()
     }
 
+    struct DrainResult {
+        let expired: Bool
+        let failedPageIDs: [UUID]
+    }
+
     private struct Draft {
         let edit: Edit
         var save: PendingPageSave?
@@ -105,7 +110,9 @@ final class InkPages {
     }
 
     @discardableResult
-    func persist(_ edit: Edit) async throws -> Bool {
+    func persist(_ edit: Edit, whileAllowed: () -> Bool = { true }) async throws -> Bool {
+        try Task.checkCancellation()
+        guard whileAllowed() else { throw CancellationError() }
         let id = edit.pageID
         guard let page = pages[id], let pending = page.pending, pending.edit == edit else { return false }
         let save: PendingPageSave
@@ -117,11 +124,31 @@ final class InkPages {
             current.pending?.save = save
             pages[id] = current
         }
+        try Task.checkCancellation()
+        guard whileAllowed() else { throw CancellationError() }
         guard try await store.commit(save), var current = pages[id] else { return false }
         current.revision = save.revision
         if current.pending?.edit == edit { current.pending = nil }
         pages[id] = current
         return true
+    }
+
+    /// One pass over the drafts present at entry. Call from the existing save
+    /// queue. Expiration stops new writes, but an in-flight commit still owns its acknowledgement.
+    func drainPending(whileAllowed: () -> Bool) async -> DrainResult {
+        let edits = pendingPageIDs.sorted { $0.uuidString < $1.uuidString }
+            .compactMap { pages[$0]?.pending?.edit }
+        var failures: [UUID] = []
+        for edit in edits {
+            do {
+                _ = try await persist(edit, whileAllowed: whileAllowed)
+            } catch is CancellationError {
+                return DrainResult(expired: true, failedPageIDs: failures)
+            } catch {
+                failures.append(edit.pageID)
+            }
+        }
+        return DrainResult(expired: Task.isCancelled || !whileAllowed(), failedPageIDs: failures)
     }
 
     @discardableResult
