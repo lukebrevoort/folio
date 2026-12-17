@@ -34,6 +34,8 @@ impl DataSource for Host {
                 Bool(false),
                 Bool(false),
                 Bool(false),
+                s("session"),
+                Number(5.),
             ])),
             "zoomState" => Ok(Value::record(vec![s("zoom"), Number(1.), Bool(false)])),
             "savePaper" => {

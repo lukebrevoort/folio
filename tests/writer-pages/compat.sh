@@ -22,8 +22,8 @@ source = source[:start] + """          if showingPages
             ReadOnlyWriterPages(shown=shownScope, live=liveScope, ready=writing.ready, inLibrary=writing.inLibrary, dirty=writing.dirty, failed=writing.failed, pendingWrite=blocked, openPage=openPage)
 """ + source[end:]
 source = source.replace("  action togglePages\n", """  state writerRevision = 1
-  state shownScope = WriterPageScope(notebookID="", revision=0, pageIDs=[], active="")
-  derive liveScope = WriterPageScope(notebookID=legacy.id, revision=writerRevision, pageIDs=legacy.pageIDs, active=writing.active)
+  state shownScope = WriterPageScope(notebookID="", session="", revision=0, pageIDs=[], active="")
+  derive liveScope = WriterPageScope(notebookID=legacy.id, session="compile-only", revision=writerRevision, pageIDs=legacy.pageIDs, active=writing.active)
 
   action togglePages
     shownScope = liveScope

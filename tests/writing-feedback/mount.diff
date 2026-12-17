@@ -93,7 +93,7 @@
              let tool = PenSettings(request: request["tool"])
 +            let effect = feedback.admit(op, page: id, active: notebook?.active,
 +                                         mounted: !closed && surface?.canvasMounted == true, request: request)
-             let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+             let organizerRequest = InkNotebook.OrganizerRequest(request)
 @@ -76,2 +97,3 @@
                  if surface?.allowsTransition == false {
 +                    feedback.failed(effect)

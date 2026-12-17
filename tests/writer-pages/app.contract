@@ -6,18 +6,21 @@ shape Page
 
 component App
   state book = "legacy"
+  state session = "first"
   state revision = 7
   state status = "ready"
   state active = "page-A"
   state pages = [Page(id="page-Z", title="Notes"), Page(id="page-A", title="Notes"), Page(id="page-K", title="Draft")]
   state requests: string[] = []
-  derive shown = WriterPageScope(notebookID="legacy", revision=7, pageIDs=["page-Z", "page-A", "page-K"], active="page-A")
-  derive live = WriterPageScope(notebookID=book, revision=revision, pageIDs=pages.map(p => p.id), active=active)
+  derive shown = WriterPageScope(notebookID="legacy", session="first", revision=7, pageIDs=["page-Z", "page-A", "page-K"], active="page-A")
+  derive live = WriterPageScope(notebookID=book, session=session, revision=revision, pageIDs=pages.map(p => p.id), active=active)
 
   action update(change: string)
     status = change
     if change == "book"
       book = "another"
+    if change == "session"
+      session = "second"
     if change == "revision"
       revision = revision + 1
     if change == "current"
