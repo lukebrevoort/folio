@@ -43,13 +43,17 @@ product web root still requires an iPad. The graph accepts no drawn ink. Undo
 and Redo hide and restore its blue curve through the existing scripted host.
 Focus the sheet, press F2 then F3, and use Tab and Enter to retry. Reload to
 repeat. F9 sets 26px type. The host has no storage or real page thumbnails.
+It can create a blank second page but cannot switch back. Reload to reset.
 
-The check compares control bounds, paper-edge hits, keyboard focus and an upper
-mark before and after dismissal. Below 600px the study opens menus near the
+The check compares control bounds, keyboard focus and an upper mark before and
+after dismissal. It checks Chromium touch delivery at the first four pixels of
+paper under each button, since a nearby control can take a touch even when a
+point lookup returns paper. Below 600px the study opens menus near the
 bottom. They temporarily cover lower paper. Wider screens keep anchored menus.
 Opening Pages refits the sheet beside the index from 900px up or below the list
-on smaller screens. Dismissing it restores the original sheet. The study keeps
-New page inside Pages. Existing writer runs keep the original placement.
+on smaller screens. Toggling it closed restores the sheet and Pages focus.
+Activating a page item instead leaves focus on the document in both layouts.
+The study keeps New page inside Pages. Existing writer runs keep the original placement.
 
 ## Wiring for the integrated writer
 

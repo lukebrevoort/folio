@@ -65,12 +65,36 @@ def writer(reserved):
             os.chdir(old)
 
 
+def check_top_edge(page, paper, name):
+    # Chromium can route a touch to a nearby button even when elementFromPoint sees paper.
+    events = paper.evaluate_handle("""sheet => {
+      const hits = [];
+      for (const type of ['pointerdown', 'pointerup', 'pointercancel'])
+        document.addEventListener(type, e => {
+          if (e.pointerType === 'touch')
+            hits.push([type, sheet.contains(e.target) ? 'paper' : e.target.closest('[data-testid]')?.dataset.testid]);
+        }, {capture: true, passive: true});
+      return hits;
+    }""")
+    top = paper.bounding_box()["y"]
+    buttons = page.get_by_role("button").all()
+    assert buttons, name
+    for button in buttons:
+        box = button.bounding_box()
+        x = int(box["x"] + box["width"] / 2)
+        for inset in range(4):
+            page.touchscreen.tap(x, top + inset)
+            hits = events.evaluate("hits => hits.splice(0)")
+            assert hits == [["pointerdown", "paper"], ["pointerup", "paper"]], (name, x, inset, hits)
+    print(name, "top-edge taps delivered to paper", len(buttons) * 4)
+
+
 def check(browser, url, reserved, output):
     variant = "reserved" if reserved else "floating"
     for w, h, theme, large in [(507, 768, "dark", True), (320, 667, "light", False),
                                (834, 1194, "dark", False), (1194, 834, "light", False)]:
         name = f"{variant}-{w}x{h}-{theme}"
-        page = browser.new_page(viewport={"width": w, "height": h}, color_scheme=theme)
+        page = browser.new_page(viewport={"width": w, "height": h}, color_scheme=theme, has_touch=True)
         page.set_default_timeout(5000)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -106,6 +130,7 @@ def check(browser, url, reserved, output):
 
         original = measure("ready")
         pixels = page.screenshot(clip=original[2])
+        check_top_edge(page, paper, name)
         if reserved:
             expect(loc("new-page")).to_have_count(0)
         loc("pen").focus()
