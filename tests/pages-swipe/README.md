@@ -17,14 +17,20 @@ bash tests/pages-swipe/run.sh serve
 ```
 
 For manual review open http://127.0.0.1:8921 in a touch-enabled browser
-at 1024 × 800 in light mode. Use touch for swipes and mouse clicks for
-controls. In the original preview a touch tap on Refuse save did not
-activate it. The check does not claim touch activation of buttons.
+at 1024 × 800 in light mode. Use touch for swipes and controls.
+Hold the finger still briefly at the end of each swipe before lifting.
+
+In Chromium 156, lifting 24 ms after the last movement sometimes leaves
+the next tap with touch and pointer events but no click. A plain HTML
+button outside Exact reproduced this. Waiting 650 ms after release did
+not restore the click in the preview. The check adds 180 ms of stillness
+before lift, taps each control once and requires one trusted touch click
+on Refuse save. Fast-release activation remains unverified.
 
 1. Swipe left across the mountain. Swipe again during Saving. Page 2 stays selected.
-2. Click Refuse save. Swipe again, then click Retry save. Two pages remain.
-3. Click Zoom 2× and swipe left. The drawing pans. Click Fit page.
-4. Swipe left once. Page 3 is blank. Click Repeat release, then Pages.
+2. Tap Refuse save. Swipe again, then tap Retry save. Two pages remain.
+3. Tap Zoom 2× and swipe left. The drawing pans. Tap Fit page.
+4. Swipe left once. Page 3 is blank. Tap Repeat release, then Pages.
    The list still has three entries.
 
 Restart the server to reset the single shared session. The fixture sends

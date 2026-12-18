@@ -31,6 +31,9 @@ def verify(page):
                 "type": "touchMove" if i else "touchStart", "touchPoints": [point]
             })
             page.wait_for_timeout(24)
+        # Let the finger settle before lift. A fast release can suppress the
+        # next tap's click even on a plain Chromium button.
+        page.wait_for_timeout(180)
         session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
 
     original = state()["pages"]
@@ -53,27 +56,32 @@ def verify(page):
     expect(get("saving")).to_be_visible()
     swipe()
     assert check("Swipe blocked")["held"]
-    get("refuse").click()
+    get("refuse").evaluate("""button => {
+        window.refusalClicks = []
+        button.addEventListener('click', e => window.refusalClicks.push([e.isTrusted, e.pointerType]), true)
+    }""")
+    get("refuse").tap()
     assert check("Save refused")["failed"]
+    assert page.evaluate("window.refusalClicks") == [[True, "touch"]]
     swipe()
     assert check("Swipe blocked")["failed"]
-    get("retry-save").click()
+    get("retry-save").tap()
     saved = check("Retry saved")
     assert not saved["dirty"] and not saved["failed"]
-    get("zoom").click()
+    get("zoom").tap()
     zoom = check("2× zoom")
     before = get("paper").screenshot()
     swipe()
     pan = check("Panned")
     assert zoom["zoom"] == pan["zoom"] == 2 and pan["panX"] > zoom["panX"]
     assert get("paper").screenshot() != before
-    get("fit").click()
+    get("fit").tap()
     assert check("Fitted")["zoom"] == 1
     swipe()
     third = check("Created one blank", 3)
-    get("duplicate").click()
+    get("duplicate").tap()
     assert check("Duplicate release ignored", 3)["pages"] == third["pages"]
-    get("pages").click()
+    get("pages").tap()
     expect(get("page-list").get_by_role("button")).to_have_count(3)
     assert not errors, errors
     print("PASS Pages lists three entries")

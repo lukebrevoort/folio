@@ -83,18 +83,18 @@
            button press=refreshWriting min-height=44 testId="reopen"
              text "Try again"
 -        folio-ink pageId=writing.active inkTool=(erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
-+        column flex=1 align-items="center" gap=12 background-color="#283f3b" padding=16
-+          row width=640 align-items="center" justify-content="space-between" color="#fffdf6"
++        column flex=1 align-items="center" gap=12 background-color="light-dark(#283f3b, #192b28)" padding=16
++          row width="100%" max-width="40rem" align-items="center" justify-content="space-between" color="light-dark(#fffdf6, #f8f5ed)"
 +            text "SYNTHETIC ADAPTER  /  PAGES" font-size=12 font-weight=700
-+            text `${writing.pages.length} pages · ${writing.created} created` testId="count"
-+          view width=640 height=420 position="relative" background-color="#fffdf6" overflow="hidden"
++            text `${writing.pages.length} ${writing.pages.length == 1 ? "page" : "pages"} · ${writing.created} created` testId="count"
++          view width=640 height=420 position="relative" background-color="light-dark(#fffdf6, #f8f5ed)" overflow="hidden"
 +            if writing.visibleStrokeCount > 0
 +              svg width=640 height=420 viewBox="0 0 640 420"
 +                g transform=`translate(${0 - writing.panX} ${0 - writing.panY}) scale(${writing.zoom})`
 +                  path d="M80 277 Q160 232 229 139 L300 204 L368 128 Q435 214 557 275 M172 206 L207 196 L229 213 L253 182 M329 174 L365 202 L397 165 M91 302 Q303 294 542 301" fill="none" stroke="#275a53" stroke-width=4 stroke-linecap="round"
 +                  circle cx=455 cy=114 r=29 fill="none" stroke="#b15432" stroke-width=4
 +            view testId="paper" position="absolute" left=0 top=0 width=640 height=420 touch-action="none" pointerdown=down pointerup=up pointercancel=cancelFinger
-+          text writing.receipt testId="receipt" color="#fffdf6" font-size=18
++          text writing.receipt testId="receipt" color="light-dark(#fffdf6, #f8f5ed)" font-size=18
 +          row gap=12
 +            if writing.held
 +              button class=WriterAction background-color=chalk() press=run("refuse", writing.active) testId="refuse"
