@@ -1,0 +1,6 @@
+{
+  "name": "Folio Pages Study",
+  "id": "com.folio.pages.swipe",
+  "app": { "name": "Folio Pages Study", "id": "com.folio.pages.swipe" },
+  "host": { "web": {} }
+}
