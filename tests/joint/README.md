@@ -30,3 +30,12 @@ The check holds the final touch position for 200 ms before lift. It compares
 the rendered paper within eight pixels, checks the draft against the saved
 bytes, and verifies that Page 1 stays byte-identical. The server has one
 session. Stop it to discard the temporary notebook and restart to reset.
+
+## Optional reserved layout
+
+With GNU patch available, run `bash tests/joint/run.sh --reserved check`
+or `bash tests/joint/run.sh --reserved serve`. The flag applies a presentation
+patch to the temporary copy of the joint view. Omit it for the original view.
+The reserved check also tracks the same paper node and bounds, tabs to Retry,
+and taps one pixel inside the paper below it. The draft must stay refused
+until a separate tap on Retry.

@@ -21,6 +21,7 @@ if not __debug__:
 stage = Path(sys.argv[1])
 url = f"http://127.0.0.1:{int(sys.argv[2])}"
 notes = stage / "notes"
+reserved = sys.argv[3:] == ["reserved"]
 assert not notes.exists(), "check requires fresh, disposable data"
 
 
@@ -81,6 +82,9 @@ def compare_paper():
     assert changed <= 8
 
 def verify(phase):
+    if reserved:
+        assert paper.evaluate("node => node === document.querySelector('[data-testid=paper]')")
+        assert get("paper").bounding_box() == frame
     state=call(op='state')
     assert state['phase']==phase, state['phase']
     assert len(list(notes.glob('*.folio-page')))==(3 if phase=='blank' else 2)
@@ -104,6 +108,9 @@ with sync_playwright() as pw, serve():
     get=page.get_by_test_id
     page.goto(url)
     expect(get('paper')).to_be_visible()
+    if reserved:
+        paper = get("paper").element_handle()
+        frame = get("paper").bounding_box()
     page_one, page_two = sorted(notes.glob("*.folio-page"))
     first_file,witness=page_two.read_bytes(),page_one.read_bytes()
     original=saved(0)
@@ -122,6 +129,27 @@ with sync_playwright() as pw, serve():
     expect(get('retry')).to_be_visible()
     assert verify('refused')==moved
     compare_paper()
+    if reserved:
+        page.keyboard.press("Tab")
+        retry = get("retry")
+        expect(retry).to_be_focused()
+        expect(retry).to_have_css("outline-width", "2px")
+        box = retry.bounding_box()
+        assert box["height"] >= 44 and box["y"] + box["height"] <= frame["y"]
+        # Probe the real touch target directly below Retry, one pixel inside the paper.
+        hits = paper.evaluate_handle("""node => {
+            const hits = [];
+            for (const type of ['pointerdown', 'pointerup'])
+                document.addEventListener(type, e => hits.push([e.pointerType, e.target === node]), {once:true});
+            return hits;
+        }""")
+        with page.expect_response(lambda r: r.url == url + "/edit" and
+                                  r.request.post_data_json.get("op") == "state"):
+            page.touchscreen.tap(box["x"] + box["width"] / 2, frame["y"] + 1)
+        assert hits.json_value() == [["touch", True], ["touch", True]]
+        expect(retry).to_be_enabled()
+        assert verify("refused") == moved
+        print("PASS reserved Retry focus and top-edge touch", frame)
     get('retry').tap()
     expect(get('revision')).to_contain_text('Revision 1')
     assert verify('saved')==moved
