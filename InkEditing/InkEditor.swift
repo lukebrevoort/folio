@@ -167,7 +167,15 @@ final class InkEditor<Archive: StrokeArchive> {
             guard touched else { return nil }
         case let .move(delta):
             guard !indices.isEmpty, delta != .zero else { return nil }
-            for i in indices { strokes[i] = try Self.moved(strokes[i], delta) }
+            for i in indices {
+                // A small drag can round away at one stroke but not another.
+                // Refuse the whole group before committing a partial move.
+                let before = Archive.bounds(strokes[i]).origin
+                strokes[i] = try Self.moved(strokes[i], delta)
+                let after = Archive.bounds(strokes[i]).origin
+                guard delta.width == 0 || after.x != before.x,
+                      delta.height == 0 || after.y != before.y else { throw InkEditError.invalidGeometry }
+            }
         case let .paste(delta):
             guard !clipboard.isEmpty else { return nil }
             strokes += try clipboard.map { try Self.moved($0, delta) }
@@ -179,6 +187,12 @@ final class InkEditor<Archive: StrokeArchive> {
         bytes = try Archive.write(strokes)
         let decoded = try Self.validated(bytes)
         guard decoded.count == strokes.count else { throw InkEditError.invalidArchive }
+        if case .move = action {
+            // Check the archive that will be saved, including unselected strokes.
+            for i in strokes.indices where Archive.bounds(strokes[i]) != Archive.bounds(decoded[i]) {
+                throw InkEditError.invalidArchive
+            }
+        }
         if case .erasePath = action {
             for i in strokes.indices where !Archive.preservesClip(strokes[i], decoded[i]) {
                 throw InkEditError.invalidArchive
