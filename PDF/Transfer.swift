@@ -41,12 +41,15 @@ struct ImportedPDF {
     let file: URL
     let pages: [Page]
     fileprivate let snapshot: Data
+
+    func fingerprint(using hash: (Data) throws -> Data) rethrows -> Data { try hash(snapshot) }
 }
 
 // Call on a serial worker with a private, app-owned directory. Publication
 // is the only commit point. No user-provided path is ever a destination.
 struct PDFTransfer {
     static let maxPages = 100
+    static let maxManifestBytes = 64 * 1024
     static let maxBytes = 16 * 1024 * 1024
     // Sum of crop areas at 72 dpi, rounding each edge up. This bounds
     // nominal page geometry, not the cost of decoding PDF contents.
@@ -96,6 +99,42 @@ struct PDFTransfer {
         return final
     }
 
+    private func inspectImport(_ file: URL) throws -> [PDFSheet] {
+        let sheets = try codec.inspect(file)
+        guard !sheets.isEmpty else { throw TransferError.invalidPDF }
+        guard sheets.count <= Self.maxPages else { throw TransferError.limit }
+        var remaining = Self.maxArea
+        for sheet in sheets {
+            try checkpoint()
+            guard (1...4096).contains(sheet.width), (1...4096).contains(sheet.height),
+                  [0, 90, 180, 270].contains(sheet.rotation) else { throw TransferError.invalidPDF }
+            let area = Int(sheet.width.rounded(.up)) * Int(sheet.height.rounded(.up))
+            guard area <= remaining else { throw TransferError.limit }
+            remaining -= area
+        }
+        return sheets
+    }
+
+    // Only the isolated notebook adapter supplies a previously recorded identity.
+    func reopen(_ id: UUID, matches: (Data) throws -> Bool) throws -> ImportedPDF {
+        let folder = directory.appendingPathComponent(id.uuidString)
+        let file = folder.appendingPathComponent("source.pdf")
+        let manifest = folder.appendingPathComponent("pages.json")
+        let bytes = try read(file)
+        guard try matches(bytes) else { throw TransferError.changed }
+        let sheets = try inspectImport(file)
+        let handle = try FileHandle(forReadingFrom: manifest)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: Self.maxManifestBytes + 1),
+              data.count <= Self.maxManifestBytes else {
+            throw TransferError.changed
+        }
+        let pages = try JSONDecoder().decode([ImportedPDF.Page].self, from: data)
+        guard pages.map(\.index) == Array(sheets.indices), pages.map(\.sheet) == sheets,
+              Set(pages.map(\.id)).count == sheets.count else { throw TransferError.changed }
+        return ImportedPDF(file: file, pages: pages, snapshot: bytes)
+    }
+
     func copyIn(_ original: URL) throws -> ImportedPDF {
         let bytes = try read(original)
         var pages = [ImportedPDF.Page]()
@@ -103,17 +142,7 @@ struct PDFTransfer {
             let file = scratch.appendingPathComponent("source.pdf")
             try bytes.write(to: file, options: .withoutOverwriting)
             try checkpoint()
-            let sheets = try codec.inspect(file)
-            guard !sheets.isEmpty else { throw TransferError.invalidPDF }
-            guard sheets.count <= Self.maxPages else { throw TransferError.limit }
-            var remaining = Self.maxArea
-            for (index, sheet) in sheets.enumerated() {
-                try checkpoint()
-                guard (1...4096).contains(sheet.width), (1...4096).contains(sheet.height),
-                      [0, 90, 180, 270].contains(sheet.rotation) else { throw TransferError.invalidPDF }
-                let area = Int(sheet.width.rounded(.up)) * Int(sheet.height.rounded(.up))
-                guard area <= remaining else { throw TransferError.limit }
-                remaining -= area
+            for (index, sheet) in try inspectImport(file).enumerated() {
                 pages.append(.init(id: UUID(), index: index, sheet: sheet))
             }
             try JSONEncoder().encode(pages).write(to: scratch.appendingPathComponent("pages.json"),
@@ -121,6 +150,16 @@ struct PDFTransfer {
             guard try read(file) == bytes else { throw TransferError.changed }
         }
         return ImportedPDF(file: folder.appendingPathComponent("source.pdf"), pages: pages, snapshot: bytes)
+    }
+
+    static func validate(_ lines: [InkLine], in frame: PDFSheet) throws {
+        guard lines.count <= 1000 else { throw TransferError.limit }
+        for line in lines {
+            guard [line.x1, line.x2].allSatisfy({ (0...frame.width).contains($0) }),
+                  [line.y1, line.y2].allSatisfy({ (0...frame.height).contains($0) }) else {
+                throw TransferError.invalidInk
+            }
+        }
     }
 
     func export(_ document: ImportedPDF, order: [UUID], selected: [UUID],
@@ -139,13 +178,7 @@ struct PDFTransfer {
             }
             let frame = page.sheet.displayed
             let lines = ink[id] ?? []
-            guard lines.count <= 1000 else { throw TransferError.limit }
-            for line in lines {
-                guard [line.x1, line.x2].allSatisfy({ (0...frame.width).contains($0) }),
-                      [line.y1, line.y2].allSatisfy({ (0...frame.height).contains($0) }) else {
-                    throw TransferError.invalidInk
-                }
-            }
+            try Self.validate(lines, in: frame)
             return OutputSheet(index: page.index, frame: frame, lines: lines)
         }
         let folder = try publish { scratch in
