@@ -1,0 +1,91 @@
+diff --git a/tests/catalog-route/receiver/check.mjs b/tests/catalog-route/receiver/check.mjs
+index 1a784fc8518ac95ed06a380ce7d999a99eab5bc7..379ab6bbddf2630d9a0eeb800abd3c4da737cf92 100644
+--- a/tests/catalog-route/receiver/check.mjs
++++ b/tests/catalog-route/receiver/check.mjs
+@@ -434,4 +434,73 @@ console.log('PASS invalid save and Retry preserved all files, process restart sa
+ console.log('PASS two cold reopens, saved Page 2, re-edit B1, untouched A and B2 and default, late B refused under A');
+
++// Both books are called Field notes. Continue must use Studio's saved second page,
++// even after two refused edits on one visit and a Retry addressed to the wrong page.
++{
++  const resume=async (home,mark)=>{
++    const recent=home.catalog.recent;
++    const page=home.catalog.positions.find(p=>p.notebookID===recent)?.pageID;
++    assert.deepEqual([recent,page],[b,b2]);
++    assert.equal(home.catalog.positions.find(p=>p.notebookID===a)?.pageID,a1);
++    return mounted(await accept(home,'openNotebook',recent,page),mark);
++  };
++  h=await start(dir);
++  let s=await mounted(await accept(await request(h),'openNotebook',b,b1,studio),'B after restart');
++  s=await mounted(await accept(s,'openPage',b,b2,studio),'neighbor');
++  s=await resume(await accept(s,'returnToLibrary','','',studio),'neighbor');
++  const pageFile=file(dir,b,b2), key=pageFile.slice(dir.length+1);
++  const onlyB2Changed=prior=>{
++    const after=disk(dir);
++    assert.notEqual(after[key],prior[key]);
++    assert.deepEqual(after,{...prior,[key]:after[key]});
++    return after;
++  };
++  const before=disk(dir);
++  const positions=join(data,'reading-positions.plist').slice(dir.length+1);
++  assert.deepEqual(before,{...healthy,[positions]:before[positions]});
++  const refusedEdit=async mark=>{
++    const id=await capture(mark);
++    await assert.rejects(save(id),/receiver refused/);
++    const current=await request(h,s);
++    assert.deepEqual([current.dirty,current.failed,current.catalog.edit],[true,true,id]);
++    assert.equal(current.catalog.revision,s.catalog.revision);
++    return current;
++  };
++  let older,latest;
++  if(rootUser) renameSync(pageFile,pageFile+'.held');
++  else chmodSync(bookDir,0o500);
++  try{
++    older=await refusedEdit('B2 draft');
++    latest=await refusedEdit('B2 latest');
++  }finally{
++    if(rootUser) renameSync(pageFile+'.held',pageFile);
++    else chmodSync(bookDir,mode);
++  }
++  assert.notEqual(older.catalog.edit,latest.catalog.edit);
++  assert.deepEqual(older,{...latest,catalog:{...latest.catalog,edit:older.catalog.edit}});
++  // Restore writable storage first, so a missing identity check would really save.
++  const exact={action:'retry',target:b,destination:b2};
++  await rejectAction(older,exact);
++  await rejectAction(latest,{...exact,target:a});
++  await rejectAction(latest,{...exact,destination:b1});
++  assert.deepEqual(await request(h,latest),latest);
++  unchanged(dir,before);
++  const saved=await accept(latest,'retry',b,b2);
++  assert.deepEqual([saved.active,saved.failed,saved.dirty,saved.catalog.edit],[b2,false,false,'']);
++  await h.close();
++  const committed=onlyB2Changed(before);
++  h=await start(dir);
++  s=await resume(await request(h),'B2 latest');
++  assert.equal(s.catalog.revision,saved.catalog.revision);
++  const revision=await save(await capture('B2 edited after restart'));
++  assert.ok(BigInt(revision)>BigInt(saved.catalog.revision));
++  await h.close();
++  h=await start(dir);
++  s=await resume(await request(h),'B2 edited after restart');
++  assert.equal(s.catalog.revision,revision);
++  await h.close();
++  onlyB2Changed(committed);
++  console.log('PASS Studio B2 Retry refused older edit, other book and same-book neighbor. Two cold reopens, only B2 changed.');
++}
++
+ // Refuse boot on duplicate page identity or unreadable history, never migrate/fallback.
+ const damaged=join(data,'folio-library.plist');
+diff --git a/tests/catalog-route/route.test.mjs b/tests/catalog-route/route.test.mjs
+index dc18739d10df373ea24d1c72a8f6f6a8e6f8400e..5ceafe765ee9b82973ba682984c1e2ac8e2f788b 100644
+--- a/tests/catalog-route/route.test.mjs
++++ b/tests/catalog-route/route.test.mjs
+@@ -80,4 +80,8 @@ test('reject stale success and changed neighbors on the post-effect read', async
+ test('retry binds captured edit and exact increasing decimal revision on the same visit', async () => {
+   assert.equal((await attempt(undefined, true)).result.confirmed.catalog.visit, v);
++  for (const change of [x => x.args[3] = b, x => x.args[4] = two]) {
++    const { result, actions } = await attempt(change, true);
++    assert.ok(result.error && !result.confirmed && !actions.length, change.toString());
++  }
+   for (const change of [
+     x => x.receipt.savedEdit = next, x => x.receipt.revision = '9007199254740995',
