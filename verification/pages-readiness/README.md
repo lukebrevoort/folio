@@ -98,3 +98,30 @@ pair, a different red mark and a matching pair. Only the matching pair qualifies
 
 These tests do not measure presentation latency or run Exact, UIKit or PencilKit.
 They cannot verify an installed app, grant device access or diagnose why a frame was blank.
+
+### Check visibility after attachment
+
+Use the same clean public catalog and Linux prerequisites. This optional diagnostic skips
+the image classifier and prints JSON. A zero exit means the expected model states were
+observed. The report always labels rendering as `unverified`.
+
+~~~sh
+python3 -IB verification/pages-readiness/replay_bind.py "$CATALOG" --swift-version 5 --mount-visibility
+python3 -IB verification/pages-readiness/replay_bind.py "$CATALOG" --swift-version 6 --mount-visibility
+~~~
+
+Each stage compares two state reads on one visit with the original stored page.
+`mounted` and `publishedMarks` come from the receiver. `publisher` identifies the canvas
+holding the adapter's current binding. `subject` is the view being inspected.
+`geometry` checks windows, hidden flags and paper size. `visible` and `publisherVisible`
+use each view's local visibility predicate. None of these fields measures pixels.
+
+- Removing the window, hiding the paper or parent, or reducing paper bounds to zero
+  leaves the published count at one while the original view loses visibility.
+- In a forced same-visit overlap, the replacement has usable geometry and zero marks.
+  The detached original still publishes one. Releasing it clears the report. Projecting
+  again binds the replacement. Ordinary retirement clears publication even though the
+  retired view retains its drawing.
+- Ordinary page navigation issues a new visit. To investigate a blank frame, compare the
+  onscreen canvas and visit with the publishing canvas and visit at capture time. This
+  fixture cannot establish that a replacement occurred or that ink reached the screen.
