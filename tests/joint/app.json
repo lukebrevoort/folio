@@ -1,0 +1,6 @@
+{
+  "name": "Folio Alpine notebook",
+  "id": "com.folio.joint.fixture",
+  "app": { "name": "Folio Alpine notebook", "id": "com.folio.joint.fixture" },
+  "host": { "web": {} }
+}
