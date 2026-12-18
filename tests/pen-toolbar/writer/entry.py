@@ -9,11 +9,9 @@ from playwright.sync_api import expect, sync_playwright
 from preview import server
 
 root = Path(__file__).resolve().parents[3]
-out = Path(sys.argv[1]).resolve()
-out.mkdir(parents=True, exist_ok=True)
 
 
-def stage(path):
+def stage(path, *, paper=None):
     shutil.copy(root / "toolbar.contract", path)
     shutil.copy(root / "tests/pen-toolbar/app.json", path)
     src = (root / "app.contract").read_text()
@@ -31,7 +29,7 @@ def stage(path):
   resource host =''').replace('main testId="folio"', 'main key=fixture testId="folio"')
     src = src.replace('writingState(host.platform)', 'writingState(host.platform, phase)')
     line, = [s for s in src.splitlines() if s.strip().startswith("folio-ink ")]
-    src = src.replace(line, '''        column testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)" position="relative" overflow="hidden"
+    src = src.replace(line, paper or '''        column testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)" position="relative" overflow="hidden"
           for y in [64,104,144,184,224,264,304,344,384,424,464,504,544,584,624,664,704,744,784,824,864,904,944,984,1024,1064] key=y
             view position="absolute" top=y left=0 width="100%" height=1 background-color="light-dark(#dce3e6, #474943)"
           text (erasing ? "eraser" : "pen") display="none" testId="input-mode"''')
@@ -190,12 +188,15 @@ def exercise(browser, url, w, h, large):
     page.close()
 
 
-with tempfile.TemporaryDirectory() as temp:
-    stage(Path(temp))
-    os.chdir(temp)
-    with server() as url, sync_playwright() as api:
-        browser = api.chromium.launch(executable_path=shutil.which('chromium'))
-        for w,h in [(507,768),(834,1194),(1194,834),(320,667)]:
-            for large in [False,True]:
-                exercise(browser,url,w,h,large)
-        browser.close()
+if __name__ == "__main__":
+    out = Path(sys.argv[1]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temp:
+        stage(Path(temp))
+        os.chdir(temp)
+        with server() as url, sync_playwright() as api:
+            browser = api.chromium.launch(executable_path=shutil.which('chromium'))
+            for w,h in [(507,768),(834,1194),(1194,834),(320,667)]:
+                for large in [False,True]:
+                    exercise(browser,url,w,h,large)
+            browser.close()

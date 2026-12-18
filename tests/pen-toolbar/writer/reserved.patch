@@ -1,0 +1,216 @@
+--- a/app.contract
++++ b/app.contract
+@@ -32,5 +32,5 @@
+
+ style WriterAction
+-  appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=10
++  appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=6 border="0px solid transparent" font-family="system-ui, sans-serif"
+   background-color="transparent" color="light-dark(#292722, #FAF6ED)" font-weight=600
+   :focus-visible
+@@ -140,45 +140,86 @@
+       send operation = write("saveTool", writing.active, old.color, max(1, min(10, width)), old.custom, old.recents)
+
++  // Return keyboard focus to the selected tool only on the same recovered page.
++  state retryFocus = ""
++  action retryAndReturnFocus(e: MouseEvent)
++    if not blocked and writing.failed
++      retryFocus = e.detail == 0 ? `${visitID}/${writing.active}` : ""
++      run("retry", writing.active)
++
++  task restoreToolFocus when not blocked key=visit
++    change(returnFocus)
++
++  action returnFocus
++    if retryFocus != ""
++      if retryFocus == `${visitID}/${writing.active}` and not locked
++        focus((erasing ? "eraser" : "pen"), preventScroll=true)
++      retryFocus = ""
++
++  // Presentation study only. One reserved line on large windows, two elsewhere.
++  derive singleRow = viewport.width >= 1160
++  derive rail = viewport.width >= 900
++
+   view
+-    main key=fixture tabindex=0 testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
++    main key=fixture tabindex=0 testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0 background-color=chalk() color=lettering() font-family="system-ui, sans-serif"
+       if true
+-        row testId="page-controls" align-items="center" gap=4 padding="6px 6px 0" flex-shrink=0 background-color=chalk() color=lettering()
+-          button class=WriterAction press=togglePages disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages max-width=(viewport.width < 400 ? 44 : viewport.width < 600 ? "calc(100vw - 322px)" : "calc(100vw - 430px)") min-width=44 justify-content="flex-start" opacity=(locked ? 0.6 : 1)
+-            svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
+-              path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
+-            if viewport.width >= 400
+-              text (activeTitle == "" ? "Pages" : activeTitle) font-family="Georgia, serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+-          // This public host owns page creation. Keep its command outside the page list.
+-          button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page" class=WriterAction width=92 font-size=15 opacity=((blocked or writing.failed) ? 0.48 : 1)
+-            text "New page"
+-          // Retry should never take the place of a live creation or history target.
+-          row flex=1 min-width=0 gap=6 align-items="center" justify-content="flex-end"
+-            if writing.ready and writing.failed
+-              if viewport.width >= 600
+-                text "Unsaved ink" role="alert" testId="unsaved-ink" color=lettering() font-size="min(0.9375rem, 17px)"
+-              button class=WriterAction press=run("retry", writing.active) disabled=blocked testId="retry-save" aria-label="Unsaved ink. Retry save" background-color=oxide() color=onOxide() font-size="min(1rem, 18px)"
+-                text (viewport.width < 400 ? "Retry" : "Retry save")
+-            else if writing.ready and writing.dirty
+-              text "Saving…" testId="saving" role="status" font-size="min(0.875rem, 14px)"
+-          WriterHistory(scope=scope, undoBlocked=(locked or not writing.canUndo), redoBlocked=(locked or not writing.canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
+-        if writing.ready
+-          column testId="pen-toolbar" flex-shrink=0 background-color=chalk()
++        row testId="page-controls" align-items="center" gap=8 padding=(viewport.width < 420 ? "0 6px" : "0 16px") height=(singleRow ? 64 : 54) box-sizing="border-box" flex-shrink=0
++          row flex=1 min-width=0 align-items="center"
++            button class=WriterAction press=togglePages disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages min-width=44 max-width="100%" justify-content="flex-start" opacity=(locked ? 0.65 : 1)
++              svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
++                path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=(showingPages ? oxide() : lettering()) fill="none" stroke-width=1.75 stroke-linejoin="round"
++                path d="M3 3H10V10H3Z" fill=oxide() stroke=oxide() stroke-width=1.75 stroke-linejoin="round"
++              if viewport.width >= 400
++                text (activeTitle == "" ? "Pages" : activeTitle) font-size="min(1.1rem, 22px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
++          if singleRow and writing.ready
++            row testId="pen-toolbar" align-items="center" flex-shrink=0
++              WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
++          row flex=1 min-width=(singleRow ? 0 : viewport.width < 470 ? 243 : 282) align-items="center" gap=8
++            row flex=1 min-width=0 gap=8 align-items="center" justify-content="flex-end"
++              if writing.ready and writing.failed
++                text "Unsaved ink" role="alert" testId="unsaved-ink" color=lettering() font-size=14
++                button class=WriterAction press=retryAndReturnFocus disabled=blocked testId="retry-save" flex-shrink=0 aria-label="Unsaved ink. Retry save" background-color=oxide() color=onOxide() font-size="min(0.91rem, 16px)"
++                  text (viewport.width < 470 ? "Retry" : "Retry save")
++              else if writing.ready and writing.dirty
++                text "Saving…" testId="saving" role="status" font-size="min(0.875rem, 14px)"
++            view width=1 height=24 flex-shrink=0 background-color="light-dark(#D9D2C6, #625A51)"
++            WriterHistory(scope=scope, undoBlocked=(locked or not writing.canUndo), redoBlocked=(locked or not writing.canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
++        if writing.ready and not singleRow
++          column testId="pen-toolbar" flex-shrink=0
+             WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+-          if showingPages
+-            scroll max-height=180 testId="page-list" background-color=board()
+-              column
+-                for page in writing.pages key=page.id
+-                  button class=WriterAction press=openPage(page.id) disabled=locked testId=`open-page-${page.id}`
+-                    text page.title
+-        else if pending(writing)
+-          text "Opening notebook…" testId="opening"
+-        else
+-          text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
+-          button press=refreshWriting min-height=44 testId="reopen"
+-            text "Try again"
+-        column testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#FFFCF2, #262B27)" position="relative" overflow="hidden"
+-          text (erasing ? "eraser" : "pen") display="none" testId="input-mode"
+-          if writing.active == "a"
+-            ResponsePlot(history=writing.canUndo)
++        if not writing.ready
++          if pending(writing)
++            text "Opening notebook…" testId="opening"
++          else
++            text (writing.error == "" ? "Couldn’t open the notebook." : writing.error) testId="open-error"
++            button press=refreshWriting min-height=44 testId="reopen"
++              text "Try again"
++        view width="100%" height=1 margin-top=(singleRow ? 0 : 4) pointer-events="none" flex-shrink=0 background-color="light-dark(#D9D2C6, #625A51)"
++        row flex=1 min-height=0 min-width=0 flex-direction=(rail ? "row" : "column")
++          if writing.ready and showingPages
++            column testId="reserved-index" width=(rail ? 164 : "100%") max-height=(rail ? "100%" : "11rem") padding=10 box-sizing="border-box" gap=6 flex-shrink=0
++              row align-items="center" justify-content="space-between"
++                text "Pages" font-weight=600 font-size=14
++                button press=run("newPage", writing.active) disabled=(blocked or writing.failed) min-width=44 min-height=44 testId="new-page" class=WriterAction width=88 font-size=14 opacity=((blocked or writing.failed) ? 0.48 : 1) color=oxide()
++                  text "New page"
++              scroll testId="page-list" min-height=0 flex-shrink=1
++                column gap=6 padding=3
++                  for page, index in writing.pages key=page.id
++                    button class=WriterAction press=openPage(page.id) disabled=locked testId=`open-page-${page.id}` aria-current=(page.id == writing.active ? "page" : "false") flex-direction=(rail ? "column" : "row") gap=6 justify-content="flex-start" padding=6
++                      if rail
++                        view testId=`sheet-${page.id}` aria-hidden=true width=112 height=140 box-sizing="border-box" border=(page.id == writing.active ? "2px solid light-dark(#913B26, #FFB499)" : "1px solid light-dark(#D9D2C6, #625A51)") border-radius=3 background-color="light-dark(#FFFCF2, #262B27)"
++                          if page.id == "a"
++                            ResponsePlot(history=writing.canUndo)
++                      row gap=8 align-items="center" max-width="100%"
++                        text `${index + 1}` font-size=14 font-weight=700 color=(page.id == writing.active ? oxide() : lettering())
++                        text page.title min-width=0 white-space="nowrap" text-overflow="ellipsis" overflow="hidden" font-size=14 color=(page.id == writing.active ? oxide() : lettering())
++            view width=(rail ? "1px" : "100%") height=(rail ? "100%" : "1px") pointer-events="none" flex-shrink=0 background-color="light-dark(#D9D2C6, #625A51)"
++          column flex=1 min-height=0 min-width=0 position="relative" overflow="hidden" background-color="light-dark(#FFFCF2, #262B27)"
++            svg position="absolute" top=0 left=0 width=2400 height=2400 viewBox="0 0 2400 2400" aria-hidden=true pointer-events="none" opacity=0.45
++              for n in range(99) key=n
++                line x1=24 y1=((n + 1) * 24) x2=2400 y2=((n + 1) * 24) stroke="light-dark(#899ca5, #738681)" stroke-width=2 stroke-linecap="round" stroke-dasharray="0.01 23.99"
++            column testId="folio-ink" flex=1 min-height=0 width="100%" background-color="transparent" position="relative" overflow="hidden"
++              text (erasing ? "eraser" : "pen") display="none" testId="input-mode"
++              if writing.active == "a"
++                ResponsePlot(history=writing.canUndo)
+         if failed(operation) or error != ""
+           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
+--- a/toolbar.contract
++++ b/toolbar.contract
+@@ -176,5 +176,5 @@
+ style WriterButton
+   width=44 height=44 min-width=44 min-height=44 padding=0 flex-shrink=0 box-sizing="border-box"
+-  appearance="none" display="flex" align-items="center" justify-content="center" border-radius=10
++  appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-family="system-ui, sans-serif"
+   :focus-visible
+     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
+@@ -257,10 +257,11 @@
+           text label
+       else
+-        button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected border-radius=(swatch ? 8 : 10)
++        button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected border-radius=(swatch ? 8 : 6)
+           aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
+           disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
+-          width=(name == "pen" ? (tiny ? 65 : 104) : name == "eraser" ? (tiny ? 91 : 128) : name == "pen-width-toggle" and size.width >= 600 ? 105 : name == "pen-width-toggle" or name == "pen-palette-toggle" ? 50 : 44)
+-          border=(active and (toolKey or expanded) ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
+-          background-color=(active and swatch ? "light-dark(#e7eee7, #364e3d)" : active and toolKey ? oxide() : active ? "light-dark(#EEE6D7, #3D352C)" : "transparent") opacity=(blocked ? 0.48 : 1)
++          width=(name == "pen" ? (tiny ? 64 : 96) : name == "eraser" ? (tiny ? 90 : 120) : name == "pen-width-toggle" and size.width >= 600 ? 105 : name == "pen-width-toggle" or name == "pen-palette-toggle" ? 50 : 44)
++          border=(expanded ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
++          box-shadow=(active and toolKey ? "inset 0 -2px 0 light-dark(#913B26, #FFB499)" : "none")
++          background-color=(active and swatch ? "light-dark(#e7eee7, #364e3d)" : active and toolKey ? "light-dark(#EFDED4, #50392F)" : active ? "light-dark(#EEE6D7, #3D352C)" : "transparent") opacity=(blocked ? 0.48 : 1)
+           children
+
+@@ -538,23 +539,20 @@
+
+   view
+-    // Only this normal-flow row reserves space. Neither its shadow nor the
+-    // blank inset is positioned over the canvas which follows it.
+-    row testId="writer-gutter" justify-content="center" align-items="center" flex-shrink=0 height=74 width="100%"
++    // The study keeps the same controls in a reserved row outside the paper.
++    row testId="writer-gutter" justify-content="center" align-items="center" flex-shrink=0 height=56
+       row testId="writer-palette" role="group" aria-label="Writing tools" align-items="center" justify-content="center"
+-        gap="clamp(0px, 5vw - 16px, 4px)" padding="6px clamp(4px, 10vw - 28px, 12px)" box-sizing="border-box"
+-        border="1px solid light-dark(#d9d2c6, #625a51)" border-radius=16 background-color=board()
+-        box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
++        gap="clamp(0px, 5vw - 16px, 4px)" padding="4px 6px" box-sizing="border-box"
+         WriterKey(scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(not erasing), menu="", expanded=false, choose=tool("pen"))
+           row align-items="center" gap=7
+             if viewport.width >= 400
+               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+-                path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(erasing ? lettering() : onOxide()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+-            text "Pen" font-size="min(1rem, 22px)" font-weight=600 color=(not erasing ? onOxide() : lettering())
++                path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(erasing ? lettering() : oxide()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
++            text "Pen" font-size="min(1rem, 22px)" font-weight=600 color=(not erasing ? oxide() : lettering())
+         WriterKey(scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(erasing), menu="", expanded=false, choose=tool("eraser"))
+           row align-items="center" gap=7
+             if viewport.width >= 400
+               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+-                path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(erasing ? onOxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+-            text "Eraser" font-size="min(1rem, 22px)" font-weight=600 color=(erasing ? onOxide() : lettering())
++                path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(erasing ? oxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
++            text "Eraser" font-size="min(1rem, 22px)" font-weight=600 color=(erasing ? oxide() : lettering())
+         view width=1 height=24 background-color="light-dark(#d9d2c6, #625a51)"
+         if not compact
+@@ -573,4 +571,5 @@
+                 path d="M21.5 12C21.5 6.5 17.5 2.5 12 2.5A9.5 9.5 0 0 0 12 21.5C17 21.5 11 15.8 16.7 15.8Q21.5 15.8 21.5 12Z" fill="none" stroke=lettering() stroke-width=1.7
+                 path d="M7 12h0.1M10 7.5h0.1M15 8h0.1" stroke=lettering() stroke-width=3 stroke-linecap="round"
++        view width=1 height=24 background-color="light-dark(#d9d2c6, #625a51)"
+         row id="pen-width-anchor" tabindex=-1 blur=cancelFocus border-radius=14
+           WriterKey(scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
+@@ -582,6 +581,7 @@
+
+       column popover="auto" id="pen-palette" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
+-        width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
+-        border="1px solid -exact-separator" border-radius=18 background-color=board() position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
++        width="18.75rem" max-width="calc(100vw - 16px)" max-height=(compact ? "min(55vh, max(144px, 100vh - 208px))" : "calc(100vh - 16px)") overflow-y="auto" box-sizing="border-box" padding=12 gap=6
++        border="1px solid -exact-separator" border-radius=18 background-color=board() position-area=(compact ? "none" : "bottom") position-try-fallbacks="flip-block"
++        inset=(compact ? "auto 0 12px" : "auto") margin=(compact ? "0 auto" : "6px auto auto")
+         row align-items="center" justify-content="space-between" flex-shrink=0
+           text (editing ? "Add color" : "Pen colors") font-size="1rem" font-weight=600
+@@ -617,6 +617,7 @@
+
+       column popover="auto" id="pen-width-settings" testId="pen-width-settings" toggle=widthToggle key=escape role="dialog" aria-label="Stroke width"
+-        width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
+-        border="1px solid -exact-separator" border-radius=18 background-color=board() position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
++        width="18.75rem" max-width="calc(100vw - 16px)" max-height=(compact ? "min(55vh, max(144px, 100vh - 208px))" : "calc(100vh - 16px)") overflow-y="auto" box-sizing="border-box" padding=12 gap=6
++        border="1px solid -exact-separator" border-radius=18 background-color=board() position-area=(compact ? "none" : "bottom") position-try-fallbacks="flip-block"
++        inset=(compact ? "auto 0 12px" : "auto") margin=(compact ? "0 auto" : "6px auto auto")
+         row align-items="center" justify-content="space-between" flex-shrink=0
+           text "Stroke width" font-size="1rem" font-weight=600
