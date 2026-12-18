@@ -3,9 +3,14 @@ set -euo pipefail
 umask 077
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 suite="$root/tests/joint"
+layout=baseline
+if [[ ${1:-} == --reserved ]]; then
+  layout=reserved
+  shift
+fi
 mode=${1:-serve}
 port=${2:-8931}
-case "$mode" in serve|check) ;; *) echo "usage: $0 [serve|check] [port]" >&2; exit 2 ;; esac
+case "$mode" in serve|check) ;; *) echo "usage: $0 [--reserved] [serve|check] [port]" >&2; exit 2 ;; esac
 [[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port <= 65535 )) || exit 2
 : "${EXACT_ROOT:?Set EXACT_ROOT to the pinned Exact checkout}"
 exact=$(cd "$EXACT_ROOT" && pwd -P)
@@ -21,6 +26,9 @@ export EXACT_WEB_COMPILER="$exact/target/debug/exact-web-js"
 export EXACT_APP_DIR="$stage/joint-exact"
 mkdir -p "$EXACT_APP_DIR" "$stage/build"
 cp "$root/toolbar.contract" "$suite"/app.{contract,json} "$EXACT_APP_DIR/"
+if [[ $layout == reserved ]]; then
+  patch --batch --fuzz=0 -d "$EXACT_APP_DIR" -p1 < "$suite/reserved.patch"
+fi
 sed "s/127\\.0\\.0\\.1:8916/127.0.0.1:$port/g" "$suite/app.ts" > "$EXACT_APP_DIR/app.ts"
 
 # As in InkEditing/check.sh, only the disposable copy uses Linux imports.
@@ -37,7 +45,7 @@ rm -rf -- "$stage/build"
   EXACT_UPDATE_TRUST=development EXACT_WEB_TYPES=private bun host/web-js/build.mjs joint-exact --out "$stage/web" --render none
 )
 if [[ $mode == check ]]; then
-  python3 -B "$suite/check.py" "$stage" "$port"
+  python3 -B "$suite/check.py" "$stage" "$port" "$layout"
 else
   python3 -B "$suite/serve.py" "$stage" "$port"
 fi

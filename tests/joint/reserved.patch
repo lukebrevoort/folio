@@ -1,0 +1,54 @@
+--- a/app.contract
++++ b/app.contract
+@@ -22,4 +22,9 @@
+ shape EditResult
+   error: string
++
++style ReservedAction
++  border="0px solid transparent" border-radius=6 box-sizing="border-box" min-height=44
++  :focus-visible
++    outline="2px solid light-dark(#214e85, #90bdff)" outline-offset=2
+
+ component LassoStudy
+@@ -127,5 +132,5 @@
+   view
+     main testId="lasso-study" width="100%" height="100%" box-sizing="border-box" display="flex" flex-direction="column" align-items="center" color=lettering() background-color=chalk()
+-      row width="100%" height=70 flex-shrink=0 align-items="center" padding=(narrow ? "0 10px" : "0 32px") box-sizing="border-box" background-color=board() border-bottom="1px solid light-dark(#dfdcd2, #48423d)"
++      row width="100%" height=64 flex-shrink=0 align-items="center" padding=(narrow ? "0 10px" : "0 20px") box-sizing="border-box" background-color=board() border-bottom="1px solid light-dark(#dfdcd2, #48423d)"
+         row gap=12 flex=1 min-width=0 align-items="center"
+           if not narrow
+@@ -135,14 +140,14 @@
+           text (narrow ? "Lasso study" : "Alpine lake") font-weight=600 font-size=19
+         if not narrow
+-          row gap=7 align-items="center" padding="7px 14px" background-color=oxide() border-radius=20 color=onOxide()
++          row gap=7 align-items="center" justify-content="center" min-width="7rem" height=44 background-color="light-dark(#f4e8df, #49362b)" border-radius=6 color=oxide()
+             svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+-              path d="M5 16C-4 6 14 1 20 7C27 16 7 21 5 16C2 10 13 11 9 18C8 20 6 21 4 21" fill="none" stroke=onOxide() stroke-width=1.8 stroke-linecap="round"
++              path d="M5 16C-4 6 14 1 20 7C27 16 7 21 5 16C2 10 13 11 9 18C8 20 6 21 4 21" fill="none" stroke=oxide() stroke-width=1.8 stroke-linecap="round"
+             text (editing ? "Lasso" : "Pages") font-size=15 font-weight=600
+-        row flex=1 align-items="center" justify-content="flex-end" gap=12
+-          text (busy ? "Updating…" : offline ? "Offline" : sheet.phase == "refused" ? "Save refused" : sheet.phase == "draft" ? "Unsaved move" : sheet.phase == "stopped" ? "Check archive" : "Saved locally") testId="save-status" color=lettering() font-size=15
++        row flex=1 min-width=0 align-items="center" justify-content="flex-end" gap=12
++          text (busy ? "Updating…" : offline ? "Offline" : sheet.phase == "refused" ? "Save refused" : sheet.phase == "draft" ? "Unsaved move" : sheet.phase == "stopped" ? "Check archive" : "Saved locally") testId="save-status" margin-right=(sheet.phase == "refused" or narrow ? "0px" : "calc(7.5rem + 12px)") color=(sheet.phase == "refused" ? oxide() : lettering()) font-size=15
+           if sheet.phase == "refused"
+-            button "Retry save" testId="retry" press=history("retry", sheet.scope) disabled=(blocked or holding) appearance="none" min-height=44 padding="0 18px" background-color=oxide() color=onOxide() border-radius=10 font-weight=600
++            button "Retry save" testId="retry" press=history("retry", sheet.scope) disabled=(blocked or holding) appearance="none" class=ReservedAction width="7.5rem" padding="0 8px" background-color=oxide() color=onOxide() font-weight=600
+       view flex=1 width="100%" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=14
+-        row width=width align-items="center" height=32
++        row width=width align-items="center" height=44 flex-shrink=0
+           text (selected ? `${sheet.count} selected` : editing ? "Select ink" : sheet.phase == "blank" ? "Page 3" : "Page 2") testId="selection" color=oxide() font-weight=600 font-size=16
+           if not narrow
+@@ -151,5 +156,5 @@
+           if selected
+             for captured in [sheet.scope] key=captured
+-              button "Deselect" testId="deselect" press=history("cancel", captured) disabled=(blocked or holding) appearance="none" min-height=44 background-color="transparent" color=oxide() font-size=15 font-weight=600 padding="0 6px"
++              button "Deselect" testId="deselect" press=history("cancel", captured) disabled=(blocked or holding) appearance="none" class=ReservedAction background-color=board() color=oxide() font-size=15 font-weight=600 padding="0 14px"
+         view width=width height=height flex-shrink=0 position="relative" background-color="light-dark(#fffefa, #f4f0e4)" box-shadow="0 2px 12px #42381d16" border-radius=8 overflow="hidden"
+           if not offline
+@@ -169,5 +174,5 @@
+           else if not busy
+             button "Reconnect to sketch" press=reconnect min-height=44 testId="reconnect"
+-        row width=width height=26 align-items="center" justify-content="space-between"
++        row width=width height=32 flex-shrink=0 align-items="center" justify-content="space-between"
+           text (failed(result) ? "Edit not confirmed. Refresh to check." : warn != "" ? warn : "Synthetic save refusal   ·   Temporary local archives   ·   No sync") testId="feedback" font-size=14 color=(warn != "" or failed(result) ? oxide() : lettering())
+           if not narrow and not offline
