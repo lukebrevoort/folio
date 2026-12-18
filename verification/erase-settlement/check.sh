@@ -6,9 +6,10 @@ here=verification/erase-settlement
 mode=${1:-}
 case "$mode" in
   writer|writer99) cases=(before completed after delayed) ;;
+  replacement) cases=(clean interrupted) ;;
   preview) cases=(before after delayed cancel cancelAfter contradiction early retire
                   owner canvas visit page revision archive completed lateFinal) ;;
-  *) echo "usage: bash $here/check.sh writer|writer99|preview" >&2; exit 2 ;;
+  *) echo "usage: bash $here/check.sh writer|writer99|preview|replacement" >&2; exit 2 ;;
 esac
 fixture=97221dc17d1eb1991514cd3d296ba28126d26bad
 scratch=$(mktemp -d)
@@ -44,6 +45,11 @@ for order in "${cases[@]}"; do
     failed=1
     # The history assertion exits immediately after Undo, before any Redo.
     records=("$root.erase" "$root")
+  fi
+  if [[ "$mode" == replacement ]]; then
+    # One checkpoint, before any history command could overwrite the evidence.
+    timeout 20 "$scratch/check" "$root" reopen replacement
+    continue
   fi
   for saved in "${records[@]}"; do
     timeout 20 "$scratch/check" "$saved" reopen

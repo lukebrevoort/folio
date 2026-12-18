@@ -32,6 +32,9 @@ private struct Check {
             let page = try PropertyListDecoder().decode(StoredPage.self, from: actual)
             precondition(expected == actual && page.id.uuidString == id && page.ink == Data(check.canvas.drawing.strokes))
             precondition(["dirty", "canUndo", "canRedo"].allSatisfy { state[$0] as? Bool == false })
+            if args.last == "replacement" {
+                print("  cold reopen r\(page.revision) ink=\(Array(page.ink))")
+            }
             return
         }
         try await check.exercise(args[2], args[3])
@@ -88,6 +91,7 @@ private struct Check {
         let before = try Data(contentsOf: file)
         try view.setProps(["pageId": id, "inkTool": "eraser"])
         precondition(canvas.tool is PKEraserTool)
+        if mode == "replacement" { return try await replacement(order, before: before) }
         if mode == "writer" || mode == "writer99" {
             try await writer(order)
         } else {
@@ -131,6 +135,36 @@ private struct Check {
         }
         try witness()
         print("PASS \(mode) \(order) unchanged r4, Undo [10], both Redos")
+    }
+
+    func replacement(_ order: String, before: Data) async throws {
+        precondition(order == "clean" || order == "interrupted")
+        let old = canvas
+        if order == "interrupted" {
+            old.delegate!.canvasViewDidBeginUsingTool(old)
+            old.drawing.strokes = partial
+            old.delegate!.canvasViewDrawingDidChange(old)
+            // Replace before any End or restore. Teardown cannot confirm an edit.
+        }
+        let fresh = try FolioInkModule.views["folio-ink"]!.make(module, ["pageId": id], ExactNativeEvents())
+        let next = Self(module: module, view: fresh, id: id, file: file)
+        precondition(next.canvas !== old && next.canvas.isUserInteractionEnabled)
+        let mounted = next.canvas.drawing.strokes
+        let intactAtMount = try Data(contentsOf: file) == before
+        view.destroy()
+        // Drain only the writer's disk queue. Keep both observations even on disagreement.
+        let (saved, redo) = try await next.drained(duringPreview: true)
+        let displayed = next.canvas.drawing.strokes
+        let unchanged = try Data(contentsOf: file) == before
+        try next.witness()
+        print("replacement \(order) mounted=\(mounted) diskIntact=\(intactAtMount)")
+        print("  afterDestroy=\(displayed) saved=r\(saved.revision) \(Array(saved.ink)) redo=\(redo)")
+        guard mounted == base, intactAtMount, displayed == base, unchanged, saved.ink == Data(base),
+              saved.revision == 4, redo else {
+            print("FAIL expected both canvas samples [10, 20], unchanged r4 bytes and Redo")
+            exit(1)
+        }
+        print("PASS replacement \(order)")
     }
 
     func writer(_ order: String) async throws {
