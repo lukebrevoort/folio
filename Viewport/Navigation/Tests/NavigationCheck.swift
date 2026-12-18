@@ -15,8 +15,10 @@ private final class Fixture {
     final class Writes {
         var count = 0
         var loseReplyAt: Int?
+        var trace: [Data]?
         func write(_ data: Data, to url: URL) throws {
             try data.write(to: url, options: .atomic)
+            trace?.append(data)
             count += 1
             if loseReplyAt == count { throw CocoaError(.fileWriteUnknown) }
         }
@@ -125,6 +127,8 @@ private enum NavigationCheck {
             print("PASS new process, lost replies, exact ordered IDs, active blank and original archives with revisions 1/1/0")
             return
         }
+        try await savingSwipe(root.appendingPathComponent("saving-swipe"))
+        if CommandLine.arguments[1] == "saving-swipe" { return }
         try await creation(root)
         try await thumbnail(root)
         try await coldThumbnail(root)
@@ -173,6 +177,130 @@ private enum NavigationCheck {
         precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
         try JSONEncoder().encode([f.neighbor, f.source, added]).write(to: root.appendingPathComponent("expected"))
         print("PASS zoom exclusion, failed save, fresh retry, 256 overlapping rounds, one reservation and one publication")
+    }
+
+    // A save can succeed after its initiating gesture is canceled. No later
+    // contact begun while that save was in flight inherits the acknowledgment.
+    static func savingSwipe(_ directory: URL) async throws {
+        let (ids, files) = try await interruptedAppend(directory)
+        // The original writer has gone out of scope. Open a new one here.
+        let book = try InkNotebook(directory: directory)
+        try await book.resume(blank: Data())
+        let rows = book.state(saving: false)["pages"] as! [[String: String]]
+        let physical = try await book.pages.list()
+        precondition(rows.map { $0["id"]! } == ids.map(\.uuidString) && book.active == ids[2])
+        precondition(physical.count == 3 && Set(physical) == Set(ids))
+        let index = try Data(contentsOf: directory.appendingPathComponent("folio-notebook.plist"))
+        precondition(index == files["index"])
+        for (i, bytes) in [Data([1]), Data([2, 3]), Data()].enumerated() {
+            let page = try await book.pages.open(ids[i])
+            precondition(!page.pending && page.archive == bytes && page.revision == (i == 2 ? 0 : 1))
+            let file = directory.appendingPathComponent("folio-pages").appendingPathComponent(ids[i].uuidString + ".folio-page")
+            let stored = try Data(contentsOf: file)
+            precondition(stored == files[ids[i].uuidString])
+        }
+        print("PASS new writer in the same process, exact order, selected blank and original archives at revisions 1/1/0")
+    }
+
+    static func interruptedAppend(_ directory: URL) async throws -> ([UUID], [String: Data]) {
+        let f = try await Fixture(directory)
+        let nav = f.navigation()
+        func lift(_ token: Swipe.Token) async -> Navigation.Reply {
+            await nav.release(token, at: left, singleDirectFinger: true)
+        }
+        f.writes.trace = []
+        f.draft()
+        let original = try f.files()
+        f.saveMode = .refuse
+        let failed = begin(nav)
+        expect(await lift(failed), .refused(.save))
+        let refused = try f.files()
+        precondition(refused == original && f.writes.count == 0 && f.book.pages.pendingPageIDs == [f.source])
+        print("PASS refused save leaves files unchanged and reserves no page")
+
+        f.saveMode = .hold
+        guard case .needsCommit(let draft) = f.live.ink else { preconditionFailure("missing draft") }
+        let requesting = begin(nav)
+        let response = Task { await nav.release(requesting, at: left, singleDirectFinger: true) }
+        await f.waitForSave()
+        precondition(nav.busy && f.book.active == f.source)
+        f.live.ink = .blocked
+        precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
+        nav.interrupt()
+        // Even if the draft is visible again, the original save is still in flight.
+        f.live.ink = .needsCommit(draft)
+        precondition(nav.busy && nav.begin(at: start, singleDirectFinger: true) == nil)
+        let held = try f.files()
+        precondition(held == original && f.writes.count == 0)
+        f.resume()
+        expect(await response.value, .ignored)
+        expect(await lift(requesting), .ignored)
+        expect(await lift(failed), .ignored)
+        let saved = try f.files()
+        precondition(!nav.busy && f.book.pages.pendingPageIDs.isEmpty && f.book.active == f.source)
+        precondition(f.live.ink == .saved(draft) && f.book.pages.snapshot(for: f.source)?.revision == 1)
+        precondition(f.writes.count == 0 && saved.count == 3 && saved["index"] == original["index"])
+        precondition(saved[f.neighbor.uuidString] == original[f.neighbor.uuidString])
+        precondition(saved[f.source.uuidString] != original[f.source.uuidString])
+        print("PASS starts during save refused and late acknowledgment saves only the source")
+
+        // Isolate the blocked-save guard from the busy navigation guard.
+        let latest = f.live.ink
+        f.live.ink = .blocked
+        precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
+        f.live.ink = latest
+        print("PASS idle navigation still refuses blocked ink")
+
+        let mixed = begin(nav)
+        precondition(nav.begin(at: start, singleDirectFinger: false) == nil)
+        expect(await lift(mixed), .ignored)
+        let pencil = begin(nav)
+        f.live.pencilIdle = false
+        nav.interrupt()
+        precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
+        f.live.pencilIdle = true
+        expect(await lift(pencil), .ignored)
+        let pinch = begin(nav)
+        let pan = f.live.viewport.begin()
+        f.live.viewport.sample(pan, scale: 2, offset: CGPoint(x: 60, y: 0))
+        f.live.viewport.end(pan, cancelled: false)
+        nav.interrupt()
+        let frame = f.live.viewport.frame
+        precondition(nav.begin(at: start, singleDirectFinger: true) == nil)
+        precondition(frame.offset.x == 60 && f.live.viewport.frame == frame)
+        f.live.viewport.reset()
+        expect(await lift(pinch), .ignored)
+        let stale = begin(nav)
+        let visit = f.live.session
+        f.live.session = UUID()
+        expect(await lift(stale), .refused(.stale))
+        f.live.session = visit
+        expect(await lift(stale), .ignored)
+        let unchanged = try f.files()
+        precondition(unchanged == saved && f.writes.count == 0)
+        print("PASS mixed contact, reported Pencil and zoom interruptions, pan and stale visit cannot append")
+
+        let fresh = begin(nav)
+        expect(await lift(requesting), .ignored)
+        let result = await lift(fresh)
+        let added = f.book.active!
+        expect(result, .selected(added))
+        let ids = [f.neighbor, f.source, added]
+        for _ in 0..<32 { expect(await lift(fresh), .ignored) }
+        struct Index: Decodable {
+            let order: [UUID]
+            let active, pendingCreation: UUID?
+        }
+        let writes = try f.writes.trace!.map { try PropertyListDecoder().decode(Index.self, from: $0) }
+        precondition(Set(ids).count == 3 && f.saves == 2 && writes.count == 2)
+        precondition(writes[0].order == [f.neighbor, f.source] && writes[0].active == f.source)
+        precondition(writes[0].pendingCreation == added)
+        precondition(writes[1].order == ids && writes[1].active == added && writes[1].pendingCreation == nil)
+        let after = try f.files()
+        precondition(after.count == 4 && f.book.active == added)
+        for id in ids.prefix(2) { precondition(after[id.uuidString] == saved[id.uuidString]) }
+        print("PASS fresh fitted swipe reserves and publishes one blank, 32 duplicate releases ignored")
+        return (ids, after)
     }
 
     static func thumbnail(_ root: URL) async throws {
