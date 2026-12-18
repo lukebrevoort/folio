@@ -27,3 +27,19 @@ Bind every rendered thumbnail to its exact page UUID, committed revision and the
 Run `bash Viewport/Navigation/Tests/run.sh` from the repository root. It compiles the production Swift policy and existing notebook in both Swift optimization modes, using the repository's temporary Darwin-to-Glibc import substitution on Linux. Synthetic archive bytes and deterministic save delays exercise refusal, fresh retry, duplicates, interrupted replies, stale thumbnail identity, overlap and lost write acknowledgments. A second process checks the actual stored IDs, order, selection, revisions and archive bytes.
 
 The remaining integrated check starts with two marked pages. At fit, refuse a final-page save, retry on a fresh swipe, repeat releases and require exactly one blank page. Refuse a thumbnail jump, then select it on a fresh tap. Reopen and compare both original editable drawings and all three IDs. On physical iPad also verify zoomed pan at the edge, Pencil and palm exclusion, and no extra stroke. The portable checks do not exercise a mounted UI or native input.
+
+### Check a swipe during a pending save
+
+The Linux suite above includes this case. For a focused macOS host run, start at the repository root. CoreGraphics supplies the geometry operators on macOS.
+
+```sh
+d=$(mktemp -d)
+swiftc -j 1 -swift-version 5 -warnings-as-errors -Onone -module-cache-path "$d/cache" \
+  -Xfrontend -import-module -Xfrontend CoreGraphics \
+  Storage/Sources/FolioStorage/PageStore.swift modules/apple/InkPages.swift modules/apple/InkNotebook.swift \
+  Viewport/PaperViewport.swift Viewport/PageSwipe.swift Viewport/Navigation/NotebookNavigation.swift \
+  Viewport/Navigation/Tests/NavigationCheck.swift -o "$d/check" &&
+  "$d/check" saving-swipe "$d"
+```
+
+Expect six PASS lines. A late save acknowledgment may persist the source ink but cannot revive a canceled swipe. Only a fresh fitted swipe creates a blank. A new writer reopens the synthetic notebook in the same process. The fixture supplies contact and interruption signals. Native input and catalog integration require separate checks.
