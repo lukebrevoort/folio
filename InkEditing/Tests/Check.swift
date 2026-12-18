@@ -35,12 +35,14 @@ struct Check {
         try await maskSessionCheck(root.appendingPathComponent("mask"))
         #endif
         let (a, b) = try await exercise(PageStore(directory: root), at: root)
+        let (moved, neighbor) = try await moveBoundary(PageStore(directory: root), at: root)
         let reopened = try PageStore(directory: root)
-        for page in [a, b] {
+        for page in [a, b, moved, neighbor] {
             let disk = try await reopened.load(page.id)
             check(disk.id == page.id && disk.ink == page.ink && disk.revision == page.revision, "reopen")
         }
         print("PASS reopen preserves page IDs, final revisions and archives")
+        try await moveRoundTrip(reopened, at: root)
         try await crossPagePasteHistory(reopened, at: root)
         try await lassoGeometry(reopened, at: root)
         try await revisitHistory(reopened, at: root)
@@ -56,6 +58,145 @@ struct Check {
         #if canImport(PencilKit)
         try await checkPencil(reopened)
         #endif
+    }
+
+    static func moveBoundary(_ store: isolated PageStore, at root: URL) throws -> (StoredPage, StoredPage) {
+        let middle = Mark(style: "green", x: 50, y: 60)
+        let seed = [Mark(style: "blue", x: 5, y: 6), middle, Mark(style: "red", x: 12, y: 11)]
+        let a = try store.create(ink: Data([32]) + Fixture.write(seed))
+        let b = try store.create(ink: Fixture.write([seed[2]]))
+        func file(_ page: StoredPage) throws -> Data {
+            try Data(contentsOf: root.appendingPathComponent(page.id.uuidString + ".folio-page"))
+        }
+        let witness = try file(b)
+        let editor = Editor(store: store)
+        var h = try editor.open(a.id, store: store)
+
+        // Leave both Undo and Redo populated at the interruption boundary.
+        h = try editor.apply(box, using: h, store: store)
+        h = try editor.apply(.move(CGSize(width: 1, height: 1)), using: h, store: store)
+        let first = try store.load(a.id)
+        let group = [Mark(style: "blue", x: 6, y: 7), middle, Mark(style: "red", x: 13, y: 12)]
+        check(try Fixture.read(first.ink) == group, "first move changed unselected ink")
+        h = try editor.apply(box, using: h, store: store)
+        h = try editor.apply(.move(shift), using: h, store: store)
+        let future = try store.load(a.id)
+        h = try editor.apply(.undo, using: h, store: store)
+        check(try store.load(a.id).ink == first.ink && future.ink != first.ink, "missing move history")
+        let original = try file(a)
+
+        h = try editor.apply(box, using: h, store: store)
+        check(editor.selected == [0, 2], "group missing before refusal")
+        // This step changes x=6 and y=7 but rounds away at x=13 and y=12.
+        // The other axis moving successfully must not mask a split group.
+        let tiny = CGFloat(6).ulp
+        for partial in [CGSize(width: tiny, height: 0), CGSize(width: tiny, height: 1),
+                        CGSize(width: 1, height: -tiny)] {
+            do {
+                try editor.apply(.move(partial), using: h, store: store)
+                fatalError("partially translated lasso committed")
+            } catch InkEditError.invalidGeometry {}
+            check(try editor.active == h && editor.selected == [0, 2] && file(a) == original,
+                  "geometry refusal consumed the drag or wrote ink")
+        }
+
+        let canceled = h
+        h = try editor.apply(.cancel, using: h, store: store)
+        check(editor.selected.isEmpty && h.revision == canceled.revision, "cancel kept or committed drag")
+        func rejectLateMove(_ stale: Editor.Handle, _ store: isolated PageStore) throws {
+            let live = editor.active, selected = editor.selected
+            do {
+                try editor.apply(.move(shift), using: stale, store: store)
+                fatalError("delayed drag admitted")
+            } catch InkEditError.stale {}
+            check(try editor.active == live && editor.selected == selected &&
+                  file(a) == original && file(b) == witness, "stale move changed ink or selection")
+        }
+        try rejectLateMove(canceled, store)
+        let retired = try editor.apply(box, using: h, store: store)
+        h = try editor.open(b.id, store: store)
+        h = try editor.apply(box, using: h, store: store)
+        check(editor.selected == [0], "missing live neighbor selection")
+        try rejectLateMove(retired, store)
+        h = try editor.open(a.id, store: store)
+        h = try editor.apply(box, using: h, store: store)
+        check(h.revision == retired.revision && editor.selected == [0, 2], "same-revision revisit")
+        try rejectLateMove(retired, store)
+
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
+        do {
+            defer { try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path) }
+            try editor.apply(.move(CGSize(width: -2, height: 1)), using: h, store: store)
+            fatalError("move should fail without write permission")
+        } catch let error as CocoaError where error.code == .fileWriteNoPermission {}
+        check(editor.selected.isEmpty, "failed move kept selection")
+        try rejectLateMove(h, store)
+        h = try editor.apply(.undo, using: editor.active!, store: store)
+        check(try store.load(a.id).ink == a.ink, "interruption polluted undo")
+        h = try editor.apply(.redo, using: h, store: store)
+        check(try store.load(a.id).ink == first.ink, "lost first redo")
+        h = try editor.apply(.redo, using: h, store: store)
+        check(try store.load(a.id).ink == future.ink, "lost second redo")
+
+        // Both centers can represent this small step. A fixed tolerance would lose it.
+        h = try editor.apply(.undo, using: h, store: store)
+        h = try editor.apply(box, using: h, store: store)
+        let step = CGFloat(13).ulp
+        h = try editor.apply(.move(CGSize(width: step, height: -step)), using: h, store: store)
+        let moved = try store.load(a.id)
+        let expected = [Mark(style: "blue", x: 6 + step, y: 7 - step), middle,
+                        Mark(style: "red", x: 13 + step, y: 12 - step)]
+        check(try Fixture.read(moved.ink) == expected, "representable group move refused or distorted")
+        h = try editor.apply(.redo, using: h, store: store)
+        check(h.revision == moved.revision, "new move did not discard old redo")
+        h = try editor.apply(.undo, using: h, store: store)
+        check(try store.load(a.id).ink == first.ink, "move was not one undo")
+        h = try editor.apply(.redo, using: h, store: store)
+        let redone = try store.load(a.id)
+        check(try redone.ink == moved.ink && redone.revision == h.revision &&
+              redone.revision > moved.revision && file(b) == witness, "redo or neighbor changed")
+        print("PASS partial, canceled, stale and failed moves preserve history and both pages")
+        return (redone, b)
+    }
+
+    // A codec can keep the stroke count while losing a selected displacement
+    // or changing an unselected mark. Exercise both through the real store.
+    static func moveRoundTrip(_ store: isolated PageStore, at root: URL) throws {
+        enum Rounded: StrokeArchive {
+            static func read(_ bytes: Data) throws -> [Mark] { try Fixture.read(bytes) }
+            static func write(_ strokes: [Mark]) throws -> Data {
+                var copy = strokes
+                for i in copy.indices { copy[i].x.round() }
+                return try Fixture.write(copy)
+            }
+            static func bounds(_ mark: Mark) -> CGRect { Fixture.bounds(mark) }
+            static func translate(_ mark: Mark, by delta: CGSize) -> Mark { Fixture.translate(mark, by: delta) }
+        }
+        let editor = InkEditor<Rounded>(store: store)
+        for (blue, middle, dx) in [(5.75, 50.0, 0.25), (5.0, 50.25, 1.0)] {
+            let marks = [Mark(style: "blue", x: blue, y: 6), Mark(style: "green", x: middle, y: 60),
+                         Mark(style: "red", x: 12, y: 11)]
+            let page = try store.create(ink: Fixture.write(marks))
+            let file = root.appendingPathComponent(page.id.uuidString + ".folio-page")
+            var h = try editor.open(page.id, store: store)
+            h = try editor.apply(.select([.zero, CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100),
+                                          CGPoint(x: 0, y: 100)]), using: h, store: store)
+            h = try editor.apply(.eraseStrokes, using: h, store: store)
+            h = try editor.apply(.undo, using: h, store: store)
+            guard case .select(let loop) = box else { fatalError("missing lasso") }
+            h = try editor.apply(.select(loop), using: h, store: store)
+            let original = try Data(contentsOf: file)
+            check(editor.selected == [0, 2], "missing selection for rounded archive")
+            do {
+                try editor.apply(.move(CGSize(width: dx, height: 0)), using: h, store: store)
+                fatalError("lossy move committed")
+            } catch InkEditError.invalidArchive {}
+            check(try Data(contentsOf: file) == original, "lossy move changed file")
+            try editor.apply(.redo, using: editor.active!, store: store)
+            check(try Fixture.read(store.load(page.id).ink).isEmpty, "lossy move lost redo")
+        }
+        print("PASS move refuses decoded drift in selected and unselected strokes without losing redo")
     }
 
     static func crossPagePasteHistory(_ store: isolated PageStore, at root: URL) throws {
