@@ -9,7 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "portable_receipt")]
-from catalog_frames import Frame, Reading, Visit, classify
+from catalog_frames import Frame, Reading, Visit, check_reading, classify
 from ipad_inputs import CATALOG_COMMIT, CATALOG_INPUTS, CATALOG_TREE, git
 from test_catalog_frames import crop
 
@@ -40,10 +40,46 @@ def compile_probe(repo, dest, mode):
                    cwd=dest, timeout=120, check=True)
 
 
-def replay(repo, mode):
+def check_visibility(owner, reference, stages):
+    """Compare receiver state and model ownership. These reads contain no frames."""
+    check_reading(owner, Reading(reference["state"], b64decode(reference["page"], validate=True)))
+    # Observed candidate, publishing canvas, usable geometry, publisher visibility, local mark count.
+    live = ("original", "original", True, True, 1)
+    lost = ("original", "original", False, False, 1)
+    cases = {
+        "bound": live, "window": lost, "hidden": lost, "zero": lost, "parent": lost, "restored": live,
+        "overlap": ("replacement", "original", True, False, 0),
+        "released": ("replacement", "none", True, False, 0),
+        "rebound": ("replacement", "replacement", True, True, 1),
+        "retired": ("replacement", "none", True, False, 1),
+    }
+    assert set(stages) == set(cases)
+    report = {}
+    for stage, (subject, publisher, geometry, publisher_visible, marks) in cases.items():
+        mounted = publisher != "none"
+        expected = dict(reference["state"], canvasMounted=mounted, visibleStrokeCount=int(mounted))
+        assert len(stages[stage]) == 2
+        for row in stages[stage]:
+            state = row["state"]
+            assert row["page"] == reference["page"] and state == expected, stage
+            assert state["canvasMounted"] is mounted and type(state["visibleStrokeCount"]) is int, stage
+            assert row["subject"] == subject and row["publisher"] == publisher, stage
+            assert row["publisherVisit"] == (owner.visit if mounted else ""), stage
+            assert row["geometry"] is geometry and row["publisherVisible"] is publisher_visible, stage
+            assert row["visible"] is (geometry and subject == publisher), stage
+            assert type(row["marks"]) is int and row["marks"] == marks, stage
+        report[stage] = {key: row[key] for key in ("subject", "geometry", "visible", "marks", "publisher",
+                                                    "publisherVisit", "publisherVisible")}
+        report[stage].update(mounted=state["canvasMounted"], publishedMarks=state["visibleStrokeCount"])
+    return {"synthetic": True, "rendering": "unverified", "receiverVisit": owner.visit,
+            "readsPerStage": 2, "stages": report}
+
+
+def replay(repo, mode, visibility=False):
     with tempfile.TemporaryDirectory() as tmp:
         compile_probe(repo, Path(tmp), mode)
-        trace = json.loads(subprocess.check_output(["./probe"], cwd=tmp, timeout=15))
+        command = ["./probe", "--mount-visibility"] if visibility else ["./probe"]
+        trace = json.loads(subprocess.check_output(command, cwd=tmp, timeout=15))
     samples = [Reading(row["state"], b64decode(row["page"], validate=True)) for row in trace["samples"]]
     # Stale projection, missing window, zero bounds and hidden paper.
     assert len(samples) == 8
@@ -51,6 +87,9 @@ def replay(repo, mode):
     assert all(s.writing["canvasMounted"] is False and s.writing["visibleStrokeCount"] == 0 for s in pending)
     assert all(s.stored_page == samples[0].stored_page for s in samples)
     owner = Visit(trace["book"], trace["page"], trace["visit"], 0, b"synthetic red triangle")
+    if visibility:
+        print(json.dumps(check_visibility(owner, trace["samples"][-1], trace["visibility"]), indent=2))
+        return
 
     # Pair synthetic images with the same four real reads. No actual presentation timing.
     def frames(kind):
@@ -70,7 +109,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("catalog", type=Path)
     parser.add_argument("--swift-version", choices=["5", "6"], default="6")
+    parser.add_argument("--mount-visibility", action="store_true", help="inspect post-attachment state without frames")
     args = parser.parse_args()
     if not __debug__ or sys.platform != "linux":
         parser.error("use Linux with assertions enabled")
-    replay(args.catalog.resolve(strict=True), args.swift_version)
+    replay(args.catalog.resolve(strict=True), args.swift_version, args.mount_visibility)

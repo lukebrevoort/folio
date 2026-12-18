@@ -129,11 +129,80 @@ private struct PKInkingTool {
         view.layoutSubviews()
         for _ in 0..<3 { samples.append(try await read()) }
         precondition(module.changes == 1 && paper.isUserInteractionEnabled)
-        let trace: Object = ["book": book, "page": page, "visit": owner, "samples": samples]
+        var trace: Object = ["book": book, "page": page, "visit": owner, "samples": samples]
+        if CommandLine.arguments.contains("--mount-visibility") {
+            view.bounds = size
+            let expected = try CatalogAdapter.Owner(props: props)
+            let replacement = CatalogCanvas(module: module)
+            var stages: [String: [Object]] = [:]
+            func observe(_ stage: String, _ subject: CatalogCanvas) async throws {
+                for _ in 0..<2 {
+                    var row = try await read()
+                    let publisher = module.canvas
+                    precondition(module.session.adapter?.current === publisher?.testBinding)
+                    if let publisher {
+                        precondition(publisher === view || publisher === replacement)
+                        precondition(publisher.testBinding?.owner == expected && publisher.testBinding?.mounted == true)
+                        precondition(publisher.testPaper.drawing.dataRepresentation() == mark)
+                    }
+                    row["publisher"] = publisher == nil ? "none" : publisher === view ? "original" : "replacement"
+                    row["publisherVisit"] = publisher?.testBinding?.owner.visit ?? ""
+                    row["publisherVisible"] = publisher?.testVisible ?? false
+                    row["subject"] = subject === view ? "original" : "replacement"
+                    row["geometry"] = subject.testGeometry
+                    row["visible"] = subject.testVisible
+                    row["marks"] = subject.testPaper.drawing.strokes.count
+                    stages[stage, default: []].append(row)
+                }
+            }
+            try await observe("bound", view)
+            for loss in ["window", "hidden", "zero", "parent"] {
+                view.window = loss == "window" ? nil : 1
+                paper.window = view.window
+                paper.isHidden = loss == "hidden"
+                paper.bounds = loss == "zero" ? .zero : size
+                view.isHidden = loss == "parent"
+                view.didMoveToWindow()
+                view.layoutSubviews()
+                try await observe(loss, view)
+            }
+            view.isHidden = false
+            view.layoutSubviews()
+            try await observe("restored", view)
+
+            // Force an overlap on the same visit. Ordinary navigation changes the visit.
+            view.window = nil
+            paper.window = nil
+            view.didMoveToWindow()
+            replacement.bounds = size
+            replacement.window = 1
+            replacement.testPaper.window = 1
+            replacement.testPaper.bounds = size
+            replacement.project(props)
+            try await observe("overlap", replacement)
+            view.retire()
+            replacement.layoutSubviews()
+            try await observe("released", replacement)
+            replacement.project(props)
+            // Prepare queues attachment. Put the next read behind both.
+            await withCheckedContinuation { barrier in
+                module.session.lane.enqueue { barrier.resume() }
+            }
+            try await observe("rebound", replacement)
+            replacement.retire()
+            try await observe("retired", replacement)
+            trace["visibility"] = stages
+        }
         FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: trace))
     }
 }
 
 private extension CatalogCanvas {
     var testPaper: PKCanvasView { paper }
+    var testBinding: CatalogAdapter.Surface? { binding }
+    var testVisible: Bool { visible }
+    var testGeometry: Bool {
+        window != nil && paper.window != nil && !isHidden && !paper.isHidden
+            && paper.bounds.width > 0 && paper.bounds.height > 0
+    }
 }
