@@ -1,0 +1,170 @@
+use WriterSize, WriterHistory, chalk, board, lettering, oxide, onOxide from "./toolbar.contract"
+
+shape Stroke
+  id: number
+  color: string
+  d: string
+  width: number
+  selected: bool
+
+shape Snapshot
+  scope: string
+  revision: number
+  count: number
+  paths: Stroke[]
+  left: number
+  top: number
+  right: number
+  bottom: number
+  canUndo: bool
+  canRedo: bool
+
+shape EditResult
+  error: string
+
+component LassoStudy
+  resource viewport = exactViewport() as shape WriterSize
+  resource sheet = sketch() as shape Snapshot else empty()
+  mutation result as shape EditResult refreshes sheet
+  state contact = -1
+  state ticket = ""
+  state startX = 0
+  state startY = 0
+  state dx = 0
+  state dy = 0
+  state moving = false
+  state loop = ""
+  state samples = 0
+  state scaleAtDown = 0
+  derive width = max(1, floor(min(1060, min(viewport.width - 40, (viewport.height - 184) * 800 / 480))))
+  derive scale = width / 800
+  derive height = 480 * scale
+  derive narrow = viewport.width < 570
+  derive busy = pending(result) or pending(sheet)
+  derive offline = failed(sheet) or sheet.scope == ""
+  derive blocked = busy or offline
+  derive holding = contact != -1 and scaleAtDown == scale and ticket == sheet.scope
+  derive drag = holding and moving
+  derive tracing = holding and not moving
+  derive selected = sheet.count > 0
+  derive warn = match result { case some(reply) => reply.error, case none => "" }
+  derive hint = drag ? "Release to save this move." : tracing ? "Release to finish the loop." : selected ? "Drag the selection to move it." : "Draw a loop around the mountains."
+
+  action cancel
+    contact = -1
+    ticket = ""
+    moving = false
+    loop = ""
+    samples = 0
+    dx = 0
+    dy = 0
+
+  // Retire the editor handle as well as dropping the local drag preview.
+  action abandon
+    if contact != -1 and ticket == sheet.scope and not blocked
+      send result = applyEdit("cancel", ticket, "", 0, 0)
+    cancel()
+
+  action interrupted(e: PointerEvent)
+    if contact == e.pointerId
+      abandon()
+
+  action begin(e: PointerEvent)
+    if contact != -1
+      abandon()
+    else if not blocked and e.isPrimary and e.button == 0
+      let x = e.offsetX / scale
+      let y = e.offsetY / scale
+      contact = e.pointerId
+      ticket = sheet.scope
+      scaleAtDown = scale
+      startX = x
+      startY = y
+      moving = selected and x >= sheet.left and x <= sheet.right and y >= sheet.top and y <= sheet.bottom
+      loop = `${x},${y}`
+      samples = 1
+
+  action track(e: PointerEvent)
+    if e.pointerId == contact and holding
+      let x = e.offsetX / scale
+      let y = e.offsetY / scale
+      if moving
+        dx = x - startX
+        dy = y - startY
+      else if samples < 1023
+        loop = `${loop} ${x},${y}`
+        samples = samples + 1
+      else
+        abandon()
+
+  action finish(e: PointerEvent)
+    if e.pointerId == contact
+      if holding and not blocked
+        let x = e.offsetX / scale
+        let y = e.offsetY / scale
+        if moving
+          if x != startX or y != startY
+            send result = applyEdit("move", ticket, "", x - startX, y - startY)
+        else if samples >= 2
+          send result = applyEdit("select", ticket, `${loop} ${x},${y}`, 0, 0)
+        else if selected
+          send result = applyEdit("cancel", ticket, "", 0, 0)
+        cancel()
+      else
+        abandon()
+
+  action history(op: string, captured: string)
+    if captured == sheet.scope and not blocked and contact == -1
+      send result = applyEdit(op, captured, "", 0, 0)
+
+  action reconnect
+    cancel()
+    refresh sheet
+
+  view
+    main testId="lasso-study" width="100%" height="100%" box-sizing="border-box" display="flex" flex-direction="column" align-items="center" color=lettering() background-color=chalk()
+      row width="100%" height=70 flex-shrink=0 align-items="center" padding=(narrow ? "0 10px" : "0 32px") box-sizing="border-box" background-color=board() border-bottom="1px solid light-dark(#dfdcd2, #48423d)"
+        row gap=12 flex=1 min-width=0 align-items="center"
+          if not narrow
+            svg viewBox="0 0 32 36" width=30 height=34 aria-hidden=true
+              rect x=2 y=2 width=27 height=32 rx=4 fill=oxide()
+              path d="M8 3V33 M13 12H23 M13 17H20" stroke=onOxide() stroke-width=1.7 fill="none" stroke-linecap="round"
+          text (narrow ? "Lasso study" : "Alpine lake") font-weight=600 font-size=19
+        if not narrow
+          row gap=7 align-items="center" padding="7px 14px" background-color=oxide() border-radius=20 color=onOxide()
+            svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+              path d="M5 16C-4 6 14 1 20 7C27 16 7 21 5 16C2 10 13 11 9 18C8 20 6 21 4 21" fill="none" stroke=onOxide() stroke-width=1.8 stroke-linecap="round"
+            text "Lasso" font-size=15 font-weight=600
+        row flex=1 align-items="center" justify-content="flex-end" gap=12
+          text (busy ? "Updating…" : offline ? "Offline" : warn != "" or failed(result) ? "Check edit" : "Saved") testId="save-status" color=lettering() font-size=14
+          WriterHistory(scope=sheet.scope, undoBlocked=(blocked or holding or not sheet.canUndo), redoBlocked=(blocked or holding or not sheet.canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
+      view flex=1 width="100%" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=14
+        row width=width align-items="center" height=32
+          text (selected ? `${sheet.count} selected` : narrow ? "Lasso" : "Select ink") testId="selection" color=oxide() font-weight=600 font-size=16
+          if not narrow
+            text hint testId="hint" font-size=15 margin-left=16
+          view flex=1
+          if selected
+            for captured in [sheet.scope] key=captured
+              button "Deselect" testId="deselect" press=history("cancel", captured) disabled=(blocked or holding) appearance="none" min-height=44 background-color="transparent" color=oxide() font-size=15 font-weight=600 padding="0 6px"
+        view width=width height=height flex-shrink=0 position="relative" background-color="light-dark(#fffefa, #f4f0e4)" box-shadow="0 2px 12px #42381d16" border-radius=8 overflow="hidden"
+          if not offline
+            svg width=width height=height viewBox="0 0 800 480" aria-label="Synthetic ink on paper" testId="ink"
+              for y in range(14) key=y
+                line x1=0 x2=800 y1=(y * 32 + 32) y2=(y * 32 + 32) stroke="#e7ece8" stroke-width=1
+              for line in sheet.paths key=line.id
+                g transform=(drag and line.selected ? `translate(${dx} ${dy})` : "translate(0 0)")
+                  if line.selected
+                    path d=line.d stroke="#c37636" stroke-width=(line.width + 10) stroke-linecap="round" stroke-linejoin="round" opacity=0.25 fill="none"
+                  path d=line.d stroke=line.color stroke-width=line.width stroke-linecap="round" stroke-linejoin="round" fill="none"
+              if selected and not tracing
+                rect x=(sheet.left + (drag ? dx : 0)) y=(sheet.top + (drag ? dy : 0)) width=(sheet.right - sheet.left) height=(sheet.bottom - sheet.top) rx=12 fill="none" stroke="#913b26" stroke-width=2 stroke-dasharray="6 5"
+              if tracing
+                polyline points=loop stroke="#913b26" stroke-linecap="round" stroke-linejoin="round" stroke-width=2.5 stroke-dasharray="6 4" fill="#96402410"
+            view position="absolute" left=0 top=0 width=width height=height testId="paper" touch-action="none" cursor=(drag ? "grabbing" : "crosshair") pointerdown=begin pointermove=track pointerup=finish pointercancel=interrupted
+          else if not busy
+            button "Reconnect to sketch" press=reconnect min-height=44 testId="reconnect"
+        row width=width height=26 align-items="center" justify-content="space-between"
+          text (failed(result) ? "Edit not confirmed. Refresh to check." : warn != "" ? warn : narrow ? "Synthetic notebook   /   Preview" : "Developer preview   /   Synthetic notebook") testId="feedback" font-size=14 color=(warn != "" or failed(result) ? oxide() : lettering())
+          if not narrow and not offline
+            text `Page 1 of 2    ·    Revision ${sheet.revision}` testId="revision" font-size=14

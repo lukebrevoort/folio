@@ -1,0 +1,6 @@
+{
+  "name": "Folio Lasso Study",
+  "id": "com.folio.lasso.fixture",
+  "app": { "name": "Folio Lasso Study", "id": "com.folio.lasso.fixture" },
+  "host": { "web": {} }
+}
