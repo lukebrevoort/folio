@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
@@ -115,11 +116,20 @@ def exercise(browser, directory, w, h, theme):
             assert [list(map(float, pair.split(","))) for pair in points.split()] == stroke["points"]
         return data
 
-    def release(op):
-        (route, reply), = held
-        held.clear()
+    def deferred(op):
+        # The SVG can paint before route.fetch() has returned. Pump Playwright
+        # until the matching interception completes, before reading disk or replying.
+        deadline = time.monotonic() + 5
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(10)
+        assert len(held) == 1, (op, len(held))
+        route, reply = held.pop()
         assert route.request.post_data_json["op"] == op
-        assert reply.ok
+        assert reply is None or reply.ok
+        return route, reply
+
+    def release(route, reply):
+        assert reply is not None
         route.fulfill(response=reply)
         return reply.json()
 
@@ -164,13 +174,14 @@ def exercise(browser, directory, w, h, theme):
     drag(68, 120)
     expect(status).to_have_text("Saving…")
     expect(get("ink").locator("polyline")).to_have_count(2)
+    pen = deferred("pen")
     # This dot finishes while the previous write has no reply. It must wait behind Retry.
     dot = (frame["x"] + 64, frame["y"] + 210)
     page.touchscreen.tap(*dot)
     expect(get("ink").locator("polyline")).to_have_count(3)
     pending = image()
     paths = get("ink").locator("polyline").element_handles()
-    refused = release("pen")
+    refused = release(*pen)
     expect(status).to_have_text("Unsaved ink")
     expect(retry).to_be_focused()
     geometry()
@@ -197,8 +208,9 @@ def exercise(browser, directory, w, h, theme):
     page.keyboard.press("Enter")
     expect(status).to_have_text("Saving…")
     unchanged(pending)
+    retry_pair = deferred("retry")
     retried = saved(2)
-    accepted = release("retry")
+    accepted = release(*retry_pair)
     assert not accepted["pending"] and accepted["revision"] == "2"
     assert accepted["paths"] == refused["paths"]
     three = settled(3)
@@ -238,7 +250,8 @@ def exercise(browser, directory, w, h, theme):
     for dx in (60, 90, 120):
         page.mouse.click(frame["x"] + dx, frame["y"] + 310)
     expect(get("ink").locator("polyline")).to_have_count(16)
-    (route, response), = held
+    route, response = deferred("pen")
+    assert (response is not None) == (lose == "reply")
     assert len(json.loads(saved(18 if response else 17))) == (14 if response else 13)
     lose = ""
     route.abort()
