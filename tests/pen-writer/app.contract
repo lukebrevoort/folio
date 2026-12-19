@@ -1,0 +1,259 @@
+use WriterSize, WriterHistory, WriterKey, penHues, chalk, lettering, oxide, onOxide from "./toolbar.contract"
+
+shape Line
+  id: number
+  color: string
+  points: string
+
+shape Snapshot
+  scope: string
+  revision: string
+  error: string
+  width: number
+  height: number
+  penWidth: number
+  paths: Line[]
+  pending: bool
+  canUndo: bool
+  canRedo: bool
+  faultArmed: bool
+  accepted: bool
+
+fn ink(hex: string): string = hex == "#1e52ad" ? "light-dark(#1e52ad, #90bdff)" : hex == "#ad3946" ? "light-dark(#ad3946, #ff9eaa)" : "light-dark(#23272c, #faf6ed)"
+
+fn units(offset: number, paper: number, pixels: number): number = max(0, min(paper, floor(10 * paper * offset / pixels + 0.5) / 10))
+
+style PaperFocus
+  :focus-visible
+    outline="2px solid light-dark(#913B26, #FFB499)" outline-offset=2
+
+component PenWriter
+  resource viewport = exactViewport() as shape WriterSize
+  resource initial = sheet() as shape Snapshot else empty()
+  mutation edited as shape Snapshot then settle
+  state latest = none
+  derive note = match latest { case some(value) => value, case none => initial }
+  state color = "#23272c"
+  state epoch = 0
+  state contact = -1
+  state device = ""
+  state ticket = ""
+  state sizeAtDown = ""
+  state path = ""
+  state waiting: Line[] = []
+  state firstW = 0
+  state firstH = 0
+  derive queued = waiting.length > 0
+  // One keyed path from lift through acknowledgement, including queued strokes.
+  derive visible = note.paths.concat(waiting)
+  state samples = 0
+  state message = ""
+  state operation = ""
+  state nextFocus = ""
+
+  derive compact = viewport.width < 740
+  derive header = compact ? 118 : 68
+  derive availableW = max(1, min(4096, floor(viewport.width - (compact ? 16 : 32))))
+  derive availableH = max(1, min(4096, floor(viewport.height - header - 42)))
+  derive w = note.width > 0 ? note.width : queued ? firstW : availableW
+  derive h = note.height > 0 ? note.height : queued ? firstH : availableH
+  derive scale = min(availableW / w, availableH / h)
+  derive width = max(1, floor(w * scale))
+  derive height = max(1, floor(h * scale))
+  derive size = `${viewport.width}/${viewport.height}`
+  derive busy = pending(edited) or pending(initial)
+  derive unknown = failed(edited) or note.scope == ""
+  derive blocked = busy or unknown or note.pending or queued
+  derive canStart = not unknown and not note.pending and (not busy or operation == "pen")
+  derive held = contact != -1
+  derive valid = held and ticket == note.scope and sizeAtDown == size and not unknown
+  derive scope = `${note.scope}/${epoch}`
+  derive issue = message != "" ? message : note.error
+
+  action clear
+    contact = -1
+    path = ""
+    samples = 0
+
+  action begin(e: PointerEvent)
+    if not held and canStart and e.isPrimary and e.button == 0
+      if waiting.length >= 32
+        message = "Wait for save"
+      else
+        epoch = epoch + 1
+        contact = e.pointerId
+        device = e.pointerType
+        ticket = note.scope
+        sizeAtDown = size
+        message = ""
+        sample(e)
+
+  action sample(e: PointerEvent)
+    let x = units(e.offsetX, w, width)
+    let y = units(e.offsetY, h, height)
+    path = path == "" ? `${x},${y}` : `${path} ${x},${y}`
+    samples = samples + 1
+
+  action track(e: PointerEvent)
+    if held and e.pointerId == contact
+      if not valid or device != e.pointerType or e.buttons == 0
+        clear()
+      else if samples >= 1023
+        clear()
+        message = "Stroke too long"
+      else
+        sample(e)
+
+  action interrupted(e: PointerEvent)
+    if e.pointerId == contact
+      clear()
+
+  task resize when true key=size
+    change(checkSize)
+
+  action checkSize
+    if held and sizeAtDown != size
+      clear()
+
+  action finish(e: PointerEvent)
+    if held and contact == e.pointerId
+      if valid and e.pointerType == device and e.isPrimary and e.button == 0
+        let finished = `${path} ${units(e.offsetX, w, width)},${units(e.offsetY, h, height)}`
+        if not queued
+          firstW = w
+          firstH = h
+        waiting = waiting.concat([Line(id=visible.length, color=color, points=finished)])
+        clear()
+      else
+        clear()
+
+  // Send one completed stroke per owner generation. Keep later strokes visible
+  // while the prior write runs. A pending edit must clear through explicit Retry.
+  // Exact schedules this on the next turn. Eligibility comes from the returned frame.
+  task drain when queued and not note.pending key=note.scope
+    after(1, writeNext)
+
+  action writeNext
+    match first(waiting)
+      case some(line)
+        if not busy and not unknown and not note.pending
+          operation = "pen"
+          send edited = edit("pen", note.scope, line.color, w, h, line.points)
+      case none
+        operation = ""
+
+  action choose(hex: string, captured: string)
+    if captured == scope and not held and not blocked
+      color = hex
+      epoch = epoch + 1
+
+  action command(op: string, captured: string)
+    if captured == scope and not held and not busy
+      let history = (op == "undo" and note.canUndo) or (op == "redo" and note.canRedo)
+      if (op == "state" and unknown) or (op == "retry" and note.pending and not unknown) or (history and not blocked)
+        epoch = epoch + 1
+        message = ""
+        operation = op
+        match first(waiting)
+          case some(line)
+            if op == "state"
+              send edited = edit("check", note.scope, line.color, w, h, note.pending ? "" : line.points)
+            else
+              send edited = edit(op, note.scope, "", 0, 0, "")
+          case none
+            send edited = edit(op, note.scope, "", 0, 0, "")
+
+  // Keep the previous drawing and any just-lifted line until Swift returns the next frame.
+  action settle
+    match edited
+      case some(value)
+        let drawing = operation == "pen" or (operation == "state" and queued and not note.pending)
+        if drawing and value.accepted
+          waiting = waiting.slice(1)
+          if held
+            ticket = value.scope
+        else if value.error == "Page changed" or (operation != "state" and not value.accepted and not (operation == "retry" and value.pending))
+          // Never apply a rejected batch to a newer or unconfirmed page.
+          waiting = []
+          clear()
+        latest = some(value)
+        if value.pending
+          nextFocus = "retry"
+        else if operation == "undo"
+          nextFocus = value.canUndo ? "undo" : "redo"
+        else if operation == "redo"
+          nextFocus = value.canRedo ? "redo" : "undo"
+        else if operation != "pen"
+          nextFocus = "paper"
+      case none
+        nextFocus = "retry"
+
+  task restore when not busy and not held and (not queued or note.pending or unknown) key=scope
+    change(restoreFocus)
+
+  action restoreFocus
+    if unknown
+      focus("retry", preventScroll=true)
+    else if nextFocus != ""
+      focus(nextFocus, preventScroll=true)
+      nextFocus = ""
+
+  view
+    main testId="writer" width="100%" height="100%" display="flex" flex-direction="column" align-items="center" background-color=chalk() color=lettering() font-family="system-ui, sans-serif"
+      column width="100%" height=header flex-shrink=0 align-items="center"
+        row height=(compact ? 54 : 68) width="100%" align-items="center" padding=(compact ? "0 12px" : "0 24px") box-sizing="border-box" flex-shrink=0
+          row flex=1 min-width=0 align-items="center" gap=9
+            svg viewBox="0 0 24 28" width=22 height=26 fill="none" stroke=oxide() stroke-width=1.8 stroke-linecap="round" aria-hidden=true flex-shrink=0
+              rect x=3 y=2 width=18 height=24 rx=2
+              path d="M8 2V26M12 9H17M12 13H15"
+            text "Field notes" font-size=(compact ? 17 : 19) font-weight=600
+          if not compact
+            PenTools(scope=scope, color=color, locked=(blocked or held), canUndo=note.canUndo, canRedo=note.canRedo, pick=choose, step=command)
+          row flex=1 min-width=0 align-items="center" justify-content="flex-end" gap=9
+            text (pending(initial) ? "Opening…" : held ? "Writing…" : unknown ? "Unconfirmed" : note.pending and not busy ? "Unsaved ink" : busy or queued ? "Saving…" : issue != "" ? issue : "Saved") testId="status" role=(note.pending or unknown ? "alert" : "status") color=(note.pending or unknown or issue != "" ? oxide() : lettering()) font-weight=500 font-size=14
+            if (note.pending or unknown) and not pending(initial)
+              WriterKey(scope=scope, name="retry", label=(unknown ? "Check saved ink" : "Retry save"), disabled=(busy or held), selected=none, menu="", expanded=false, choose=command(unknown ? "state" : "retry"))
+                row align-items="center" justify-content="center" width=44 height=44 background-color=oxide() color=onOxide() border-radius=7 flex-shrink=0
+                  text (unknown ? "Check" : "Retry") font-size=13 font-weight=600
+        if compact
+          PenTools(scope=scope, color=color, locked=(blocked or held), canUndo=note.canUndo, canRedo=note.canRedo, pick=choose, step=command)
+      view flex=1 width="100%" min-height=0 display="flex" align-items="center" justify-content="center"
+        view width=width height=height position="relative" background-color="light-dark(#fffcf2, #262b27)" box-shadow="0 0 0 1px light-dark(#d9d2c6, #625a51)"
+          svg width=width height=height overflow="hidden" viewBox=`0 0 ${w} ${h}` preserveAspectRatio="none" fill="none" stroke-linecap="round" stroke-linejoin="round" pointer-events="none" testId="ink" aria-label="Pen marks"
+            for n in range(floor(h / 24)) key=n
+              line x1=24 x2=w y1=((n + 1) * 24) y2=((n + 1) * 24) stroke="light-dark(#c9cbc3, #505851)" stroke-width=2 stroke-dasharray="0.01 23.99"
+            for line in visible key=line.id
+              polyline points=line.points stroke=ink(line.color) stroke-width=note.penWidth testId=`stroke-${line.id}`
+            if path != ""
+              polyline points=path stroke=ink(color) stroke-width=note.penWidth testId="live"
+          view class=PaperFocus position="absolute" left=0 top=0 width=width height=height testId="paper" id="paper" tabindex=0 aria-label="Writing area" cursor=(canStart ? "crosshair" : "default") touch-action="none" pointerdown=begin pointermove=track pointerup=finish pointercancel=interrupted
+      row width=availableW height=34 align-items="center" flex-shrink=0 justify-content="space-between" font-size=13 color="light-dark(#635d54, #cac4b8)"
+        text (note.faultArmed ? (compact ? "Test · Stroke 2 save will fail" : "Temporary notebook · Test refusal on stroke 2") : "Temporary notebook") testId="notice"
+        text (note.scope == "" ? "" : `Revision ${note.revision}`) testId="revision"
+
+component PenTools
+  props
+    scope: string
+    color: string
+    locked: bool
+    canUndo: bool
+    canRedo: bool
+    pick: action
+    step: action
+  action pickInk(hex: string, token: string)
+    pick(hex, token)
+  action history(op: string, token: string)
+    step(op, token)
+  view
+    row testId="tools" height=64 align-items="center" justify-content="center" flex-shrink=0
+      row gap=5 align-items="center" padding-right=8 color=oxide()
+        svg viewBox="0 0 24 24" width=22 height=22 fill="none" aria-hidden=true
+          path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=oxide() stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+        text "Pen" font-weight=600 font-size=16
+      row role="group" aria-label="Pen color"
+        for swatch in penHues().slice(0, 3) key=swatch.hex
+          WriterKey(scope=scope, name=`pen-favorite-${swatch.hex.slice(1)}`, label=`${swatch.name} ink`, disabled=locked, selected=some(color == swatch.hex), menu="", expanded=false, choose=pickInk(swatch.hex))
+            view width=28 height=28 border-radius=14 border=(color == swatch.hex ? "2px solid light-dark(#913b26, #ffb499)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
+              view width=18 height=18 border-radius=9 background-color=ink(swatch.hex)
+      view width=1 height=24 margin="0 8px" background-color="light-dark(#d9d2c6, #625a51)"
+      WriterHistory(scope=scope, undoBlocked=(locked or not canUndo), redoBlocked=(locked or not canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
