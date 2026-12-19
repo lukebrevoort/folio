@@ -1,0 +1,6 @@
+{
+  "name": "Folio · Field notes",
+  "id": "com.folio.pen.fixture",
+  "app": { "name": "Folio · Field notes", "id": "com.folio.pen.fixture" },
+  "host": { "web": {} }
+}
