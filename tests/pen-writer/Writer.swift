@@ -13,6 +13,7 @@ extension CGPoint: @retroactive Hashable {
 private enum Paper: StrokeArchive {
     struct Stroke: Codable {
         let color: String
+        let penWidth: Double
         let points: [CGPoint]
     }
     static func read(_ bytes: Data) throws -> [Stroke] {
@@ -25,10 +26,10 @@ private enum Paper: StrokeArchive {
     }
     static func bounds(_ stroke: Stroke) -> CGRect {
         stroke.points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-            .insetBy(dx: -PenSettings.initial.width / 2, dy: -PenSettings.initial.width / 2)
+            .insetBy(dx: -stroke.penWidth / 2, dy: -stroke.penWidth / 2)
     }
     static func translate(_ stroke: Stroke, by delta: CGSize) -> Stroke {
-        Stroke(color: stroke.color, points: stroke.points.map {
+        Stroke(color: stroke.color, penWidth: stroke.penWidth, points: stroke.points.map {
             CGPoint(x: $0.x + delta.width, y: $0.y + delta.height)
         })
     }
@@ -37,6 +38,7 @@ private enum Paper: StrokeArchive {
 private struct Request: Decodable, Equatable {
     var op: String
     let scope, color: String?
+    let penWidth: Double?
     let width, height: Int?
     let points: [CGPoint]?
 }
@@ -44,11 +46,12 @@ private struct Request: Decodable, Equatable {
 private struct Snapshot: Encodable {
     struct Path: Encodable {
         let id: Int
+        let penWidth: Double
         let color, points: String
     }
     let scope, revision, error: String
     let width, height: Int
-    let penWidth: Double
+    let defaultPenWidth: Double
     let paths: [Path]
     let pending, canUndo, canRedo, faultArmed, accepted: Bool
 }
@@ -76,11 +79,11 @@ private struct Snapshot: Encodable {
         // Match Exact's coordinate strings so an acknowledgement leaves the SVG intact.
         func unit(_ x: CGFloat) -> String { x.rounded() == x ? String(Int(x)) : String(Double(x)) }
         let paths = try Paper.read(page.archive).enumerated().map { index, line in
-            Snapshot.Path(id: index, color: line.color,
+            Snapshot.Path(id: index, penWidth: line.penWidth, color: line.color,
                           points: line.points.map { "\(unit($0.x)),\(unit($0.y))" }.joined(separator: " "))
         }
         return Snapshot(scope: scope, revision: String(page.revision), error: error,
-                        width: width, height: height, penWidth: PenSettings.initial.width, paths: paths,
+                        width: width, height: height, defaultPenWidth: PenSettings.initial.width, paths: paths,
                         pending: page.pending, canUndo: page.canUndo, canRedo: page.canRedo,
                         faultArmed: untilFailure != nil, accepted: accepted)
     }
@@ -100,11 +103,12 @@ private struct Snapshot: Encodable {
               (1...4096).contains(w), (1...4096).contains(h),
               width == 0 || (w == width && h == height),
               let color = request.color, ["#23272c", "#1e52ad", "#ad3946"].contains(color),
+              let penWidth = request.penWidth, [2.1, PenSettings.initial.width, 6.2].contains(penWidth),
               let points = request.points, (2...1024).contains(points.count),
               points.allSatisfy({ (0...CGFloat(w)).contains($0.x) && (0...CGFloat(h)).contains($0.y) })
         else { throw InkEditError.invalidGeometry }
         var strokes = try Paper.read(frame.page.archive)
-        strokes.append(Paper.Stroke(color: color, points: points))
+        strokes.append(Paper.Stroke(color: color, penWidth: penWidth, points: points))
         let bytes = try Paper.write(strokes)
         _ = try InkEditor<Paper>.validated(bytes)
 

@@ -1,4 +1,4 @@
-# Field notes · Pen, history and Retry
+# Field notes · Pen color, width, history and Retry
 
 This opt-in Exact browser fixture opens one blank, disposable notebook. Use
 synthetic notes in one tab. The launcher removes the notebook when it exits.
@@ -21,10 +21,13 @@ bash tests/pen-writer/run.sh --refuse-second serve 8941
 bash tests/pen-writer/run.sh check 8941
 ```
 
-1. In the refusal run, draw a graphite line, select blue and draw again.
-   Both strokes stay visible. The disk revision remains 1 and Retry gets focus.
-2. Press Enter or tap Retry. Revision 2 contains both strokes.
-3. Undo removes just the blue stroke. Redo restores it. Each writes a new revision.
+1. In the refusal run, draw once with Graphite and Medium (3.35 pt).
+2. Select Blue and Bold (6.20 pt). The first mark stays unchanged. Draw again.
+   Both marks stay visible at their own widths. The disk revision remains 1
+   and Retry gets focus.
+3. Press Enter or tap Retry. Revision 2 contains both strokes.
+4. Undo, choose Red and Fine (2.10 pt), then Redo. The blue stroke returns at
+   its original width. Your next mark is red and fine.
 
 Exact collects browser pointer samples. On lift the adapter submits a completed
 vector stroke to `EditingSession` with `.beginStroke` and `.finishStroke`. The same
@@ -40,7 +43,11 @@ screenshots, focus and edge targets, including a queued dot, rapid input,
 cancellation, stale requests and a lost request or reply.
 
 The paper fits the viewport and keeps the first stroke's coordinate system.
-Dark mode brightens the three display colors. Width is fixed at 3.35. Limits
+The writer uses the first three toolbar colors and all three width presets.
+Changing the palette only changes the next stroke. Each queued and saved mark
+carries its own RGB color and width in page coordinates. Dark mode brightens
+the display colors. Below 380 CSS pixels, the color and width groups stack
+in a fixed strip that reserves 32 more pixels above the page. Limits
 are 1,024 samples per stroke and 32 outstanding strokes. Only one primary
 pointer draws at a time. The browser archive is synthetic and the preview
 makes no claim about PencilKit, physical input, multi-tab editing or relaunch.

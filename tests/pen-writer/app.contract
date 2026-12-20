@@ -1,8 +1,9 @@
-use WriterSize, WriterHistory, WriterKey, penHues, chalk, lettering, oxide, onOxide from "./toolbar.contract"
+use WriterSize, WriterHistory, WriterKey, penHues, penWidths, chalk, lettering, oxide, onOxide from "./toolbar.contract"
 
 shape Line
   id: number
   color: string
+  penWidth: number
   points: string
 
 shape Snapshot
@@ -11,7 +12,7 @@ shape Snapshot
   error: string
   width: number
   height: number
-  penWidth: number
+  defaultPenWidth: number
   paths: Line[]
   pending: bool
   canUndo: bool
@@ -34,6 +35,8 @@ component PenWriter
   state latest = none
   derive note = match latest { case some(value) => value, case none => initial }
   state color = "#23272c"
+  state chosenWidth = none
+  derive penWidth = match chosenWidth { case some(weight) => weight, case none => note.defaultPenWidth }
   state epoch = 0
   state contact = -1
   state device = ""
@@ -52,7 +55,9 @@ component PenWriter
   state nextFocus = ""
 
   derive compact = viewport.width < 740
-  derive header = compact ? 118 : 68
+  derive stacked = viewport.width < 380
+  derive tight = not stacked and viewport.width < (compact ? 470 : 820)
+  derive header = stacked ? 150 : compact ? 118 : 68
   derive availableW = max(1, min(4096, floor(viewport.width - (compact ? 16 : 32))))
   derive availableH = max(1, min(4096, floor(viewport.height - header - 42)))
   derive w = note.width > 0 ? note.width : queued ? firstW : availableW
@@ -122,7 +127,7 @@ component PenWriter
         if not queued
           firstW = w
           firstH = h
-        waiting = waiting.concat([Line(id=visible.length, color=color, points=finished)])
+        waiting = waiting.concat([Line(id=visible.length, color=color, penWidth=penWidth, points=finished)])
         clear()
       else
         clear()
@@ -138,13 +143,15 @@ component PenWriter
       case some(line)
         if not busy and not unknown and not note.pending
           operation = "pen"
-          send edited = edit("pen", note.scope, line.color, w, h, line.points)
+          send edited = edit("pen", note.scope, line.color, line.penWidth, w, h, line.points)
       case none
         operation = ""
 
-  action choose(hex: string, captured: string)
+  action choose(hex: string, weight: number, target: string, captured: string)
     if captured == scope and not held and not blocked
       color = hex
+      chosenWidth = some(weight)
+      nextFocus = target
       epoch = epoch + 1
 
   action command(op: string, captured: string)
@@ -157,11 +164,11 @@ component PenWriter
         match first(waiting)
           case some(line)
             if op == "state"
-              send edited = edit("check", note.scope, line.color, w, h, note.pending ? "" : line.points)
+              send edited = edit("check", note.scope, line.color, line.penWidth, w, h, note.pending ? "" : line.points)
             else
-              send edited = edit(op, note.scope, "", 0, 0, "")
+              send edited = edit(op, note.scope, "", 0, 0, 0, "")
           case none
-            send edited = edit(op, note.scope, "", 0, 0, "")
+            send edited = edit(op, note.scope, "", 0, 0, 0, "")
 
   // Keep the previous drawing and any just-lifted line until Swift returns the next frame.
   action settle
@@ -203,12 +210,15 @@ component PenWriter
       column width="100%" height=header flex-shrink=0 align-items="center"
         row height=(compact ? 54 : 68) width="100%" align-items="center" padding=(compact ? "0 12px" : "0 24px") box-sizing="border-box" flex-shrink=0
           row flex=1 min-width=0 align-items="center" gap=9
-            svg viewBox="0 0 24 28" width=22 height=26 fill="none" stroke=oxide() stroke-width=1.8 stroke-linecap="round" aria-hidden=true flex-shrink=0
-              rect x=3 y=2 width=18 height=24 rx=2
-              path d="M8 2V26M12 9H17M12 13H15"
+            if tight
+              PenNib()
+            else
+              svg viewBox="0 0 24 28" width=22 height=26 fill="none" stroke=oxide() stroke-width=1.8 stroke-linecap="round" aria-hidden=true flex-shrink=0
+                rect x=3 y=2 width=18 height=24 rx=2
+                path d="M8 2V26M12 9H17M12 13H15"
             text "Field notes" font-size=(compact ? 17 : 19) font-weight=600
           if not compact
-            PenTools(scope=scope, color=color, locked=(blocked or held), canUndo=note.canUndo, canRedo=note.canRedo, pick=choose, step=command)
+            PenTools(scope=scope, color=color, penWidth=penWidth, stacked=stacked, tight=tight, locked=(blocked or held), canUndo=note.canUndo, canRedo=note.canRedo, pick=choose, step=command)
           row flex=1 min-width=0 align-items="center" justify-content="flex-end" gap=9
             text (pending(initial) ? "Opening…" : held ? "Writing…" : unknown ? "Unconfirmed" : note.pending and not busy ? "Unsaved ink" : busy or queued ? "Saving…" : issue != "" ? issue : "Saved") testId="status" role=(note.pending or unknown ? "alert" : "status") color=(note.pending or unknown or issue != "" ? oxide() : lettering()) font-weight=500 font-size=14
             if (note.pending or unknown) and not pending(initial)
@@ -216,44 +226,62 @@ component PenWriter
                 row align-items="center" justify-content="center" width=44 height=44 background-color=oxide() color=onOxide() border-radius=7 flex-shrink=0
                   text (unknown ? "Check" : "Retry") font-size=13 font-weight=600
         if compact
-          PenTools(scope=scope, color=color, locked=(blocked or held), canUndo=note.canUndo, canRedo=note.canRedo, pick=choose, step=command)
+          PenTools(scope=scope, color=color, penWidth=penWidth, stacked=stacked, tight=tight, locked=(blocked or held), canUndo=note.canUndo, canRedo=note.canRedo, pick=choose, step=command)
       view flex=1 width="100%" min-height=0 display="flex" align-items="center" justify-content="center"
         view width=width height=height position="relative" background-color="light-dark(#fffcf2, #262b27)" box-shadow="0 0 0 1px light-dark(#d9d2c6, #625a51)"
           svg width=width height=height overflow="hidden" viewBox=`0 0 ${w} ${h}` preserveAspectRatio="none" fill="none" stroke-linecap="round" stroke-linejoin="round" pointer-events="none" testId="ink" aria-label="Pen marks"
             for n in range(floor(h / 24)) key=n
               line x1=24 x2=w y1=((n + 1) * 24) y2=((n + 1) * 24) stroke="light-dark(#c9cbc3, #505851)" stroke-width=2 stroke-dasharray="0.01 23.99"
             for line in visible key=line.id
-              polyline points=line.points stroke=ink(line.color) stroke-width=note.penWidth testId=`stroke-${line.id}`
+              polyline points=line.points stroke=ink(line.color) stroke-width=line.penWidth testId=`stroke-${line.id}`
             if path != ""
-              polyline points=path stroke=ink(color) stroke-width=note.penWidth testId="live"
+              polyline points=path stroke=ink(color) stroke-width=penWidth testId="live"
           view class=PaperFocus position="absolute" left=0 top=0 width=width height=height testId="paper" id="paper" tabindex=0 aria-label="Writing area" cursor=(canStart ? "crosshair" : "default") touch-action="none" pointerdown=begin pointermove=track pointerup=finish pointercancel=interrupted
       row width=availableW height=34 align-items="center" flex-shrink=0 justify-content="space-between" font-size=13 color="light-dark(#635d54, #cac4b8)"
         text (note.faultArmed ? (compact ? "Test · Stroke 2 save will fail" : "Temporary notebook · Test refusal on stroke 2") : "Temporary notebook") testId="notice"
         text (note.scope == "" ? "" : `Revision ${note.revision}`) testId="revision"
 
+component PenNib
+  view
+    svg viewBox="0 0 24 24" width=22 height=22 fill="none" aria-hidden=true
+      path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=oxide() stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+
 component PenTools
   props
     scope: string
     color: string
+    penWidth: number
+    stacked: bool
+    tight: bool
     locked: bool
     canUndo: bool
     canRedo: bool
     pick: action
     step: action
   action pickInk(hex: string, token: string)
-    pick(hex, token)
+    pick(hex, penWidth, `pen-favorite-${hex.slice(1)}`, token)
+  action pickWidth(weight: number, name: string, token: string)
+    pick(color, weight, `pen-preset-${name}`, token)
   action history(op: string, token: string)
     step(op, token)
   view
-    row testId="tools" height=64 align-items="center" justify-content="center" flex-shrink=0
-      row gap=5 align-items="center" padding-right=8 color=oxide()
-        svg viewBox="0 0 24 24" width=22 height=22 fill="none" aria-hidden=true
-          path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=oxide() stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
-        text "Pen" font-weight=600 font-size=16
-      row role="group" aria-label="Pen color"
-        for swatch in penHues().slice(0, 3) key=swatch.hex
-          WriterKey(scope=scope, name=`pen-favorite-${swatch.hex.slice(1)}`, label=`${swatch.name} ink`, disabled=locked, selected=some(color == swatch.hex), menu="", expanded=false, choose=pickInk(swatch.hex))
-            view width=28 height=28 border-radius=14 border=(color == swatch.hex ? "2px solid light-dark(#913b26, #ffb499)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
-              view width=18 height=18 border-radius=9 background-color=ink(swatch.hex)
-      view width=1 height=24 margin="0 8px" background-color="light-dark(#d9d2c6, #625a51)"
+    row testId="tools" height=(stacked ? 96 : 64) align-items="center" justify-content="center" flex-shrink=0
+      if not tight
+        row gap=5 align-items="center" padding-right=8 color=oxide()
+          PenNib()
+          text "Pen" font-weight=600 font-size=16
+      view display="flex" flex-direction=(stacked ? "column" : "row") align-items="center"
+        row role="group" aria-label="Pen color"
+          for swatch in penHues().slice(0, 3) key=swatch.hex
+            WriterKey(scope=scope, name=`pen-favorite-${swatch.hex.slice(1)}`, label=`${swatch.name} ink`, disabled=locked, selected=some(color == swatch.hex), menu="", expanded=false, choose=pickInk(swatch.hex))
+              view width=28 height=28 border-radius=14 border=(color == swatch.hex ? "2px solid light-dark(#913b26, #ffb499)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
+                view width=18 height=18 border-radius=9 background-color=ink(swatch.hex)
+        if not stacked
+          view width=1 height=24 margin=(tight ? "0 4px" : "0 8px") background-color="light-dark(#d9d2c6, #625a51)"
+        row role="group" aria-label="Pen widths"
+          for size in penWidths() key=size.name
+            WriterKey(scope=scope, name=`pen-preset-${size.name.toLowerCase()}`, label=`${size.name} pen width, ${size.width.toFixed(2)} points`, disabled=locked, selected=some(penWidth == size.width), menu="", expanded=false, choose=pickWidth(size.width, size.name.toLowerCase()))
+              view width=36 height=30 display="flex" align-items="center" justify-content="center" border-radius=9 box-sizing="border-box" border=(penWidth == size.width ? "2px solid light-dark(#913B26, #FFB499)" : "2px solid transparent")
+                view width=20 height=size.width border-radius=5 background-color=lettering()
+      view width=1 height=24 margin=(tight ? "0 4px" : "0 8px") background-color="light-dark(#d9d2c6, #625a51)"
       WriterHistory(scope=scope, undoBlocked=(locked or not canUndo), redoBlocked=(locked or not canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
