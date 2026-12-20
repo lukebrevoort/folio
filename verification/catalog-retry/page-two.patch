@@ -1,8 +1,19 @@
 diff --git a/tests/catalog-route/receiver/check.mjs b/tests/catalog-route/receiver/check.mjs
-index 1a784fc8518ac95ed06a380ce7d999a99eab5bc7..379ab6bbddf2630d9a0eeb800abd3c4da737cf92 100644
+index 1a784fc8518ac95ed06a380ce7d999a99eab5bc7..ce56e430b14422de9260c54fc5c98cc36c8a7391 100644
 --- a/tests/catalog-route/receiver/check.mjs
 +++ b/tests/catalog-route/receiver/check.mjs
-@@ -434,4 +434,73 @@ console.log('PASS invalid save and Retry preserved all files, process restart sa
+@@ -44,5 +44,9 @@ async function start(dir, ok=true, appID, ...extra){
+   const close=async()=>{child.stdin.end();assert.deepEqual(await exit,[0,null]);};
+   if(!ok) return close();
+-  return {available:true,watch(){},close,async later(q){
++  const interrupt=async()=>{
++    assert.equal(child.kill('SIGKILL'),true);
++    assert.deepEqual(await exit,[null,'SIGKILL']);
++  };
++  return {available:true,watch(){},close,interrupt,pid:child.pid,async later(q){
+     child.stdin.write(JSON.stringify(q)+'\n');
+     const reply=await next();
+@@ -434,4 +438,138 @@ console.log('PASS invalid save and Retry preserved all files, process restart sa
  console.log('PASS two cold reopens, saved Page 2, re-edit B1, untouched A and B2 and default, late B refused under A');
 
 +// Both books are called Field notes. Continue must use Studio's saved second page,
@@ -72,6 +83,71 @@ index 1a784fc8518ac95ed06a380ce7d999a99eab5bc7..379ab6bbddf2630d9a0eeb800abd3c4d
 +  await h.close();
 +  onlyB2Changed(committed);
 +  console.log('PASS Studio B2 Retry refused older edit, other book and same-book neighbor. Two cold reopens, only B2 changed.');
++
++  // The normal accept() helper performs an extra current read. Interrupt the actual
++  // Retry route before that refresh, then interrupt a re-edit before bridge readback.
++  let snapshot=disk(dir);
++  h=await start(dir);
++  s=await resume(await request(h),'B2 edited after restart');
++  const processes=new Set([h.pid]);
++  const mark='Studio Page 2 △';
++  for(const [cut,ink] of [['confirmed',mark],['ack',mark+' + ○']]){
++    let pending;
++    chmodSync(bookDir,0o500);
++    try{pending=await refusedEdit(ink);}finally{chmodSync(bookDir,mode);}
++    assert.equal((await route(pending,'returnToLibrary')).confirmed,null);
++    await rejectAction(pending,{action:'openPage',target:b,destination:b1});
++    assert.deepEqual(await request(h,pending),pending);
++    unchanged(dir,snapshot);
++
++    const visit=pending.catalog.visit;
++    const next=String(BigInt(pending.catalog.revision)+1n);
++    const sent=[];
++    let lostRead=false;
++    const reply=await answer('route',[++serial,pending,'retry',b,b2,'',''],null,null,{
++      ...h,async later(q){
++        if(cut==='ack' && q.op==='catalogState' && q.phase==='after'){
++          await h.interrupt();
++          lostRead=true;
++          throw Error('receiver exited before readback');
++        }
++        sent.push(q.op==='catalogState'?q.phase:q.action);
++        return h.later(q);
++      }
++    });
++    if(cut==='confirmed'){
++      await h.interrupt();
++      assert.deepEqual(sent,['before','retry','after']);
++      assert.deepEqual(reply.confirmed,{...pending,dirty:false,failed:false,
++        catalog:{...pending.catalog,edit:'',revision:next}});
++    }else{
++      assert.deepEqual(sent,['before','retry']);
++      assert.ok(lostRead && reply.error && reply.confirmed===null);
++    }
++    assert.deepEqual([reply.serial,reply.fromVisit],[serial,visit]);
++    assert.deepEqual(h.ack,{ok:true,serial,fromVisit:visit,toVisit:visit,action:'retry',
++      book:b,page:b2,savedEdit:pending.catalog.edit,revision:next});
++
++    // Decode the stored page independently, before any new receiver can repair it.
++    const stored=execFileSync('python3',['-IB','-c',[
++      'import json,plistlib,sys',
++      'r=plistlib.loads(sys.stdin.buffer.read())',
++      'print(json.dumps([r["id"],str(r["revision"]),r["ink"].decode()]))'
++    ].join('\n')],{input:readFileSync(pageFile),encoding:'utf8'});
++    assert.deepEqual(JSON.parse(stored),[b2,next,ink],'Retry not durable at '+cut);
++    snapshot=onlyB2Changed(snapshot);
++    h=await start(dir);
++    assert.ok(!processes.has(h.pid));
++    processes.add(h.pid);
++    s=await resume(await request(h),ink);
++    assert.notEqual(s.catalog.visit,visit);
++    assert.equal(s.catalog.revision,next);
++    await refused(read(pending,'current',0));
++    unchanged(dir,snapshot);
++  }
++  await h.close();
++  unchanged(dir,snapshot);
++  console.log('PASS Studio B2 interrupted Retry at confirmation and before readback. Three receiver processes, only B2 changed.');
 +}
 +
  // Refuse boot on duplicate page identity or unreadable history, never migrate/fallback.
