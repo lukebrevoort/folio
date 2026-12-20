@@ -125,3 +125,36 @@ use each view's local visibility predicate. None of these fields measures pixels
 - Ordinary page navigation issues a new visit. To investigate a blank frame, compare the
   onscreen canvas and visit with the publishing canvas and visit at capture time. This
   fixture cannot establish that a replacement occurred or that ink reached the screen.
+
+## Visible ink across visits
+
+On Linux with Swift 6, Python 3.10+, Pillow, Playwright and installed Chromium
+(on PATH or via CHROME), run from the repository root.
+
+~~~sh
+bash verification/pages-readiness/visible-ink.sh
+~~~
+
+This offline regression uses the public InkNotebook, InkPages and PageStore.
+It builds in a fresh temporary directory with the Linux import substitution
+from the ink check. Page 1 → 2 → 1 → 12 exercises a return and a far jump.
+Each seeded marked page has two horizontal strokes at a different height.
+Page 11 is intentionally empty. Each checkpoint requires two consecutive
+Chromium screenshots bracketed by model and file reads. A separate Pillow
+reference checks every pixel at 180 × 160, scale 1. This exact comparison
+is specific to solid, integer-aligned strokes on white paper.
+
+A Chromium pen pointer draws one line on Page 12. The first pair checks the
+live canvas after persistence. Undo and Redo render the returned Swift
+archives at revisions 2 and 3. After visiting Page 11 a new Swift process
+resumes there and selects Page 12 again. All eleven other page files must
+stay byte-identical. The command fails if any negative control passes or
+fails for a different reason. Controls reuse captured browser pixels and
+the synthetic catalog triangle.
+
+The canvas, line codec, visit tokens and pen events are synthetic. Visits
+are assigned by the probe and cannot authenticate an image. Identical
+pixels relabeled with fresh metadata cannot be distinguished. This checks
+neither native capture timing nor Exact, PencilKit or a physical Pencil.
+The overlap in the bind diagnostic is a separate model control. Neither
+test establishes the cause of a blank frame on a device.
