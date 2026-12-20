@@ -168,6 +168,8 @@ fn board(): string = "light-dark(#FFFEFA, #302D29)"
 fn lettering(): string = "light-dark(#292722, #FAF6ED)"
 fn oxide(): string = "light-dark(#913B26, #FFB499)"
 fn onOxide(): string = "light-dark(#ffffff, #302019)"
+fn showColorLabel(available: number): bool = available >= 704
+fn showWidthValue(available: number): bool = available >= 480
 
 shape WriterSize
   width: number
@@ -178,6 +180,9 @@ style WriterButton
   appearance="none" display="flex" align-items="center" justify-content="center" border-radius=10
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
+
+style WriterDivider
+  width=1 height=24 margin="0 clamp(0px, 10vw - 60px, 4px)" background-color="light-dark(#d9d2c6, #625a51)"
 
 style WriterColorAction
   appearance="none" display="flex" align-items="center" justify-content="center" box-sizing="border-box"
@@ -259,9 +264,9 @@ component WriterKey
         button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected border-radius=(swatch ? 8 : 10)
           aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
           disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
-          width=(name == "pen" ? (tiny ? 65 : 104) : name == "eraser" ? (tiny ? 91 : 128) : name == "pen-width-toggle" and size.width >= 600 ? 105 : name == "pen-width-toggle" or name == "pen-palette-toggle" ? 50 : 44)
+          width=(name == "pen" ? (tiny ? 65 : 96) : name == "eraser" ? (tiny ? 91 : 120) : name == "pen-width-toggle" ? (showWidthValue(size.width) ? 124 : 50) : name == "pen-palette-toggle" ? (showColorLabel(size.width) ? 120 : 50) : 44)
           border=(active and (toolKey or expanded) ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
-          background-color=(active and swatch ? "light-dark(#e7eee7, #364e3d)" : active and toolKey ? oxide() : active ? "light-dark(#EEE6D7, #3D352C)" : "transparent") opacity=(blocked ? 0.48 : 1)
+          background-color=(active and swatch ? "light-dark(#e7eee7, #364e3d)" : active and (toolKey or expanded) ? "light-dark(#EEE6D7, #3D352C)" : "transparent") opacity=(blocked ? 0.48 : 1)
           children
 
 component WriterSwatch
@@ -541,22 +546,23 @@ component WriterPalette
     // blank inset is positioned over the canvas which follows it.
     row testId="writer-gutter" justify-content="center" align-items="center" flex-shrink=0 height=74 width="100%"
       row testId="writer-palette" role="group" aria-label="Writing tools" align-items="center" justify-content="center"
-        gap="clamp(0px, 5vw - 16px, 4px)" padding="6px clamp(4px, 10vw - 28px, 12px)" box-sizing="border-box"
+        gap="clamp(0px, 10vw - 28px, 4px)" padding="6px clamp(4px, 10vw - 28px, 12px)" box-sizing="border-box"
         border="1px solid light-dark(#d9d2c6, #625a51)" border-radius=16 background-color=board()
         box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
         WriterKey(scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(not erasing), menu="", expanded=false, choose=tool("pen"))
           row align-items="center" gap=7
             if viewport.width >= 400
               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-                path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(erasing ? lettering() : onOxide()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
-            text "Pen" font-size="min(1rem, 22px)" font-weight=600 color=(not erasing ? onOxide() : lettering())
+                path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(erasing ? lettering() : oxide()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+            text "Pen" font-size="min(1rem, 22px)" font-weight=600 color=(not erasing ? oxide() : lettering())
         WriterKey(scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(erasing), menu="", expanded=false, choose=tool("eraser"))
           row align-items="center" gap=7
             if viewport.width >= 400
               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-                path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(erasing ? onOxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
-            text "Eraser" font-size="min(1rem, 22px)" font-weight=600 color=(erasing ? onOxide() : lettering())
-        view width=1 height=24 background-color="light-dark(#d9d2c6, #625a51)"
+                path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(erasing ? oxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+            text "Eraser" font-size="min(1rem, 22px)" font-weight=600 color=(erasing ? oxide() : lettering())
+        // Lasso belongs after Eraser, before this divider, once the writer provides the command.
+        view class=WriterDivider
         if not compact
           for hex in quick key=hex
             WriterKey(scope=scope, name=`pen-favorite-${hex.slice(1)}`, label=penInkLabel(hues, hex), disabled=blocked, selected=some(color == hex), menu="", expanded=false, choose=pick(hex))
@@ -564,20 +570,23 @@ component WriterPalette
                 view width=18 height=18 border-radius=9 box-sizing="border-box" background-color=hex border="1px solid light-dark(#68766c, #a6b8aa)"
         row id="pen-palette-anchor" tabindex=-1 blur=cancelFocus border-radius=14
           WriterKey(scope=scope, name="pen-palette-toggle", label=`Color palette, ${penInkLabel(hues, color)}`, disabled=blocked, selected=none, menu="pen-palette", expanded=colorsOpen, choose=openColors)
-            if compact or not quick.includes(color)
-              row align-items="center" gap=3
+            row align-items="center" gap=(showColorLabel(viewport.width) ? 6 : 3)
+              if compact or not quick.includes(color)
                 view testId="pen-current-color" width=20 height=20 border-radius=10 background-color=color border="1px solid light-dark(#68766c, #a6b8aa)"
-                WriterChevron()
-            else
-              svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-                path d="M21.5 12C21.5 6.5 17.5 2.5 12 2.5A9.5 9.5 0 0 0 12 21.5C17 21.5 11 15.8 16.7 15.8Q21.5 15.8 21.5 12Z" fill="none" stroke=lettering() stroke-width=1.7
-                path d="M7 12h0.1M10 7.5h0.1M15 8h0.1" stroke=lettering() stroke-width=3 stroke-linecap="round"
+              else
+                svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+                  path d="M21.5 12C21.5 6.5 17.5 2.5 12 2.5A9.5 9.5 0 0 0 12 21.5C17 21.5 11 15.8 16.7 15.8Q21.5 15.8 21.5 12Z" fill="none" stroke=lettering() stroke-width=1.8
+                  path d="M7 12h0.1M10 7.5h0.1M15 8h0.1" stroke=lettering() stroke-width=3 stroke-linecap="round"
+              if showColorLabel(viewport.width)
+                text "Color" font-size="min(0.95rem, 18px)" font-weight=600 color=lettering()
+              WriterChevron()
+        view class=WriterDivider
         row id="pen-width-anchor" tabindex=-1 blur=cancelFocus border-radius=14
           WriterKey(scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
-            row align-items="center" gap=(compact ? 3 : 6)
+            row align-items="center" gap=(showWidthValue(viewport.width) ? 6 : 3)
               view testId="pen-current-width" width=20 height=width border-radius=5 background-color=lettering()
-              if not compact
-                text `${width.toFixed(2)}` font-size="min(0.95rem, 18px)" font-weight=600 font-variant-numeric="tabular-nums" color=lettering()
+              if showWidthValue(viewport.width)
+                text `${width.toFixed(2)} pt` font-size="min(0.95rem, 18px)" font-weight=600 font-variant-numeric="tabular-nums" direction="ltr" color=lettering()
               WriterChevron()
 
       column popover="auto" id="pen-palette" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
