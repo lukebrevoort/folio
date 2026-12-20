@@ -262,7 +262,8 @@ fn production_plan_pointer_arguments() {
     lasso(app, "down", 30, 32);
     lasso(app, "move", 60, 40);
     click(app, "lasso-copy");
-    assert_eq!(app.data().events.len(), 1, "copy during drag");
+    click(app, "lasso-cut");
+    assert_eq!(app.data().events.len(), 1, "clipboard action during drag");
     lasso(app, "up", 70, 52);
     assert_eq!(app.data().events.last().unwrap(), &("move".into(), "30,32 70,52".into()));
 
@@ -290,7 +291,16 @@ fn production_plan_pointer_arguments() {
     assert!(app.data().navigation.is_empty(), "page press escaped a held lasso");
     assert_eq!(app.data().events.len(), before, "stationary drag or held control changed history");
 
-    for name in ["lasso-copy", "lasso-paste", "undo", "undo", "redo", "redo"] {
+    // A Cut pressed before Copy rotated the ticket must not consume
+    // the replacement ticket, even when the selected marks look identical.
+    sample(app, "lasso-cut", "down", (10, 10), "touch", 11, 1);
+    let prior = app.data().ticket.clone();
+    click(app, "lasso-copy");
+    assert_ne!(app.data().ticket, prior);
+    sample(app, "lasso-cut", "up", (10, 10), "touch", 11, 0);
+    press(app, "lasso-cut");
+    assert_eq!(app.data().events.last().unwrap().0, "copy", "delayed Cut reached the writer");
+    for name in ["lasso-paste", "undo", "undo", "redo", "redo"] {
         click(app, name);
     }
     let expected = ["select", "move", "copy", "paste", "undo", "undo", "redo", "redo"];

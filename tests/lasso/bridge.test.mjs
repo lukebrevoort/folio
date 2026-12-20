@@ -12,7 +12,7 @@ const run = (args, later) => lasso(args, null, null, { available: true, later })
 test('the exact captured path, original page and one ticket cross the native boundary', async () => {
   const sent = [];
   for (const [action, path] of [['select', '20,20 70,20 70,65 20,65 20,20'], ['move', '30,32 70,52'],
-    ['copy', ''], ['paste', ''], ['cancel', '']]) {
+    ['copy', ''], ['cut', ''], ['paste', ''], ['cancel', '']]) {
     const args = [page, action, 'down', path, ...scope];
     const result = await run(args, request => { sent.push(request); return { ok: true }; });
     assert.deepEqual(result, { ok: true, error: '' });
@@ -24,7 +24,8 @@ test('missing ownership, wrong operation, stray paths and unavailable hosts cann
   let calls = 0;
   const later = () => { calls++; return { ok: true }; };
   for (const args of [[page, 'move', 'down', ''], ['', 'copy', 'down', ''], [page, 'undo', 'down', ''],
-    [page, 'paste', unavailableSelection.ticket, ''], [page, 'copy', 'down', '0,0'], [page, 'copy', 'down']]) {
+    [page, 'paste', unavailableSelection.ticket, ''], [page, 'copy', 'down', '0,0'],
+    [page, 'cut', 'down', '0,0'], [page, 'cut', '', ''], [page, 'copy', 'down']]) {
     assert.equal((await run([...args, ...scope], later)).ok, false);
   }
   for (const fields of [[], [book, '', '0'], ['bad', visit, '0'], [book, visit, '01'],
