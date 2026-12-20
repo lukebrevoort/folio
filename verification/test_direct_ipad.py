@@ -14,6 +14,7 @@ DEMO = "com.lukebrevoort.folio.ipaddemo"
 PIN = "26396c4acb2ac22328b0f72f84af28f460e73c75"
 FILES = ("app.contract", "toolbar.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
          "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
+         "lasso.contract", "lasso.ts", "modules/apple/InkLasso.swift", "modules/apple/LassoGeometry.swift",
          "Storage/Sources/FolioStorage/PageStore.swift")
 
 

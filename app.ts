@@ -1,9 +1,11 @@
+import { lasso, unavailableSelection } from './lasso.ts';
 import type { Answer, Result, Sources } from './app.contract.d.ts';
 
 export const grants = '';
 
 const offline = (error: string): Result<'writingState'> => ({
   ready: false,
+  selection: unavailableSelection,
   canvasMounted: false,
   visibleStrokeCount: 0,
   error,
@@ -19,6 +21,7 @@ const offline = (error: string): Result<'writingState'> => ({
 const operations = new Set(['newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
 
 export const sources: Sources = {
+  lasso,
   async writingState([platform], _store, _storage, native) {
     if (platform !== 'ios' || !native?.available) return offline('Writing is unavailable on this host.');
     native.watch('writing');
