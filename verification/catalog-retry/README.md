@@ -16,8 +16,8 @@ bash verification/catalog-retry/check.sh ../folio-public-catalog
 ```
 
 The runner checks the exact patched tree before executing any test. Expect
-nine Bun passes and a line starting with `PASS Studio B2 Retry` in both
-Swift modes. Passing the integration checkout as the argument instead must
+nine Bun passes, `PASS Studio B2 Retry` and `PASS Studio B2 interrupted Retry`
+in each Swift mode. Passing the integration checkout as the argument instead must
 stop before compilation with `Expected public catalog`.
 
 Two notebooks named Field notes live at the root and in Studio. The test
@@ -27,6 +27,25 @@ After the correct Retry, a new process opens the latest mark and edits it.
 A second restart must recover that edit. Only the Page 2 archive may change
 between the post-navigation and post-save filesystem snapshots.
 
-The dispatcher, Swift receiver and storage run on Linux. The archives and
-canvas callbacks are synthetic. This check covers orderly process restarts.
-It does not verify PencilKit, device relaunch or interruption during a write.
+## Interrupt the receiver after Retry
+
+The same command also tests two abrupt exits on the same synthetic disk.
+Each time, the test refuses a save, restores write access and verifies that
+the pending edit still blocks both leaving the notebook and switching pages.
+
+1. Retry saves `Studio Page 2 △`. After the bridge confirms the change, the
+   test stops its own receiver before any extra refresh or orderly close.
+2. A fresh receiver opens that exact page and edits the mark to `Studio Page 2 △ + ○`.
+   The next Retry gets a successful Swift receipt. This time the test stops the
+   receiver before the bridge can read back the result. The bridge must leave
+   the change unconfirmed even though the edit reached disk.
+
+The test sends SIGKILL only to its spawned receiver and waits for its exit.
+It decodes the stored page ID, revision and ink before starting the next
+receiver. Three distinct processes must recover the same Page 2 across
+both interruptions. Old visits must be refused. Only the target archive
+may change, leaving Page 1 and the same-title root notebook byte-identical.
+
+The dispatcher, Swift receiver and storage run on Linux. The ink and
+canvas callbacks are synthetic. This does not verify PencilKit, device
+relaunch, interruption during a write or power-loss durability.
