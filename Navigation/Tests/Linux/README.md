@@ -17,6 +17,10 @@ events, geometry, views and one byte per test mark. The original Swift
 queue, recognizer callbacks, saved navigation, archive history, page store,
 and file writes run. The test rotates fresh processes on one temporary
 store and briefly obstructs its own page directory to force a refusal.
+It also withholds a live Pen callback just before leaving and retains the
+departing view through a second visit. The input fence must save the live
+sample. Delayed delegate calls and destruction must leave the Library and
+the newer same-page archive unchanged.
 
 This covers the existing single original notebook. Its book key derives
 from the immutable first page in this append-only index. There are no

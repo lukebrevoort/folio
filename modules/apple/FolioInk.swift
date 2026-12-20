@@ -22,11 +22,11 @@ final class FolioInkModule: ExactModule {
     fileprivate func attach(_ surface: InkSurface) {
         guard self.surface !== surface else { return }
         navigation?.routes.interrupt()
-        let flushedErase = self.surface?.retire() == true
+        let captured = self.surface?.retire() == true
         self.surface = surface
-        // Validation installed the replacement before the old owner could
-        // flush a completed erase or observe a silent restoration.
-        if flushedErase { surface.reloadSelectedDrawing() }
+        // The replacement decoded its initial snapshot before the outgoing
+        // owner had a chance to flush a final sample or silent restoration.
+        if captured { surface.reloadSelectedDrawing() }
     }
 
     @MainActor
@@ -45,10 +45,21 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
-    fileprivate func owns(book: UUID?, visit: UUID?) -> Bool {
+    private func bound(book: UUID?, visit: UUID?) -> Bool {
         guard let navigation, let notebook else { return false }
-        return !closed && !navigation.inLibrary && !navigation.routes.needsRecovery &&
-            navigation.book == book && notebook.paperSession == visit
+        return !navigation.inLibrary && navigation.book == book && notebook.paperSession == visit
+    }
+
+    @MainActor
+    fileprivate func owns(book: UUID?, visit: UUID?) -> Bool {
+        !closed && navigation?.routes.needsRecovery == false && bound(book: book, visit: visit)
+    }
+
+    @MainActor
+    fileprivate func canCapture(_ sender: InkSurface, book: UUID?, visit: UUID?, page: UUID) -> Bool {
+        // A final sample is allowed at the input fence, but never from an
+        // earlier binding with the same page UUID or a replaced native view.
+        surface === sender && bound(book: book, visit: visit) && notebook?.active == page
     }
 
     @MainActor
@@ -489,8 +500,6 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             return
         }
         let reactivated = nextVisit != visit
-        book = nextBook
-        visit = nextVisit
         requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
         guard let requestedID, let snapshot = module.selected(requestedID) else {
             updateInput()
@@ -507,6 +516,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if reactivated || requestedID != pageID || canvas == nil {
             let drawing = try decodeDrawing(snapshot.archive)
             capture()
+            book = nextBook
+            visit = nextVisit
             install(drawing, pageID: requestedID)
         }
 
@@ -537,13 +548,14 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     @discardableResult
     func retire() -> Bool {
+        guard !retired else { return false }
+        let previous = lastArchive
+        // Only the current binding can submit a final drawing. A confirmed
+        // return to Library has already captured and verified its revision.
+        capture()
         retired = true
-        // An installed Eraser alone is insufficient. Pen may have just ended
-        // and still have a final drawing to capture after a queued tool switch.
-        let ended = erase != nil && !usingTool
-        if ended { capture() }
-        if erasing || ended { disconnectCanvas() }
-        return ended
+        disconnectCanvas()
+        return previous != lastArchive
     }
 
     func reloadSelectedDrawing() {
@@ -554,8 +566,6 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func detach() {
         retire()
-        capture()
-        canvas?.delegate = nil
         module.detach(self)
     }
 
@@ -647,7 +657,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func capture() {
-        guard !erasing, let canvas, let pageID else { return }
+        guard !retired, !erasing, let canvas, let pageID,
+              module.canCapture(self, book: book, visit: visit, page: pageID) else { return }
         let drawing = canvas.drawing
         var archive = drawing.dataRepresentation()
         #if canImport(UIKit)

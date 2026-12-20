@@ -13,7 +13,11 @@ private extension FolioInkModule {
 @main @MainActor private struct Probe {
     private let module = FolioInkModule()
     private var instance: ExactNativeInstance?
+    private var currentProps = [String: String]()
     private var canvas: PKCanvasView? { instance?.view.subviews.last as? PKCanvasView }
+    // Retain the real instance and its original delegate independently of
+    // the web host to simulate events already enqueued at retirement.
+    private var held: (view: ExactNativeInstance, canvas: PKCanvasView, delegate: any PKCanvasViewDelegate)?
 
     static func main() async throws {
         let tmp = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -34,11 +38,31 @@ private extension FolioInkModule {
         switch request["fixture"] as? String {
         case "props":
             let props = request["props"] as! [String: String]
+            currentProps = props
             if let instance { try instance.setProps(props) }
             else { instance = try type(of: module).views["folio-ink"]!.make(module, props) }
         case "detach":
-            instance?.destroy()
+            if instance !== held?.view { instance?.destroy() }
             instance = nil
+        case "holdCanvas":
+            guard held == nil, let instance, let canvas, let delegate = canvas.delegate,
+                  canvas.isUserInteractionEnabled else { return ["ok": false] }
+            held = (instance, canvas, delegate)
+        case "replace":
+            guard let old = held, old.view === instance else { return ["ok": false] }
+            instance = try type(of: module).views["folio-ink"]!.make(module, currentProps)
+        case "late":
+            guard let old = held, old.view !== instance, !old.canvas.isUserInteractionEnabled else { return ["ok": false] }
+            old.canvas.drawing.strokes.append(99)
+            if request["destroy"] as? Bool == true {
+                old.view.destroy()
+                held = nil
+            } else {
+                old.delegate.canvasViewDrawingDidChange(old.canvas)
+            }
+        case "unreported":
+            guard let canvas, canvas.isUserInteractionEnabled else { return ["ok": false] }
+            canvas.drawing.strokes.append(69)
         case "inspect":
             return ["drawing": canvas.map { Array($0.drawing.strokes) } ?? [],
                     "input": canvas?.isUserInteractionEnabled == true]

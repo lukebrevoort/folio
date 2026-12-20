@@ -212,11 +212,58 @@ try {
       }
       check(cold.revision === String(i+3), 'cold process ' + (i+1) + ' restored source revision and marks, original neighbor file unchanged');
     }
+    // A current drawing missing its last delegate callback must be captured
+    // at the input fence. The old command cannot leave on its stale revision.
+    const liveBefore = await c.state();
+    assert.equal((await custom('unreported')).ok, true);
+    await c.get('return-library').click();
+    const captured = await mounted(saved.active, 3);
+    await c.get('operation-error').waitFor();
+    await ink([34,51,69]);
+    check(captured.visit===liveBefore.visit && captured.revision==='5' && !captured.inLibrary,
+      'unreported last Pen sample saved before leaving, stale navigation refused');
+    assert.equal((await custom('holdCanvas')).ok, true);
+    const onDisk = file(saved.active);
     await c.get('return-library').click();
     await c.get('library').waitFor();
+    await c.get('folio-ink').waitFor({state:'detached'});
+    assert.equal((await custom('late')).ok,true);
+    const shelf = await c.state();
+    check(shelf.inLibrary && shelf.revision===captured.revision && file(saved.active).equals(onDisk),
+      'retired delegate cannot change saved ink or invalidate the shelf');
     await c.get('library-continue').click();
-    await onPage(2);
-    await ink([34,51]);
+    const resumed = await onPage(2);
+    assert.notEqual(resumed.visit,captured.visit);
+    await ink([34,51,69]);
+    const fresh = await mark(70);
+    const freshBytes = file(saved.active);
+    for (const destroy of [false,true]) {
+      assert.equal((await custom('late',{destroy})).ok,true);
+      const observed = await c.state();
+      await ink([34,51,69,70]);
+      assert.deepEqual(file(first.active),neighbor);
+      check(observed.visit===fresh.visit && observed.revision===fresh.revision && file(saved.active).equals(freshBytes),
+        'late old ' + (destroy ? 'destroy' : 'callback') + ' cannot replace newer same-page ink');
+    }
+    // A second valid factory can also arrive before the old view's destroy
+    // within the same visit. Preserve a final unreported sample exactly once.
+    assert.equal((await custom('holdCanvas')).ok,true);
+    assert.equal((await custom('unreported')).ok,true);
+    assert.equal((await custom('replace')).ok,true);
+    const replaced = await c.state();
+    check(replaced.visit===fresh.visit && replaced.revision==='7' && replaced.visibleStrokeCount===5,
+      'same-visit replacement captured the departing Pen sample exactly once');
+    await ink([34,51,69,70,69]);
+    const next = await mark(71);
+    const nextBytes = file(saved.active);
+    for (const destroy of [false,true]) {
+      assert.equal((await custom('late',{destroy})).ok,true);
+      const observed = await c.state();
+      await ink([34,51,69,70,69,71]);
+      assert.deepEqual(file(first.active),neighbor);
+      check(observed.visit===next.visit && observed.revision===next.revision && file(saved.active).equals(nextBytes),
+        'late replaced view ' + (destroy ? 'destroy' : 'callback') + ' cannot overwrite the current owner');
+    }
     await custom('drawingPolicy');
     const current=await c.state();
     check(!current.swipeAvailable, 'finger ink host does not advertise swipe');
