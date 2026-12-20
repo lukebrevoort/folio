@@ -71,6 +71,7 @@ function step(s, [kind, id], bug) {
   function interrupt() {
     n.finger = n.captured = 0;
     if (bug !== 'revive-canceled') n.armed = false;
+    if (bug === 'cancel-reserve' && s.save) n.reserved = 'C';
   }
   function issue(ticket) {
     n.phase = 'issued';
@@ -82,7 +83,10 @@ function step(s, [kind, id], bug) {
   // InkNotebook.create may already have written. Late cancellation cannot
   // withdraw its reservation or let a second writer try again.
   if (kind === 'publish' || kind === 'lost-after' || kind === 'lost-before') {
-    if (id !== s.issued && bug !== 'foreign-publication') return n;
+    if (id !== s.issued && bug !== 'foreign-publication') {
+      if (bug === 'foreign-lock' && s.phase === 'issued') n.phase = 'reconcile';
+      return n;
+    }
     if (s.phase !== 'issued' && !(bug === 'publish-twice' && s.phase === 'selected')) return n;
     if (kind !== 'lost-before' && bug !== 'drop-publish') {
       const page = bug === 'wrong-uuid' ? 'D' : s.reserved;
@@ -100,7 +104,8 @@ function step(s, [kind, id], bug) {
     return n;
   }
   if (s.phase !== 'open') {
-    if (s.phase === 'issued' && kind === 'cancel') n.interrupted = true;
+    if (s.phase === 'issued' && kind === 'cancel' &&
+        !(bug === 'lost-later-cancel' && s.downs >= 2)) n.interrupted = true;
     if (s.phase === 'reconcile' && bug === 'reuse-uncertain' && kind === 'down') n.phase = 'open';
     return n;
   }
@@ -116,7 +121,7 @@ function step(s, [kind, id], bug) {
       break;
     case 'zoom':
       n.fit = false;
-      if (bug !== 'forget-zoom') interrupt();
+      if (bug !== 'forget-zoom' && !(bug === 'forget-zoom-await' && s.armed)) interrupt();
       break;
     case 'fit':
       n.fit = true;
@@ -141,6 +146,7 @@ function step(s, [kind, id], bug) {
     case 'stale-context': // Wrong notebook, page or order in the live context at lift.
     case 'lift':
       if (!s.finger || s.save) break;
+      if (id !== s.finger && bug === 'drop-fresh-finger') n.finger = n.captured = 0;
       if (id !== s.finger && bug !== 'reuse-pointer' &&
           !(bug === 'reuse-serial' && local(s, id) === local(s, s.finger))) break;
       n.finger = n.captured = 0;
@@ -154,7 +160,8 @@ function step(s, [kind, id], bug) {
       if (s.ink === 'saved' && s.durable === s.edit && bug !== 'drop-turn') issue(id);
       if (s.ink === 'draft') {
         n.sent |= 1 << id;
-        n.save = id;
+        n.save = bug === 'drop-fifth-save' && s.downs === 5 ? 0 : id;
+        if (bug === 'pending-reserve') n.reserved = 'C';
         n.armed = true;
         if (bug === 'early-issue') issue(id);
       }
@@ -170,13 +177,17 @@ function step(s, [kind, id], bug) {
     case 'wrong-visit': case 'no-advance': {
       // A wrong invocation must not consume the current invocation.
       if (!s.save || (s.save !== id && bug !== 'replace-ack')) {
+        if (bug === 'stale-reoffer' && !s.save && kind === 'ok' && s.ink === 'refused')
+          n.ink = 'draft';
+        if (bug === 'stale-lock' && !s.save && kind === 'refuse' && s.ink === 'saved' && !s.finger)
+          n.ink = 'refused';
         if (bug === 'replay-save' && kind === 'ok') n.revision++;
         break;
       }
       n.save = 0;
       n.armed = false;
       if (kind === 'refuse') {
-        n.ink = 'refused';
+        n.ink = bug === 'lose-later-refusal' && s.save > 1 ? 'draft' : 'refused';
         if (bug === 'refuse-turn') issue(id);
         break;
       }
@@ -204,6 +215,15 @@ function step(s, [kind, id], bug) {
     default: throw Error('Unknown input ' + kind);
   }
   return n;
+}
+
+// A raw lift or obsolete callback must not disturb even an unrelated
+// fresh request. Authorize the lift by the monitor's history, not the finger.
+function ignored(s, [kind, id]) {
+  if (kind === 'ok' || kind === 'refuse') return id !== s.save;
+  if (kind === 'publish') return s.phase !== 'issued' || id !== s.issued;
+  if (kind === 'lift') return id !== s.witness;
+  return false;
 }
 
 // History monitor. A positive witness is a valid down. A negative witness is
@@ -239,7 +259,12 @@ function monitor(s, [kind, id], n) {
   } else if (issue) return 'lost fresh swipe';
   if (n.phase === 'issued' && (!n.issued || n.reserved !== 'C' || n.durable !== n.edit))
     return 'lost reservation';
+  if (!n.issued && n.reserved !== '') return 'premature reservation';
   if (s.issued && s.issued !== n.issued) return 'reused owner';
+  if (n.interrupted !== (s.interrupted || (s.phase === 'issued' && kind === 'cancel')))
+    return 'lost cancellation';
+  if (w < 0 && (n.save !== -w || !n.armed)) return 'missing save request';
+  if (kind === 'refuse' && id === s.save && n.ink !== 'refused') return 'lost refusal';
   if (s.phase === 'open' && s.save && id !== undefined && id !== s.save &&
       (n.save !== s.save || n.durable !== s.durable || n.armed !== s.armed))
     return 'stale delivery changed save';
@@ -267,6 +292,9 @@ function monitor(s, [kind, id], n) {
       n.durable !== (persisted ? s.edit : s.durable)) return 'unmatched source update';
   if (n.phase === 'selected' && (!n.writes || n.interrupted)) return 'unsafe acknowledgment';
   if (s.phase === 'reconcile' && n.phase !== 'reconcile') return 'uncertain owner reused';
+  if (ignored(s, [kind, id]) && (Object.keys(s).length !== Object.keys(n).length ||
+      Object.keys(s).some(key => s[key] !== n[key])))
+    return 'ignored delivery changed state';
   return '';
 }
 
@@ -279,7 +307,7 @@ function search(bug = '') {
   const queue = [];
   const seen = new Set();
   const counts = [];
-  let edges = 0, publications = 0, reservations = 0;
+  let edges = 0, ignoredEdges = 0, publications = 0, reservations = 0;
   function enqueue(state, parent, label, depth) {
     const key = JSON.stringify(state);
     if (seen.has(key)) return;
@@ -301,13 +329,14 @@ function search(bug = '') {
         for (let j = i; j >= 0; j = queue[j].parent) trace.push(queue[j].label);
         return { reason, trace: trace.reverse(), steps: depth + 1 };
       }
+      if (ignored(s, input)) ignoredEdges++;
       if (!s.issued && n.issued) reservations++;
       if (n.writes > s.writes) publications++;
       enqueue(n, i, describe(input), depth + 1);
     }
   }
   return { bounds: LIMIT, states: seen.size, depth: counts.length - 1,
-           counts, edges, reservations, publications };
+           counts, edges, ignoredEdges, reservations, publications };
 }
 
 function check(condition, message) {
@@ -386,14 +415,20 @@ console.log('PASS reachable graph ' + JSON.stringify(result));
 const mutants = [
   ['any-page', 'unauthorized reservation', 2],
   ['early-issue', 'unauthorized reservation', 2],
+  ['pending-reserve', 'premature reservation', 2],
+  ['cancel-reserve', 'premature reservation', 3],
+  ['drop-fifth-save', 'missing save request', 6],
+  ['lost-later-cancel', 'lost cancellation', 5],
+  ['lose-later-refusal', 'lost refusal', 5],
   ['drop-turn', 'lost fresh swipe', 2],
   ['admit-busy', 'unauthorized reservation', 6],
-  ['take-refused', 'unauthorized reservation', 6],
+  ['take-refused', 'ignored delivery changed state', 5],
   ['refuse-turn', 'unauthorized reservation', 3],
   ['retry-turn', 'unauthorized reservation', 5],
   ['revive-canceled', 'unauthorized reservation', 4],
   ['admit-zoom', 'unauthorized reservation', 3],
-  ['forget-zoom', 'unauthorized reservation', 4],
+  ['forget-zoom', 'ignored delivery changed state', 3],
+  ['forget-zoom-await', 'unauthorized reservation', 5],
   ['forget-pencil', 'unauthorized reservation', 3],
   ['reuse-pointer', 'unauthorized reservation', 4],
   ['reuse-serial', 'unauthorized reservation', 4],
@@ -403,6 +438,10 @@ const mutants = [
   ['wrong-edit', 'unauthorized reservation', 3],
   ['wrong-visit', 'unauthorized reservation', 3],
   ['no-advance', 'unauthorized reservation', 3],
+  ['drop-fresh-finger', 'ignored delivery changed state', 4],
+  ['stale-reoffer', 'ignored delivery changed state', 4],
+  ['stale-lock', 'ignored delivery changed state', 4],
+  ['foreign-lock', 'ignored delivery changed state', 5],
   ['replace-ack', 'stale delivery changed save', 5],
   ['reserve-existing', 'reservation identity', 2],
   ['select-early', 'identity or selection', 2],

@@ -11,7 +11,7 @@ bun verification/swipe-transaction/check.mjs
 The checker uses the JavaScript standard library. A failed trace, invariant, or
 mutant expectation throws. No installation, network, files, browser or app build
 is needed. For the recorded bounds expect nine named traces, 30,903 reachable
-states, 498,996 checked transitions, maximum shortest distance 24, and 34 caught
+states, 498,996 checked transitions, maximum shortest distance 24, and 44 caught
 mutants. The 1,800 reservation and 7,200 publication edges count possibilities
 across distinct states. Each individual history permits at most one new page.
 
@@ -70,6 +70,9 @@ identify the code whose contract the model abstracts.
   The history monitor tracks eligible contact and save authority separately
   from the controller's finger and armed flag. The state key includes that
   history. Every edge is checked before deduplication, including self-loops.
+  In particular, all 353,466 ignored lifts and obsolete callbacks must preserve
+  every state field. A pending save or an interruption before issue must
+  leave the reserved ID empty, independent of the controller's issue flag.
   Depth is the greatest shortest distance from any root. Delays and duplicate
   deliveries can repeat indefinitely without increasing that distance.
 - Each mutant changes one rule. A separate search must report the expected
@@ -77,3 +80,7 @@ identify the code whose contract the model abstracts.
   fails from `AB/saved` with `down → reactivate → down → lift(1)`.
   The second down belongs to the new visit. The old lift must be ignored.
   A control that drops a valid turn checks that blocking all creation fails.
+  Later-attempt controls skip cancellation on the second turn, lose a later
+  refusal and omit the fifth down's save. A stale success that silently
+  reoffers a refused draft can preserve the graph counts, so compare the
+  per-edge checks and counterexamples even when the counts match.
