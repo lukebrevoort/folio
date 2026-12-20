@@ -91,6 +91,27 @@ export async function exerciseChoice({ current, first, custom, gesture, check, f
     await owners(false,true);
   }
   check((await c.state()).active===first.active,'transient wrong visit, notebook or page cancels the original turn');
+  // Reverse the order. A new contact can arrive after bad props and before
+  // the host corrects them. Canceling only the earlier gesture is not enough.
+  for (const wrong of [{visitId:crypto.randomUUID()}, {bookId:crypto.randomUUID()},
+    {pageId:crypto.randomUUID()}, {inkTool:'lasso'}, {penColor:'#000000'}, {penWidth:'11.75'}]) {
+    const prior = await state('swipe');
+    await custom('props',{props:{...props,...wrong}});
+    const quarantined = await c.state();
+    assert.equal(quarantined.canvasMounted,false);
+    assert.equal(quarantined.fingerTicket,'');
+    assert.equal(quarantined.swipeAvailable,false);
+    assert.equal((await custom('inputOwners')).enabled,false);
+    await gesture('duplicate');
+    assert.equal((await c.state()).pages.length,1);
+    assert.equal((await c.send(packet(prior))).ok,false);
+    await custom('props',{props});
+    const rebound = await state('swipe');
+    assert.notEqual(rebound.fingerTicket,prior.fingerTicket);
+    assert.equal(rebound.visit,saved.visit);
+    await owners(false,true);
+  }
+  check(file(first.active).equals(bytes),'a new contact under incorrect props cannot turn or write, correction rebinds the same canvas');
   await change('draw');
   await owners(true,true);
   assert.deepEqual(file(first.active),bytes);

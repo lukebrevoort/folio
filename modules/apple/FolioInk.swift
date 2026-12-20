@@ -471,13 +471,14 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         module.canvasChanged()
     }
 
-    // A stale projection can be followed by valid props before the same
-    // finger lifts. Do not let that round trip revive a pending turn.
+    // Cancel the current turn and close admission to new touches until a
+    // matching projection arrives. Keep the actual drawing and its owner.
     private func rejectPreviewBinding() {
         guard let previewTurn else { return }
+        requestedID = nil
         previewTurn.cancelIfTracking()
         module.interruptTurn(self)
-        invalidateFinger()
+        fingerGeneration = UUID()
     }
 
     func switchFinger(to mode: String, ticket: String) -> Bool {
@@ -505,6 +506,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     // Never admit a page turn while the same finger can also draw.
     var supportsTurns: Bool {
         guard let canvas, canvas.drawingPolicy == .pencilOnly else { return false }
+        if previewTurn != nil && !canvasMounted { return false }
         return canvas.gestureRecognizers?.contains { $0 is DirectTurn && $0.isEnabled } == true
     }
 
@@ -730,6 +732,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if style != nextStyle {
             if !reactivated, requestedID == pageID, fingerMode == "swipe" {
                 rejectPreviewBinding()
+                updateInput()
                 return
             }
             invalidateFinger()
