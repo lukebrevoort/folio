@@ -63,16 +63,29 @@ def exercise(browser, directory, w, h, theme):
     node = paper.element_handle()
     frame = paper.bounding_box()
     file, = directory.glob("*.folio-page")
+    index = directory.parent / "folio-notebook.plist"
+    initial_index = index.read_bytes()
     blank = file.read_bytes()
     assert json.loads(plistlib.loads(blank)["ink"]) == []
     undo, redo, retry = get("undo"), get("redo"), get("retry")
-    keys = [get("pen-favorite-" + hex) for hex in ("23272c", "1e52ad", "ad3946")] + [undo, redo]
+    colors = [get("pen-favorite-" + code) for code in ("23272c", "1e52ad", "ad3946")]
+    widths = [get("pen-preset-" + name) for name in ("fine", "medium", "bold")]
+    keys = colors + widths + [undo, redo]
     buttons = [key.bounding_box() for key in keys]
 
+    def selected(color, width):
+        active = page.locator('button[aria-pressed="true"]').evaluate_all("a => a.map(k => k.dataset.testid)")
+        assert active == ["pen-favorite-" + color, "pen-preset-" + width], active
+
     def geometry():
+        assert index.read_bytes() == initial_index and list(directory.glob("*.folio-page")) == [file]
         assert node.evaluate("n => n === document.querySelector('[data-testid=paper]')")
         assert frame == paper.bounding_box() and buttons == [key.bounding_box() for key in keys]
-        for b in buttons + ([retry.bounding_box()] if retry.count() else []):
+        targets = buttons + ([retry.bounding_box()] if retry.count() else [])
+        for i, b in enumerate(targets):
+            for other in targets[:i]:
+                assert any(b[a] + b[n] <= other[a] or other[a] + other[n] <= b[a]
+                           for a, n in (("x", "width"), ("y", "height")))
             assert min(b["width"], b["height"]) >= 44 and b["y"] + b["height"] <= frame["y"]
             assert b["x"] >= 0 and b["x"] + b["width"] <= w
 
@@ -99,6 +112,19 @@ def exercise(browser, directory, w, h, theme):
         limit, high = (3 * 255 * 3, 12) if refocused else (24, 3)
         assert mass < limit and peak <= high, (diff.getbbox(), mass, peak)
 
+    def pick(key, method):
+        def state():
+            return file.read_bytes(), image()[0], len(requests), undo.is_enabled(), redo.is_enabled()
+        before = state()
+        if method == "tap":
+            key.tap()
+        else:
+            key.press(method)
+            expect(key).to_be_focused()
+        expect(key).to_have_attribute("aria-pressed", "true")
+        geometry()
+        assert state() == before  # Picking never changes previous marks, bytes, or history.
+
     def saved(revision):
         record = plistlib.loads(file.read_bytes())
         assert record["revision"] == revision
@@ -112,7 +138,12 @@ def exercise(browser, directory, w, h, theme):
         lines = json.loads(data)
         assert get("ink").locator("polyline").count() == len(lines)
         for i, stroke in enumerate(lines):
-            points = get(f"stroke-{i}").get_attribute("points")
+            mark = get(f"stroke-{i}")
+            expect(mark).to_have_css("stroke-width", f'{stroke["penWidth"]}px')
+            swatch = get("pen-favorite-" + stroke["color"][1:])
+            tint = swatch.evaluate("b => getComputedStyle(b.firstElementChild.firstElementChild).backgroundColor")
+            assert mark.evaluate("m => getComputedStyle(m).stroke") == tint
+            points = mark.get_attribute("points")
             assert [list(map(float, pair.split(","))) for pair in points.split()] == stroke["points"]
         return data
 
@@ -139,9 +170,12 @@ def exercise(browser, directory, w, h, theme):
         page.mouse.move(frame["x"] + x + 36, frame["y"] + y + 42, steps=6)
         page.mouse.move(frame["x"] + x + 120, frame["y"] + y + 9, steps=3)
         expect(get("live")).to_be_visible()
-        expect(undo).to_be_disabled()
+        expect(get("live")).to_have_css("stroke-width", "6.2px")
+        for key in keys:
+            expect(key).to_be_disabled()
         page.mouse.up()
 
+    selected("23272c", "medium")
     # A Chromium touch cancellation must not consume a stroke or a save attempt.
     cdp = page.context.new_cdp_session(page)
     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [
@@ -167,14 +201,17 @@ def exercise(browser, directory, w, h, theme):
     assert json.loads(one)[0]["points"][0] == [20, 1]
     assert json.loads(one)[0]["points"][-1] == [140, 10]
     first_file = file.read_bytes()
-    keys[1].press("Enter")
-    expect(keys[1]).to_have_attribute("aria-pressed", "true")
-    expect(keys[1]).to_be_focused()
+    assert json.loads(one)[0]["penWidth"] == 3.35
+    pick(colors[1], "Enter")
+    selected("1e52ad", "medium")
+    pick(widths[2], "Space")
+    selected("1e52ad", "bold")
     assert file.read_bytes() == first_file
     drag(68, 120)
     expect(status).to_have_text("Saving…")
     expect(get("ink").locator("polyline")).to_have_count(2)
     pen = deferred("pen")
+    assert requests[-1]["color"] == "#1e52ad" and requests[-1]["penWidth"] == 6.2
     # This dot finishes while the previous write has no reply. It must wait behind Retry.
     dot = (frame["x"] + 64, frame["y"] + 210)
     page.touchscreen.tap(*dot)
@@ -190,6 +227,9 @@ def exercise(browser, directory, w, h, theme):
     unchanged(pending)
     for key in keys:
         expect(key).to_be_disabled()
+    for b in (buttons[2], buttons[3]):
+        page.touchscreen.tap(b["x"] + 22, b["y"] + 22)
+    selected("1e52ad", "bold")
 
     hits = paper.evaluate_handle("""sheet => {
       const hits = [];
@@ -213,12 +253,15 @@ def exercise(browser, directory, w, h, theme):
     accepted = release(*retry_pair)
     assert not accepted["pending"] and accepted["revision"] == "2"
     assert accepted["paths"] == refused["paths"]
+    assert set(requests[3]) == {"op", "scope"}
+    selected("1e52ad", "bold")
     three = settled(3)
     unchanged(pending, refocused=True)
     assert all(path.evaluate("p => p.isConnected") for path in paths)
     assert [r["op"] for r in requests] == ["state", "pen", "pen", "retry", "pen"]
     lines = json.loads(three)
     assert [x["color"] for x in lines] == ["#23272c", "#1e52ad", "#1e52ad"]
+    assert [x["penWidth"] for x in lines] == [3.35, 6.2, 6.2]
     assert lines[2]["points"] == [[64, 210], [64, 210]]
     expect(paper).to_be_focused()
     expect(paper).to_have_css("outline-offset", "2px")
@@ -233,11 +276,17 @@ def exercise(browser, directory, w, h, theme):
     undo.press("Enter")
     assert settled(5) == one
     expect(undo).to_be_focused()
+    selected("1e52ad", "bold")
+    pick(widths[0], "tap")
+    selected("1e52ad", "fine")
+    pick(colors[2], "tap")
+    selected("ad3946", "fine")
     redo.press("Enter")
     assert settled(6) == two
     expect(redo).to_be_focused()
     redo.tap()
     assert settled(7) == three
+    selected("ad3946", "fine")
     unchanged(pending)
     for i in range(10):
         page.mouse.click(frame["x"] + 30 + i * 15, frame["y"] + 250)
@@ -252,6 +301,14 @@ def exercise(browser, directory, w, h, theme):
     expect(get("ink").locator("polyline")).to_have_count(16)
     route, response = deferred("pen")
     assert (response is not None) == (lose == "reply")
+    if response:
+        # A check for the same generation with a different pen is not a receipt.
+        stored = file.read_bytes()
+        for wrong in ({"penWidth": 6.2}, {"color": "#1e52ad"}):
+            body = {**route.request.post_data_json, "op": "check", **wrong}
+            reply = page.request.post(url + "/edit", data=body, headers={"Origin": url}).json()
+            assert not reply["accepted"] and reply["error"] == "Page changed"
+            assert file.read_bytes() == stored
     assert len(json.loads(saved(18 if response else 17))) == (14 if response else 13)
     lose = ""
     route.abort()
@@ -261,10 +318,14 @@ def exercise(browser, directory, w, h, theme):
     retry.press("Enter")
     confirmed = json.loads(settled(20))
     assert confirmed[:13] == final
+    assert all((mark["color"], mark["penWidth"]) == ("#ad3946", 2.1) for mark in confirmed[3:])
+    check, = [body for body in requests if body["op"] == "check"]
+    assert check["penWidth"] == 2.1 and check["color"] == "#ad3946"
+    selected("ad3946", "fine")
     assert [x["points"] for x in confirmed[13:]] == [[[dx, 310]] * 2 for dx in (60, 90, 120)]
     expect(paper).to_be_focused()
     assert not errors, errors
-    print(f"PASS {w}×{h} {theme} · 24 edge taps · refusal, Retry, queued dot, history, "
+    print(f"PASS {w}×{h} {theme} · 36 edge taps · mixed color/width · refusal, Retry, queued dot, history, "
           f"10 quick dots, lost {'reply' if response else 'request'} · revision 20")
     page.close()
 

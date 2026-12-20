@@ -14,10 +14,10 @@ async function send(request: object): Promise<Result<'sheet'>> {
 
 export const sources: Sources = {
   async sheet() { return send({ op: 'state' }); },
-  async edit([op, scope, color, width, height, path]) {
+  async edit([op, scope, color, penWidth, width, height, path]) {
     if (!path) return send({ op, scope });
     const points = path.split(' ').map(pair => pair.split(',').map(Number));
-    return send({ op, scope, color, width, height, points });
+    return send({ op, scope, color, penWidth, width, height, points });
   },
 };
 
