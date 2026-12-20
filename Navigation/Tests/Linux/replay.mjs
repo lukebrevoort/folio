@@ -27,7 +27,9 @@ async function start() {
   assert.notEqual(child.pid, processID);
   processID = child.pid;
   const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
-  let queue = Promise.resolve(), notices = 0;
+  // Each cold reopen starts a new writer. Keep its refresh limit local
+  // while retaining every request across visits in the evidence trace.
+  let queue = Promise.resolve(), notices = 0, requests = 0;
   let refuse = null;
   const send = request => queue = queue.then(async () => {
     const sent = request;
@@ -44,7 +46,7 @@ async function start() {
       notices = count;
       if (!page.isClosed()) await page.evaluate(() => window.dispatchEvent(new Event('fixture-writing')));
     }
-    if (recorded.length > 400) throw Error('Repeated refresh');
+    if (++requests > 400) throw Error('Repeated refresh');
     return reply;
   });
   const page = await browser.newPage({ viewport: {width:1032, height:1376}, colorScheme: 'light', deviceScaleFactor: 1 });
