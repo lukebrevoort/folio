@@ -2,10 +2,11 @@
 // values are test-only geometry at the Linux drawing boundary, never pixels.
 import assert from 'node:assert/strict';
 
-export async function combined({ current, first, gesture, mark, resume, file, onPage, recorded, check, restart }) {
+export async function combined({ current, first, gesture, mark, resume, file, onPage, recorded, check, restart, chooseSwipe }) {
   const c = current();
   await mark(17);
   const neighbor = file(first.active);
+  if (chooseSwipe) await chooseSwipe();
   await gesture('duplicate');
   const blank = await onPage(2);
   assert.equal(blank.pages.length, 2);
@@ -37,6 +38,10 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   const point = (a,b) => mouse.move(x+a,y+b);
   const press = async (a,b) => { await point(a,b); await mouse.down(); };
   const selectable = await c.wait(s=>s.selection.ticket, 'no live Lasso');
+  if (chooseSwipe) {
+    assert.equal(selectable.fingerTicket, '');
+    assert.ok(await c.get('finger-mode').isDisabled());
+  }
   assert.equal((await c.send({fixture:'stroke', value:88})).ok, false);
   const packet = {op:'lasso', action:'select', path:'80,80 160,80 160,160 80,160 80,80',
     page:id, source:id, folder:'', book:start.book, visit:start.visit,
@@ -100,11 +105,13 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   await c.get('lasso-input').waitFor({state:'detached'});
   await c.wait(s=>!s.selection.ticket, 'Lasso retained the writer');
   const stored = file(id);
+  if (chooseSwipe) await chooseSwipe();
   await gesture('duplicate');
   const next = await onPage(3);
   assert.equal(next.pages.length,3);
   assert.equal(next.revision,'0');
   assert.equal(next.visibleStrokeCount,0);
+  if (chooseSwipe) assert.equal(next.fingerMode,'draw');
   assert.equal((await c.send(move)).ok,false);
   const third = file(next.active);
   await c.get('pages').click();
@@ -120,6 +127,7 @@ export async function combined({ current, first, gesture, mark, resume, file, on
     assert.deepEqual(cold.pages,next.pages);
     assert.equal(cold.book,start.book);
     assert.notEqual(cold.visit,back.visit);
+    if (chooseSwipe) assert.equal(cold.fingerMode,'draw');
     const edited = [...pasted,[35,50,50,4,4]];
     await geometry(10+i,i ? edited : pasted);
     if (!i) {

@@ -31,5 +31,7 @@ for mode in -Onone -O; do
   bash Navigation/Tests/Linux/compile.sh "$out/bin$mode" "$mode"
   node "$root/Navigation/Tests/Linux/replay.mjs" "$out/site" "$out/bin$mode/connected" "$out/run$mode" | tee "$out/check$mode.log"
   node "$root/Navigation/Tests/Linux/replay.mjs" "$out/site" "$out/bin$mode/connected" "$out/combined$mode" combined | tee "$out/joined$mode.log"
+  bash Navigation/Tests/Linux/compile.sh "$out/sim-bin$mode" "$mode" simulator-policy
+  node "$root/Navigation/Tests/Linux/replay.mjs" "$out/site" "$out/sim-bin$mode/connected" "$out/sim$mode" simulator-policy | tee "$out/finger$mode.log"
 done
-(cd "$out"; sha256sum src/*.contract src/*.ts run-*/*.png run-*/synthetic.json combined-*/*.png combined-*/synthetic.json check-*.log joined-*.log > checksums.sha256)
+(cd "$out"; sha256sum src/*.contract src/*.ts run-*/*.png run-*/synthetic.json combined-*/*.png combined-*/synthetic.json sim-*/*.png sim-*/synthetic.json check-*.log joined-*.log finger-*.log > checksums.sha256)

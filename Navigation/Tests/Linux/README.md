@@ -42,9 +42,23 @@ is synthetic and outside this entry.
 
 On a Pencil-only surface an idle, single direct finger may turn a fitted
 page after a confirmed save. A fresh forward turn at the end adds one blank.
-The existing any-input Simulator path retains New page so a finger drawing
-cannot create a page. The Linux test exercises the fallback by changing
-the drawing policy of the synthetic canvas.
+
+The Simulator starts in Draw. Tap **Swipe** to give the existing direct
+turn recognizer exclusive input on that canvas. **Draw** reverses the
+choice. Finish Lasso with **Done** first. A replacement canvas or a newly
+selected page starts back in Draw. A mode change never issues `newPage`.
+Physical builds keep their Pencil-only policy and do not offer this switch.
+
+The third rehearsal, under `sim-Onone` and `sim-O`, compiles the Simulator
+arm of `InkSurface.install` by selecting the single platform conditional
+in a disposable Linux test copy. It uses the real Contract switch and
+Swift recognizer with simulated view and touch types. A stale visit,
+notebook or page projection between down and up must cancel the turn
+even if correct props return before release. Unreported final ink must
+block switching. The same test then runs the joined Library and Lasso
+flow, including a fresh switch before each accepted fitted swipe.
+The separate device-policy test still exercises the old manual fallback
+by assigning an artificial any-input policy without a Simulator switch.
 
 The Linux overlay and synthetic geometry cannot establish PencilKit
 rendering or UIKit gesture recognition. Apple compilation, PencilKit,

@@ -17,6 +17,23 @@ const command = (op, page, native, fields = scope) =>
   call('write', [op, page, tool.color, tool.width, tool.custom, tool.recents,
     fields.book, fields.visit, fields.source, fields.revision, fields.folder], native);
 
+test('Simulator choice binds one exact visit and never dispatches a page command', async () => {
+  const sent = [];
+  const change = (args, native) => call('fingerInput',args,native);
+  const host = { available:true, later:packet => { sent.push(packet); return {ok:true}; } };
+  const valid = ['swipe', a, b, book, visit, scope.revision];
+  for (const [index,value] of [[0,'newPage'], [1,''], [2,'a'], [3,''], [4,'old'],
+    [5,'18446744073709551616'], [5,1], [5,'00']]) {
+    assert.equal((await change(valid.with(index,value),host)).ok,false);
+  }
+  assert.equal((await change(valid)).ok,false);
+  assert.equal((await change([...valid,'newPage'],host)).ok,false);
+  assert.equal((await change(valid,{available:true,later:()=>({})})).ok,false);
+  assert.equal((await change(valid,{available:true,later:()=>{throw Error('offline');}})).ok,false);
+  for (const mode of ['swipe','draw']) assert.equal((await change(valid.with(0,mode),host)).ok,true);
+  assert.deepEqual(sent,['swipe','draw'].map(mode=>({op:'fingerInput',mode,ticket:a,page:b,...scope})));
+});
+
 test('unsupported hosts report unavailable and never call the module', async () => {
   const never = () => assert.fail('unsupported host called the native module');
   const native = { available: true, watch: never, later: never };

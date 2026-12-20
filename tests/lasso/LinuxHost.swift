@@ -129,6 +129,7 @@ typealias PencilLasso = InkLasso<Marks>
     #endif
 }
 @MainActor class PKCanvasView: UIScrollView {
+    let drawingGestureRecognizer = UIGestureRecognizer(target: nil, action: nil)
     enum Policy { case pencilOnly, anyInput }
     weak var delegate: PKCanvasViewDelegate?
     var tool: any PKTool = PKInkingTool(.pen, color: .black, width: 3)

@@ -98,7 +98,7 @@ impl Transport {
         let mut values = vec![record(frame, &[
             "ticket", "count", "canPaste", "left", "top", "right", "bottom",
         ])];
-        for name in ["ready", "inLibrary", "swipeAvailable"] {
+        for name in ["ready", "inLibrary", "swipeAvailable", "fingerMode", "fingerTicket"] {
             values.push(field(&reply[name]));
         }
         assert_eq!(reply["inLibrary"], false);

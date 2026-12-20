@@ -1,6 +1,7 @@
 // Synthetic Linux test only. Drive the real built Contract/TS using Exact's
 // test platform override. Its normal module callbacks go to the real Swift
 // adapter under Linux doubles. Never draw a substitute canvas in the browser.
+import { exerciseChoice } from './finger.mjs';
 import { combined } from './combined.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -143,10 +144,17 @@ async function run() {
       assert.equal((await c.state()).inLibrary,false);
       check(reopened.active === saved.active, (cover?'cover':'Continue') + ' exact saved book/page, no canvas on shelf, stale and foreign requests refused');
     };
-    if (mode === 'combined') {
+    if (mode === 'simulator-policy' || mode === 'combined') {
+      const current = () => c;
+      const chooseSwipe = mode === 'simulator-policy'
+        ? await exerciseChoice({current,first,custom,gesture,check,file,recorded}) : undefined;
       const restart = async () => { await c.stop(); c = await start(); await c.show(); };
-      return combined({current: () => c, first, gesture, mark, resume, file, onPage, recorded, check, restart});
+      return combined({current, chooseSwipe, first, gesture, mark, resume, file, onPage, recorded, check, restart});
     }
+    check(first.fingerMode === '' && first.fingerTicket === '' && !(await c.get('finger-mode').count()),
+      'device policy never offers Simulator controls');
+    assert.equal((await c.send({op:'fingerInput', ticket:crypto.randomUUID(), mode:'swipe',
+      book:first.book, visit:first.visit, source:first.active, page:first.active, revision:'0', folder:''})).ok,false);
     const newSource = {op:'newPage', page:first.active, book:first.book, source:first.active, visit:first.visit, revision:'0', folder:''};
     check(!(await c.send(newSource)).ok, 'a forged New page cannot bypass the fitted route');
     check(first.pages.length===1 && first.swipeAvailable && first.active===first.pages[0].id, 'single original notebook and genuine surface props');

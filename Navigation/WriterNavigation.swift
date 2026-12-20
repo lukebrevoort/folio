@@ -20,7 +20,7 @@ struct WriterCommand {
         if op == "openNotebook" {
             guard source.isEmpty, version.isEmpty, folder.isEmpty || UUID(uuidString: folder) != nil else { return nil }
         } else {
-            guard ["returnToLibrary", "openPage", "newPage", "saveTool", "undo", "redo", "retry", "lasso"].contains(op),
+            guard ["returnToLibrary", "openPage", "newPage", "saveTool", "undo", "redo", "retry", "lasso", "fingerInput"].contains(op),
                   let id = UUID(uuidString: source), folder.isEmpty, op == "openPage" || id == page,
                   let value = UInt64(version), String(value) == version else { return nil }
         }
