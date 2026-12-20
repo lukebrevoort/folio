@@ -56,7 +56,7 @@ private final class Fixture {
 
     func navigation() -> Navigation { makeOwner()! }
 
-    func makeOwner() -> Navigation? {
+    func makeOwner(replaying previous: Navigation.Edit? = nil) -> Navigation? {
         Navigation(current: { (self.book, self.live) }, save: { edit in
             self.saves += 1
             if self.saveMode == .refuse { return nil }
@@ -66,7 +66,7 @@ private final class Fixture {
             guard try await self.book.pages.persist(edit.original) else { return nil }
             self.live.ink = .saved(edit)
             if self.saveMode == .wrongReceipt { return Navigation.Edit(original: edit.original, session: UUID()) }
-            return edit
+            return previous ?? edit
         }, decode: { _ in
             if self.failDecode { throw CocoaError(.fileReadCorruptFile) }
         })
@@ -127,6 +127,10 @@ private enum NavigationCheck {
             print("PASS new process, lost replies, exact ordered IDs, active blank and original archives with revisions 1/1/0")
             return
         }
+        if CommandLine.arguments[1] != "saving-swipe" {
+            try await previousVisit(root.appendingPathComponent("previous-visit"))
+            if CommandLine.arguments[1] == "previous-visit" { return }
+        }
         try await savingSwipe(root.appendingPathComponent("saving-swipe"))
         if CommandLine.arguments[1] == "saving-swipe" { return }
         try await creation(root)
@@ -183,7 +187,13 @@ private enum NavigationCheck {
     // contact begun while that save was in flight inherits the acknowledgment.
     static func savingSwipe(_ directory: URL) async throws {
         let (ids, files) = try await interruptedAppend(directory)
-        // The original writer has gone out of scope. Open a new one here.
+        try await checkReopen(directory, ids, files, source: Data([2, 3]), revision: 1)
+        print("PASS new writer in the same process, exact order, selected blank and original archives at revisions 1/1/0")
+    }
+
+    // The original writer has gone out of scope. Open a new one here.
+    static func checkReopen(_ directory: URL, _ ids: [UUID], _ files: [String: Data],
+                            source: Data, revision: UInt64) async throws {
         let book = try InkNotebook(directory: directory)
         try await book.resume(blank: Data())
         let rows = book.state(saving: false)["pages"] as! [[String: String]]
@@ -192,14 +202,13 @@ private enum NavigationCheck {
         precondition(physical.count == 3 && Set(physical) == Set(ids))
         let index = try Data(contentsOf: directory.appendingPathComponent("folio-notebook.plist"))
         precondition(index == files["index"])
-        for (i, bytes) in [Data([1]), Data([2, 3]), Data()].enumerated() {
+        for (i, bytes) in [Data([1]), source, Data()].enumerated() {
             let page = try await book.pages.open(ids[i])
-            precondition(!page.pending && page.archive == bytes && page.revision == (i == 2 ? 0 : 1))
+            precondition(!page.pending && page.archive == bytes && page.revision == [1, revision, 0][i])
             let file = directory.appendingPathComponent("folio-pages").appendingPathComponent(ids[i].uuidString + ".folio-page")
             let stored = try Data(contentsOf: file)
             precondition(stored == files[ids[i].uuidString])
         }
-        print("PASS new writer in the same process, exact order, selected blank and original archives at revisions 1/1/0")
     }
 
     static func interruptedAppend(_ directory: URL) async throws -> ([UUID], [String: Data]) {
@@ -287,6 +296,16 @@ private enum NavigationCheck {
         expect(result, .selected(added))
         let ids = [f.neighbor, f.source, added]
         for _ in 0..<32 { expect(await lift(fresh), .ignored) }
+        try checkPublication(f, ids)
+        let after = try f.files()
+        precondition(after.count == 4 && f.book.active == added)
+        for id in ids.prefix(2) { precondition(after[id.uuidString] == saved[id.uuidString]) }
+        print("PASS fresh fitted swipe reserves and publishes one blank, 32 duplicate releases ignored")
+        return (ids, after)
+    }
+
+    static func checkPublication(_ f: Fixture, _ ids: [UUID]) throws {
+        let added = ids[2]
         struct Index: Decodable {
             let order: [UUID]
             let active, pendingCreation: UUID?
@@ -296,10 +315,83 @@ private enum NavigationCheck {
         precondition(writes[0].order == [f.neighbor, f.source] && writes[0].active == f.source)
         precondition(writes[0].pendingCreation == added)
         precondition(writes[1].order == ids && writes[1].active == added && writes[1].pendingCreation == nil)
+    }
+
+    static func previousVisit(_ root: URL) async throws {
+        for replay in [true, false] {
+            let directory = root.appendingPathComponent(replay ? "replay" : "matching")
+            let (ids, files) = try await returnToSource(directory, replay: replay)
+            try await checkReopen(directory, ids, files, source: Data([2, 3, 4]), revision: 2)
+            print(replay ? "PASS prior visit receipt refused, fresh swipe creates one blank, reopen 1/2/0" :
+                           "PASS current receipt authorizes the waiting swipe once, reopen 1/2/0")
+        }
+    }
+
+    static func returnToSource(_ directory: URL, replay: Bool) async throws -> ([UUID], [String: Data]) {
+        let f = try await Fixture(directory)
+        let original = try f.files()
+        let first = f.navigation()
+        f.draft()
+        f.saveMode = .hold
+        let oldToken = begin(first)
+        let canceled = Task { await first.release(oldToken, at: left, singleDirectFinger: true) }
+        await f.waitForSave()
+        first.detach()
+        precondition(f.makeOwner() == nil)
+        f.resume()
+        expect(await canceled.value, .ignored)
+        guard case .saved(let previous?) = f.live.ink else { preconditionFailure("missing first save") }
+        let saved = try f.files()
+        precondition(f.writes.count == 0 && saved.count == 3 && f.book.active == f.source)
+        precondition(saved["index"] == original["index"] && saved[f.neighbor.uuidString] == original[f.neighbor.uuidString])
+        precondition(f.book.pages.snapshot(for: f.source)?.revision == 1)
+
+        // Revisit B via A. Persist the new edit in both cases. Only the returned receipt differs.
+        let activation = f.book.paperSession
+        try f.book.select(f.neighbor)
+        precondition(f.book.active == f.neighbor)
+        try f.book.select(f.source)
+        precondition(f.book.paperSession != activation && f.book.active == f.source)
+        f.live.session = UUID()
+        let edit = f.book.pages.replace(Data([2, 3, 4]), on: f.source)!
+        let current = Navigation.Edit(original: edit, session: f.live.session)
+        precondition(previous.pageID == current.pageID && previous.session != current.session && previous.original != edit)
+        f.live.ink = .needsCommit(current)
+        let nav = f.makeOwner(replaying: replay ? previous : nil)!
+        f.writes.trace = []
+        let before = try f.files()
+        let token = begin(nav)
+        let waiting = Task { await nav.release(token, at: left, singleDirectFinger: true) }
+        await f.waitForSave()
+        precondition(nav.busy && nav.begin(at: start, singleDirectFinger: true) == nil)
+        expect(await nav.release(token, at: left, singleDirectFinger: true), .ignored)
+        let held = try f.files()
+        precondition(held == before && f.writes.trace!.isEmpty && f.book.active == f.source)
+        f.resume()
+        var reply = await waiting.value
+        f.saveMode = .refuse // An unexpected third save must fail instead of suspending the test.
+        var completed = token
+        precondition(f.saves == 2 && f.live.ink == .saved(current) && f.book.pages.pendingPageIDs.isEmpty)
+        precondition(f.book.pages.snapshot(for: f.source)?.revision == 2)
+        if replay {
+            expect(reply, .refused(.save))
+            let refused = try f.files()
+            precondition(f.writes.trace!.isEmpty && f.book.active == f.source && refused.count == 3)
+            precondition(refused["index"] == before["index"] && refused[f.source.uuidString] != before[f.source.uuidString])
+            precondition(refused[f.neighbor.uuidString] == original[f.neighbor.uuidString])
+            completed = begin(nav)
+            expect(await nav.release(oldToken, at: left, singleDirectFinger: true), .ignored)
+            expect(await nav.release(token, at: left, singleDirectFinger: true), .ignored)
+            reply = await nav.release(completed, at: left, singleDirectFinger: true)
+            let after = try f.files()
+            precondition(after[f.source.uuidString] == refused[f.source.uuidString])
+        }
+        guard case .selected(let blank) = reply else { preconditionFailure("expected one blank") }
+        expect(await nav.release(completed, at: left, singleDirectFinger: true), .ignored)
+        let ids = [f.neighbor, f.source, blank]
+        try checkPublication(f, ids)
         let after = try f.files()
-        precondition(after.count == 4 && f.book.active == added)
-        for id in ids.prefix(2) { precondition(after[id.uuidString] == saved[id.uuidString]) }
-        print("PASS fresh fitted swipe reserves and publishes one blank, 32 duplicate releases ignored")
+        precondition(f.book.active == blank && after.count == 4 && after[f.neighbor.uuidString] == original[f.neighbor.uuidString])
         return (ids, after)
     }
 
