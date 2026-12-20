@@ -11,6 +11,7 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor private var notebook: InkNotebook?
+    @MainActor private var navigation: WriterNavigation?
     @MainActor private var tail: Task<Void, Never>?
     @MainActor private var savingPage: UUID?
     @MainActor private var closed = false
@@ -19,6 +20,8 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func attach(_ surface: InkSurface) {
+        guard self.surface !== surface else { return }
+        navigation?.routes.interrupt()
         let flushedErase = self.surface?.retire() == true
         self.surface = surface
         // Validation installed the replacement before the old owner could
@@ -29,6 +32,7 @@ final class FolioInkModule: ExactModule {
     @MainActor
     fileprivate func detach(_ surface: InkSurface) {
         if self.surface === surface {
+            navigation?.routes.interrupt()
             self.surface = nil
             canvasChanged()
         }
@@ -36,8 +40,15 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func selected(_ id: UUID) -> InkPages.Snapshot? {
-        guard notebook?.active == id else { return nil }
+        guard navigation?.inLibrary == false, notebook?.active == id else { return nil }
         return notebook?.pages.snapshot(for: id)
+    }
+
+    @MainActor
+    fileprivate func owns(book: UUID?, visit: UUID?) -> Bool {
+        guard let navigation, let notebook else { return false }
+        return !closed && !navigation.inLibrary && !navigation.routes.needsRecovery &&
+            navigation.book == book && notebook.paperSession == visit
     }
 
     @MainActor
@@ -58,6 +69,10 @@ final class FolioInkModule: ExactModule {
                         let page = try await opened.pages.open(id)
                         _ = try decodeDrawing(page.archive)
                     }
+                    navigation = try WriterNavigation(writer: opened, settled: { [weak self] in
+                        guard let self else { return false }
+                        return !closed && savingPage == nil && surface?.allowsTransition != false
+                    }, decode: { _ = try decodeDrawing($0) })
                     notebook = opened
                 }
                 if let notebook { await operation(.success(notebook)) }
@@ -67,76 +82,101 @@ final class FolioInkModule: ExactModule {
         }
     }
 
+    @MainActor
+    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation) {
+        reply.send(navigation.state(saving: savingPage != nil, mounted: surface?.canvasMounted == true,
+                                    strokes: surface?.visibleStrokeCount ?? 0, swipe: surface?.supportsTurns == true))
+    }
+
     override func later(_ request: [String: Any], reply: ExactReply) {
         MainActor.assumeIsolated {
-            let op = request["op"] as? String
-            if op == "state", let notebook {
-                reply.send(notebook.state(saving: savingPage != nil, canvasMounted: surface?.canvasMounted == true,
-                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
+            if request["op"] as? String == "state" {
+                if let navigation {
+                    replyState(reply, navigation)
+                } else {
+                    enqueue { [self] _ in
+                        guard let navigation else { return reply.fail("Folio couldn’t open its local notebook.") }
+                        replyState(reply, navigation)
+                    }
+                }
                 return
             }
-            let id = (request["page"] as? String).flatMap(UUID.init(uuidString:))
+            guard !closed, inputLocks == 0, let command = WriterCommand(request), let navigation,
+                  navigation.accepts(command), command.op != "newPage" || surface?.supportsTurns == false,
+                  command.op == "openNotebook" || command.op == "retry" || surface?.canvasMounted == true else {
+                reply.send(["ok": false, "error": "That notebook or page is no longer available."])
+                return
+            }
             let tool = PenSettings(request: request["tool"])
-            let pausesInk = ["newPage", "openPage", "undo", "redo"].contains(op ?? "")
+            let pausesInk = ["newPage", "openPage", "returnToLibrary", "openNotebook", "undo", "redo"].contains(command.op)
+            navigation.routes.interrupt()
+            let origin = surface
             if pausesInk {
                 if surface?.allowsTransition == false {
                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
                     return
                 }
-                surface?.capture()
-                inputLocks += 1
-                surface?.updateInput()
+                lockInput()
             }
             enqueue { [self] session in
-                defer {
-                    if pausesInk {
-                        inputLocks -= 1
-                        surface?.updateInput()
-                    }
-                }
+                defer { if pausesInk { unlockInput() } }
                 do {
                     let notebook = try session.get()
-                    if op == "state" {
-                        reply.send(notebook.state(saving: false, canvasMounted: surface?.canvasMounted == true,
-                                              visibleStrokeCount: surface?.visibleStrokeCount ?? 0))
-                    } else if let op, let id {
-                        try await perform(op, pageID: id, tool: tool, notebook: notebook)
-                        reply.send(["ok": true, "error": ""])
-                    } else {
-                        reply.send(["ok": false, "error": "Missing writing action or page."])
+                    guard !closed, navigation.accepts(command), surface === origin,
+                          !pausesInk || surface?.allowsTransition != false else {
+                        throw WritingRefusal("The page changed. Try again.")
                     }
+                    try await perform(command, tool: tool, notebook: notebook, navigation: navigation)
+                    reply.send(["ok": true, "error": ""])
                 } catch {
-                    if op == "state" {
-                        reply.fail("Folio couldn’t open its local notebook.")
-                    } else {
-                        let message = error is InkNotebookError
-                            ? "Retry the unsaved ink before leaving this page."
-                            : (error as? WritingRefusal)?.message ?? "Folio couldn’t save that change."
-                        reply.send(["ok": false, "error": message])
-                    }
+                    let message = error is InkNotebookError
+                        ? "Retry the unsaved ink before leaving this page."
+                        : (error as? WritingRefusal)?.message ?? "Folio couldn’t save that change."
+                    reply.send(["ok": false, "error": message])
                 }
             }
         }
     }
 
-    override func destroy() { MainActor.assumeIsolated { closed = true } }
+    override func destroy() {
+        MainActor.assumeIsolated {
+            closed = true
+            navigation?.routes.interrupt()
+        }
+    }
 
     @MainActor
-    private func perform(_ op: String, pageID: UUID, tool: PenSettings?, notebook: InkNotebook) async throws {
-        if op == "openPage" {
-            guard notebook.contains(pageID) else { throw WritingRefusal("That page is unavailable.") }
-            let page = try await notebook.pages.open(pageID)
-            _ = try decodeDrawing(page.archive)
-            try notebook.select(pageID)
-            surface?.updateInput()
-            changed()
-            return
-        }
-        guard notebook.active == pageID else { throw WritingRefusal("That page is no longer selected.") }
+    private func lockInput() {
+        surface?.capture()
+        inputLocks += 1
+        surface?.updateInput()
+    }
+
+    @MainActor
+    private func unlockInput() {
+        inputLocks -= 1
+        surface?.updateInput()
+    }
+
+    @MainActor
+    private func perform(_ command: WriterCommand, tool: PenSettings?, notebook: InkNotebook,
+                         navigation: WriterNavigation) async throws {
+        let pageID = command.page
+        let op = command.op
         switch op {
+        case "openPage", "returnToLibrary", "openNotebook":
+            let result = await navigation.navigate(command)
+            guard result == .selected else {
+                if result == .reconcile { changed() }
+                throw WritingRefusal("Couldn’t open that saved page.")
+            }
+            if navigation.inLibrary {
+                surface?.retire()
+                surface = nil
+            }
+            changed()
         case "newPage":
             try await notebook.create(blank: PKDrawing().dataRepresentation())
-            surface?.updateInput()
             changed()
         case "undo", "redo":
             let edit = op == "undo" ? notebook.pages.undo(on: pageID) : notebook.pages.redo(on: pageID)
@@ -164,6 +204,42 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
+    fileprivate func interruptTurn(_ sender: InkSurface) {
+        if surface === sender { navigation?.routes.interrupt() }
+    }
+
+    @MainActor
+    fileprivate func contact(_ sender: InkSurface) -> NotebookRoutes.Contact? {
+        guard !closed, inputLocks == 0, surface === sender, sender.canvasMounted, sender.allowsTransition,
+              let navigation, !navigation.routes.busy, case let .page(page)? = navigation.committedLocation,
+              let viewport = sender.fittedViewport(page.pageID) else { return nil }
+        return .init(displayed: page, viewport: viewport, horizontalPanRoom: 0,
+                     singleDirectFinger: true, pencilIdle: true)
+    }
+
+    @MainActor
+    fileprivate func beginTurn(_ sender: InkSurface, at point: CGPoint) -> NotebookRoutes.Swipe.Token? {
+        guard let contact = contact(sender) else { return nil }
+        return navigation?.routes.begin(at: point, contact: contact)
+    }
+
+    @MainActor
+    fileprivate func finishTurn(_ sender: InkSurface, _ token: NotebookRoutes.Swipe.Token, at point: CGPoint) {
+        guard let navigation, let contact = contact(sender) else { return interruptTurn(sender) }
+        lockInput()
+        enqueue { [self] _ in
+            defer { unlockInput() }
+            guard !closed, surface === sender, sender.canvasMounted, sender.allowsTransition,
+                  sender.fittedViewport(contact.displayed.pageID)?.frame == contact.viewport.frame else {
+                navigation.routes.interrupt()
+                return
+            }
+            let result = await navigation.routes.release(token, at: point, contact: contact)
+            if result == .selected || result == .reconcile { changed() }
+        }
+    }
+
+    @MainActor
     fileprivate func beginErase(on id: UUID) -> InkPages.Erase? {
         notebook?.pages.beginErase(on: id)
     }
@@ -171,6 +247,7 @@ final class FolioInkModule: ExactModule {
     @MainActor
     fileprivate func edited(_ archive: Data, pageID: UUID, erase: InkPages.Erase?) {
         guard let notebook, let edit = notebook.pages.replace(archive, on: pageID, erase: erase) else { return }
+        navigation?.routes.interrupt()
         // Stage callback bytes immediately, even if a prior operation is suspended on disk.
         enqueue { [self] _ in
             try? await persist(edit, in: notebook)
@@ -225,7 +302,6 @@ private final class FolioInk: ExactNativeInstance {
         surface = try MainActor.assumeIsolated {
             let surface = InkSurface(module: module)
             try surface.setProps(props)
-            module.attach(surface)
             return surface
         }
         super.init(events: events)
@@ -252,14 +328,113 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
     private var canvas: PKCanvasView?
     var canvasMounted: Bool {
-        guard let canvas, let pageID, pageID == requestedID, module.selected(pageID) != nil else { return false }
+        guard !retired, let canvas, let pageID, pageID == requestedID, module.owns(book: book, visit: visit),
+              module.selected(pageID) != nil else { return false }
         return canvas.window != nil && !isHidden && !canvas.isHidden
             && canvas.bounds.width > 0 && canvas.bounds.height > 0
     }
+    private var paperBounds = CGRect.zero
+
+    // The Simulator writer deliberately accepts finger ink. Do not steal
+    // horizontal strokes from it or report a swipe capability on that host.
+    var supportsTurns: Bool {
+        guard let canvas, canvas.drawingPolicy == .pencilOnly else { return false }
+        return canvas.gestureRecognizers?.contains { $0 is DirectTurn && $0.isEnabled } == true
+    }
+
+    func fittedViewport(_ id: UUID) -> PaperViewport? {
+        guard supportsTurns, canvasMounted, id == pageID, let canvas,
+              canvas.bounds.size == bounds.size, canvas.zoomScale == 1,
+              canvas.contentOffset == .zero, canvas.contentSize.width <= canvas.bounds.width,
+              canvas.contentSize.height <= canvas.bounds.height, canvas.adjustedContentInset == .zero,
+              !canvas.isZooming, !canvas.isZoomBouncing, !canvas.isDecelerating,
+              !canvas.isDragging else { return nil }
+        // The original unscaled writer has no separate document transform.
+        return PaperViewport(pageID: id, paper: canvas.bounds.size, size: bounds.size)
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        if scrollView === canvas { module.interruptTurn(self) }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === canvas { module.interruptTurn(self) }
+    }
+
+    // Observe rather than win recognition. Any lost sample, Pencil or
+    // additional finger invalidates the gesture for the entire contact.
+    private final class DirectTurn: UIGestureRecognizer {
+        private weak var owner: InkSurface?
+        private weak var finger: UITouch?
+        private var held: NotebookRoutes.Swipe.Token?
+
+        init(owner: InkSurface) {
+            self.owner = owner
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            requiresExclusiveTouchType = false
+        }
+
+        override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+
+        private func cancelTurn() {
+            if let owner { owner.module.interruptTurn(owner) }
+            finger = nil
+            held = nil
+            state = .failed
+        }
+
+        private func onlyFinger(_ touches: Set<UITouch>, _ event: UIEvent) -> UITouch? {
+            guard let owner, view === owner.canvas, touches.count == 1,
+                  let touch = touches.first, touch.type == .direct,
+                  let all = event.allTouches, all.count == 1, all.first === touch else { return nil }
+            return touch
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard held == nil, let owner, let touch = onlyFinger(touches, event),
+                  let token = owner.module.beginTurn(owner, at: touch.location(in: owner)) else {
+                return cancelTurn()
+            }
+            finger = touch
+            held = token
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let owner, let finger, onlyFinger(touches, event) === finger,
+                  owner.module.contact(owner) != nil else { return cancelTurn() }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            // A duplicate end cannot revoke a release already on the queue.
+            guard let token = held else { return }
+            guard let owner, let finger, onlyFinger(touches, event) === finger else { return cancelTurn() }
+            let point = finger.location(in: owner)
+            held = nil
+            self.finger = nil
+            state = .failed
+            owner.module.finishTurn(owner, token, at: point)
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { cancelTurn() }
+
+        override func reset() {
+            if held != nil, let owner { owner.module.interruptTurn(owner) }
+            finger = nil
+            held = nil
+            super.reset()
+        }
+    }
+
     var visibleStrokeCount: Int { canvasMounted ? canvas?.drawing.strokes.count ?? 0 : 0 }
     private var reportedMountedPage: UUID?
     private var pageID: UUID?
     private var requestedID: UUID?
+    private var book: UUID?
+    private var visit: UUID?
     private var lastArchive: Data?
     private var retired = false
     private var usingTool = false
@@ -282,11 +457,16 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        module.interruptTurn(self)
         reportMountIfChanged()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if paperBounds != bounds {
+            paperBounds = bounds
+            module.interruptTurn(self)
+        }
         reportMountIfChanged()
     }
 
@@ -302,6 +482,15 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     func setProps(_ props: [String: String]) throws {
         guard !retired else { return }
         defer { reportMountIfChanged() }
+        let nextBook = props["bookId"].flatMap(UUID.init(uuidString:))
+        let nextVisit = props["visitId"].flatMap(UUID.init(uuidString:))
+        guard module.owns(book: nextBook, visit: nextVisit) else {
+            updateInput()
+            return
+        }
+        let reactivated = nextVisit != visit
+        book = nextBook
+        visit = nextVisit
         requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
         guard let requestedID, let snapshot = module.selected(requestedID) else {
             updateInput()
@@ -315,18 +504,19 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             toolNeedsUpdate = true
         }
 
-        if requestedID != pageID || canvas == nil {
+        if reactivated || requestedID != pageID || canvas == nil {
             let drawing = try decodeDrawing(snapshot.archive)
             capture()
             install(drawing, pageID: requestedID)
         }
 
+        module.attach(self)
         applyTool()
         updateInput()
     }
 
     func updateInput() {
-        let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
+        let acceptsInput = !retired && module.owns(book: book, visit: visit) && pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
             // Capture a late Pen sample before disconnecting. capture() rejects
             // an unfinished erase, even during a deferred switch back to Pen.
@@ -376,6 +566,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func disconnectCanvas() {
+        module.interruptTurn(self)
         let old = canvas
         canvas = nil
         erase = nil
@@ -397,6 +588,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         next.drawingPolicy = .anyInput
         #else
         next.drawingPolicy = .pencilOnly
+        next.addGestureRecognizer(DirectTurn(owner: self))
         #endif
         next.tool = tool
         next.drawing = drawing
@@ -414,6 +606,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if erase != nil { capture() }
         erase = nil
         eraseStart = nil
+        module.interruptTurn(self)
         usingTool = true
         // Begin itself may arrive after replacement or while input is locked.
         if erasing {
