@@ -27,6 +27,13 @@ final class NotebookRoutes {
     enum Location: Equatable {
         case library(SavedShelf)
         case page(Page)
+
+        var visit: UUID {
+            switch self {
+            case .library(let shelf): return shelf.visit
+            case .page(let page): return page.session
+            }
+        }
     }
 
     enum Request: Equatable {
@@ -47,6 +54,10 @@ final class NotebookRoutes {
     private weak var owner: (any NotebookRouteOwner)?
     private var swipe = Swipe(allowCreation: true)
     private var tracking: (Swipe.Token, Page)?
+    private var releasing: Contact?
+    // Retain identifiers only, for this writer's lifetime. Equal bytes on
+    // A → B → A must never make a control from the first A usable again.
+    private var retired = Set<UUID>()
     private var epoch = UUID()
     private(set) var busy = false
     private(set) var needsRecovery = false
@@ -93,6 +104,12 @@ final class NotebookRoutes {
         let singleDirectFinger: Bool
         let pencilIdle: Bool
 
+        fileprivate func repeats(_ held: Contact) -> Bool {
+            singleDirectFinger && pencilIdle && horizontalPanRoom == 0 &&
+                displayed == held.displayed && viewport.pageID == held.viewport.pageID &&
+                viewport.frame == held.viewport.frame
+        }
+
         fileprivate func context(_ page: Page) -> Swipe.Context {
             Swipe.Context(session: page.session, pages: page.order, viewport: viewport,
                           ink: .saved(page), pencilIdle: pencilIdle, navigationIdle: true,
@@ -101,11 +118,18 @@ final class NotebookRoutes {
     }
 
     func begin(at point: CGPoint, contact: Contact) -> Swipe.Token? {
+        // A second finger release cannot enqueue a second turn. A known
+        // conflict before admission must revoke the first, even if transient.
+        if let releasing {
+            if !contact.repeats(releasing) { interrupt() }
+            return nil
+        }
         if tracking != nil {
             interrupt()
             return nil
         }
-        guard available, case let .page(page)? = owner?.committedLocation, page.valid, contact.displayed == page,
+        guard available, case let .page(page)? = owner?.committedLocation, page.valid,
+              !retired.contains(page.session), contact.displayed == page,
               let token = swipe.begin(at: point, singleDirectFinger: contact.singleDirectFinger,
                                      in: contact.context(page)) else { return nil }
         tracking = (token, page)
@@ -119,6 +143,8 @@ final class NotebookRoutes {
             swipe.cancel(token)
             return .refused
         }
+        releasing = contact
+        defer { releasing = nil }
         switch swipe.release(token, at: point, singleDirectFinger: contact.singleDirectFinger,
                              in: contact.context(page)) {
         case .open(let destination):
@@ -135,6 +161,10 @@ final class NotebookRoutes {
 
     private func send(_ request: Request, from source: Location) async -> Result {
         guard available, let owner, owner.committedLocation == source else { return .ignored }
+        if retired.contains(source.visit) {
+            needsRecovery = true
+            return .reconcile
+        }
         if case .page(let page) = source, !page.valid { return .refused }
         interrupt()
         let turn = epoch
@@ -146,7 +176,10 @@ final class NotebookRoutes {
             }
             if case .refused = reply, owner.committedLocation == source { return .refused }
             if turn == epoch, !Task.isCancelled, let live = owner.committedLocation,
-               confirms(reply, for: request, at: live) { return .selected }
+               !retired.contains(live.visit), confirms(reply, for: request, at: live) {
+                retired.insert(source.visit)
+                return .selected
+            }
         } catch {
             // A write may already have taken effect. Never reissue an append.
         }

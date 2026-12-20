@@ -8,8 +8,10 @@ compiler=${CONTRACT_BIN:-"$EXACT_ROOT/target/debug/contract"}
 test "$(git -C "$EXACT_ROOT" rev-parse HEAD)" = 26396c4acb2ac22328b0f72f84af28f460e73c75
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
-cp app.json toolbar.contract saved-library.contract "$d/"
-{ echo 'use SavedLibrary, SavedShelf from "./saved-library.contract"'; cat app.contract; } > "$d/app.contract"
+cp app.json ./*.contract "$d/"
+if ! grep -q 'from "./saved-library.contract"' app.contract; then
+  { echo 'use SavedLibrary, SavedShelf from "./saved-library.contract"'; cat app.contract; } > "$d/app.contract"
+fi
 "$compiler" build "$d/app.contract" --stdin --json --errors-only -o "$d/checked.plan" < "$d/app.contract"
 test -s "$d/checked.plan"
 echo "PASS primary entry imports SavedLibrary"
