@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+d=$(mktemp -d)
+trap 'rm -rf -- "$d"' EXIT
+store=Storage/Sources/FolioStorage/PageStore.swift
+extra=()
+if [[ $(uname -s) == Linux ]]; then
+  sed 's/^import Darwin$/import Glibc/' "$store" > "$d/PageStore.swift"
+  store="$d/PageStore.swift"
+else
+  extra=(-Xfrontend -import-module -Xfrontend CoreGraphics)
+fi
+for mode in -Onone -O; do
+  echo "Navigation $mode"
+  swiftc -j 1 -swift-version 5 -warnings-as-errors "$mode" -module-cache-path "$d/cache" "${extra[@]}" \
+    "$store" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
+    Navigation/*.swift Navigation/Tests/RoutesCheck.swift -o "$d/check"
+  "$d/check" seed "$d/$mode"
+  "$d/check" reopen "$d/$mode"
+done
