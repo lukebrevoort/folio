@@ -4,6 +4,12 @@ export const grants = '';
 
 const offline = (error: string): Result<'writingState'> => ({
   ready: false,
+  inLibrary: false,
+  swipeAvailable: false,
+  shelf: { visit: '', items: [], positions: [], recent: null },
+  book: '',
+  visit: '',
+  revision: '',
   canvasMounted: false,
   visibleStrokeCount: 0,
   error,
@@ -16,7 +22,12 @@ const offline = (error: string): Result<'writingState'> => ({
   canRedo: false,
 });
 
-const operations = new Set(['newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
+const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
+
+const uuid = (id: string) => typeof id === 'string' &&
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);
+const version = (id: string) => typeof id === 'string' && /^(0|[1-9]\d{0,19})$/.test(id) &&
+  (id.length < 20 || id <= '18446744073709551615');
 
 export const sources: Sources = {
   async writingState([platform], _store, _storage, native) {
@@ -29,11 +40,17 @@ export const sources: Sources = {
       return offline('Couldn’t open the notebook.');
     }
   },
-  async write([op, page, color, width, custom, recents], _store, _storage, native) {
+  async write([op, page, color, width, custom, recents, book, visit, source, revision, folder], _store, _storage, native) {
     if (!native?.available || !operations.has(op)) return { ok: false, error: 'Writing action is unavailable.' };
-    const request = op === 'saveTool'
-      ? { op, page, tool: { color, width, custom, recents } }
-      : { op, page };
+    // Never turn an absent folder into root or infer an owner from a page.
+    const scopeOK = op === 'openNotebook'
+      ? source === '' && revision === '' && (folder === '' || uuid(folder))
+      : folder === '' && uuid(source) && version(revision) && (op === 'openPage' || source === page);
+    if (!scopeOK || !uuid(book) || !uuid(visit) || !uuid(page)) {
+      return { ok: false, error: 'That notebook or page is unavailable.' };
+    }
+    const scope = { op, page, book, visit, source, revision, folder };
+    const request = op === 'saveTool' ? { ...scope, tool: { color, width, custom, recents } } : scope;
     try {
       const result = await native.later(request);
       return result.ok === true

@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 UDID = "00000000-1111222233334444"
 DEMO = "com.lukebrevoort.folio.ipaddemo"
 PIN = "26396c4acb2ac22328b0f72f84af28f460e73c75"
-FILES = ("app.contract", "toolbar.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
+FILES = ("app.contract", "saved-library.contract", "Navigation/NotebookRoutes.swift",
+         "Navigation/OriginalPageTurns.swift", "Navigation/SavedShelf.swift", "Navigation/WriterNavigation.swift",
+         "Viewport/PaperViewport.swift", "Viewport/PageSwipe.swift", "toolbar.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
          "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
          "Storage/Sources/FolioStorage/PageStore.swift")
 
@@ -144,9 +146,11 @@ exec "$PY" "$@"
         expected["app"]["name"]=expected["name"]="Folio Demo"
         self.assertEqual(json.loads(config.read_text()),expected)
         self.assertEqual((d/"app.json").read_bytes(),(ROOT/"app.json").read_bytes())
+        self.assertEqual({p.name for p in (stage/"modules/apple").iterdir()},
+                         {Path(rel).name for rel in FILES if rel.endswith(".swift")})
         for rel in FILES:
             if rel != "app.json":
-                dst="modules/apple/PageStore.swift" if rel.startswith("Storage/") else rel
+                dst="modules/apple/"+Path(rel).name if rel.endswith(".swift") else rel
                 self.assertEqual((stage/dst).read_bytes(),(ROOT/rel).read_bytes())
 
     def test_helper_refuses_the_repository_as_a_device_stage(self):

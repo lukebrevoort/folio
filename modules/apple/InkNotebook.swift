@@ -56,6 +56,7 @@ final class InkNotebook {
     private var index: Index
     private let writeIndex: (Data, URL) throws -> Void
     var active: UUID? { index.active }
+    var firstPageID: UUID? { index.order.first }
 
     init(directory: URL, writeIndex: @escaping (Data, URL) throws -> Void = {
         try $0.write(to: $1, options: .atomic)
