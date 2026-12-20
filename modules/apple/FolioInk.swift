@@ -111,6 +111,9 @@ final class FolioInkModule: ExactModule {
             frame = lasso?.frame(in: book, canvas: target.canvas, viewport: target.viewport) ?? .unavailable
         }
         state["selection"] = frame.reply
+        state["fingerMode"] = surface?.fingerMode ?? ""
+        let idle = !closed && !lassoBusy && inputLocks == 0 && savingPage == nil && !navigation.routes.busy
+        state["fingerTicket"] = idle ? surface?.fingerTicket ?? "" : ""
         reply.send(state)
     }
 
@@ -179,12 +182,33 @@ final class FolioInkModule: ExactModule {
                 reply.send(["ok": false, "error": "Finish the selection change and try again."])
                 return
             }
+            if request["op"] as? String == "fingerInput" {
+                // Main-actor only, no queue hop, no paint, capture or save.
+                guard !closed, inputLocks == 0, savingPage == nil, let navigation,
+                      let command = WriterCommand(request), navigation.accepts(command),
+                      case .page? = navigation.committedLocation, let surface,
+                      let mode = request["mode"] as? String, let ticket = request["ticket"] as? String,
+                      surface.switchFinger(to: mode, ticket: ticket) else {
+                    reply.send(["ok": false, "error": "Finger input could not be changed."])
+                    return
+                }
+                changed()
+                reply.send(["ok": true, "error": ""])
+                return
+            }
+            if surface?.fingerMode == "swipe",
+               let op = request["op"] as? String,
+               ["lasso", "openPage", "newPage", "returnToLibrary", "saveTool", "undo", "redo"].contains(op) {
+                reply.send(["ok": false, "error": "Tap Draw before using the writing tools."])
+                return
+            }
             if request["op"] as? String == "lasso" {
                 dispatchLasso(request, reply: reply)
                 return
             }
             guard !closed, inputLocks == 0, let command = WriterCommand(request), let navigation,
-                  navigation.accepts(command), command.op != "newPage" || surface?.supportsTurns == false,
+                  navigation.accepts(command), command.op != "newPage" ||
+                    (surface?.supportsTurns == false && surface?.fingerMode == ""),
                   command.op == "openNotebook" || command.op == "retry" || surface?.canvasMounted == true else {
                 reply.send(["ok": false, "error": "That notebook or page is no longer available."])
                 return
@@ -420,15 +444,75 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
     private var paperBounds = CGRect.zero
 
-    // The Simulator writer deliberately accepts finger ink. Do not steal
-    // horizontal strokes from it or report a swipe capability on that host.
+    // Populated only by the Simulator branch of install(). This is a
+    // property of one live canvas, never a persisted drawing preference.
+    private weak var previewTurn: DirectTurn?
+    private var fingerGeneration = UUID()
+    var fingerMode: String {
+        guard let turn = previewTurn, turn.view === canvas else { return "" }
+        return turn.isEnabled ? "swipe" : "draw"
+    }
+
+    var fingerTicket: String {
+        guard let turn = previewTurn, let canvas, turn.view === canvas, !turn.tracking,
+              canvasMounted, canvas.isUserInteractionEnabled, allowsTransition, !toolNeedsUpdate,
+              style["inkTool"] != "lasso", !(canvas.tool is PKLassoTool),
+              !canvas.isDragging, !canvas.isDecelerating, !canvas.isZooming, !canvas.isZoomBouncing,
+              turn.numberOfTouches == 0, canvas.drawingGestureRecognizer.numberOfTouches == 0,
+              canvas.drawingGestureRecognizer.isEnabled != turn.isEnabled,
+              canvas.drawingPolicy == (turn.isEnabled ? .pencilOnly : .anyInput),
+              let pageID, let page = module.selected(pageID), !page.pending else { return "" }
+        return fingerGeneration.uuidString
+    }
+
+    private func invalidateFinger() {
+        guard previewTurn != nil else { return }
+        fingerGeneration = UUID()
+        module.canvasChanged()
+    }
+
+    // Cancel the current turn and close admission to new touches until a
+    // matching projection arrives. Keep the actual drawing and its owner.
+    private func rejectPreviewBinding() {
+        guard let previewTurn else { return }
+        requestedID = nil
+        previewTurn.cancelIfTracking()
+        module.interruptTurn(self)
+        fingerGeneration = UUID()
+    }
+
+    func switchFinger(to mode: String, ticket: String) -> Bool {
+        guard !ticket.isEmpty, ticket == fingerTicket, let turn = previewTurn, let canvas,
+              mode == (turn.isEnabled ? "draw" : "swipe"),
+              let pageID, let page = module.selected(pageID),
+              let saved = try? decodeDrawing(page.archive), canvas.drawing == saved else { return false }
+        module.interruptTurn(self)
+        fingerGeneration = UUID()
+        if mode == "swipe" {
+            canvas.drawingPolicy = .pencilOnly
+            canvas.drawingGestureRecognizer.isEnabled = false
+            if canvas.drawingPolicy == .pencilOnly && !canvas.drawingGestureRecognizer.isEnabled {
+                turn.isEnabled = true
+                if turn.isEnabled { return true }
+            }
+        }
+        // A failed switch to Swipe also restores the original drawing policy.
+        turn.isEnabled = false
+        canvas.drawingPolicy = .anyInput
+        canvas.drawingGestureRecognizer.isEnabled = true
+        return mode == "draw" && canvas.drawingPolicy == .anyInput && canvas.drawingGestureRecognizer.isEnabled
+    }
+
+    // Never admit a page turn while the same finger can also draw.
     var supportsTurns: Bool {
         guard let canvas, canvas.drawingPolicy == .pencilOnly else { return false }
+        if previewTurn != nil && !canvasMounted { return false }
         return canvas.gestureRecognizers?.contains { $0 is DirectTurn && $0.isEnabled } == true
     }
 
     func fittedViewport(_ id: UUID) -> PaperViewport? {
         guard supportsTurns, canvasMounted, id == pageID, let canvas,
+              previewTurn == nil || (fingerMode == "swipe" && !canvas.drawingGestureRecognizer.isEnabled),
               style["inkTool"] != "lasso", !(canvas.tool is PKLassoTool),
               canvas.bounds.size == bounds.size, canvas.zoomScale == 1,
               canvas.contentOffset == .zero, canvas.contentSize.width <= canvas.bounds.width,
@@ -459,6 +543,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         private weak var owner: InkSurface?
         private weak var finger: UITouch?
         private var held: NotebookRoutes.Swipe.Token?
+        var tracking: Bool { held != nil || finger != nil }
 
         init(owner: InkSurface) {
             self.owner = owner
@@ -473,10 +558,17 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 
         private func cancelTurn() {
-            if let owner { owner.module.interruptTurn(owner) }
+            if let owner, view === owner.canvas {
+                owner.module.interruptTurn(owner)
+                if tracking { owner.invalidateFinger() }
+            }
             finger = nil
             held = nil
             state = .failed
+        }
+
+        func cancelIfTracking() {
+            if tracking { cancelTurn() }
         }
 
         private func onlyFinger(_ touches: Set<UITouch>, _ event: UIEvent) -> UITouch? {
@@ -493,6 +585,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             }
             finger = touch
             held = token
+            owner.invalidateFinger()
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -509,12 +602,16 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             self.finger = nil
             state = .failed
             owner.module.finishTurn(owner, token, at: point)
+            owner.invalidateFinger()
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { cancelTurn() }
 
         override func reset() {
-            if held != nil, let owner { owner.module.interruptTurn(owner) }
+            if held != nil, let owner, view === owner.canvas {
+                owner.module.interruptTurn(owner)
+                owner.invalidateFinger()
+            }
             finger = nil
             held = nil
             super.reset()
@@ -553,6 +650,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         module.interruptTurn(self)
+        invalidateFinger()
         reportMountIfChanged()
     }
 
@@ -618,18 +716,26 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         let nextBook = props["bookId"].flatMap(UUID.init(uuidString:))
         let nextVisit = props["visitId"].flatMap(UUID.init(uuidString:))
         guard module.owns(book: nextBook, visit: nextVisit) else {
+            rejectPreviewBinding()
             updateInput()
             return
         }
         let reactivated = nextVisit != visit
         requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
         guard let requestedID, let snapshot = module.selected(requestedID) else {
+            rejectPreviewBinding()
             updateInput()
             return
         }
 
         let nextStyle = props.filter { ["inkTool", "penColor", "penWidth"].contains($0.key) }
         if style != nextStyle {
+            if !reactivated, requestedID == pageID, fingerMode == "swipe" {
+                rejectPreviewBinding()
+                updateInput()
+                return
+            }
+            invalidateFinger()
             let replacement = try Self.makeTool(nextStyle)
             module.interruptTurn(self)
             tool = replacement
@@ -705,6 +811,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private func disconnectCanvas() {
         module.interruptTurn(self)
         let old = canvas
+        previewTurn = nil
         lastLassoRender = nil
         canvas = nil
         erase = nil
@@ -724,6 +831,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         next.backgroundColor = .clear
         #if targetEnvironment(simulator)
         next.drawingPolicy = .anyInput
+        let turn = DirectTurn(owner: self)
+        turn.isEnabled = false
+        next.addGestureRecognizer(turn)
+        previewTurn = turn
+        fingerGeneration = UUID()
         #else
         next.drawingPolicy = .pencilOnly
         next.addGestureRecognizer(DirectTurn(owner: self))
@@ -743,7 +855,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        guard canvasView === canvas, !usingTool, !(canvasView.tool is PKLassoTool) else { return }
+        guard canvasView === canvas, !usingTool, !(canvasView.tool is PKLassoTool), fingerMode != "swipe" else { return }
+        invalidateFinger()
         if lastLassoRender != nil {
             guard !retired, canvasMounted, canvasView.isUserInteractionEnabled,
                   let pageID, module.acceptsInk(on: pageID) else { return }
@@ -790,6 +903,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             guard let self, self.settleGeneration == generation, !self.usingTool else { return }
             self.capture()
             self.settling = false
+            self.invalidateFinger()
             self.reportMountIfChanged()
         }
     }

@@ -8,6 +8,8 @@ const offline = (error: string): Result<'writingState'> => ({
   selection: unavailableSelection,
   inLibrary: false,
   swipeAvailable: false,
+  fingerMode: '',
+  fingerTicket: '',
   shelf: { visit: '', items: [], positions: [], recent: null },
   book: '',
   visit: '',
@@ -28,6 +30,19 @@ const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openP
 
 export const sources: Sources = {
   lasso,
+  async fingerInput(args, _store, _storage, native) {
+    const [mode, ticket, page, book, visit, revision] = args;
+    const denied = { ok: false, error: 'Finish the current gesture before switching input.' };
+    if (!native?.available || args.length !== 6 || (mode !== 'draw' && mode !== 'swipe') ||
+        !uuid(ticket) || !uuid(page) || !uuid(book) || !uuid(visit) || !version(revision)) return denied;
+    try {
+      const result = await native.later({ op: 'fingerInput', mode, ticket, page, book, visit,
+        revision, source: page, folder: '' });
+      return result.ok === true ? { ok: true, error: '' } : denied;
+    } catch {
+      return denied;
+    }
+  },
   async writingState([platform], _store, _storage, native) {
     if (platform !== 'ios' || !native?.available) return offline('Writing is unavailable on this host.');
     native.watch('writing');

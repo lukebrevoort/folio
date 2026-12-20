@@ -7,6 +7,7 @@
     // Retain the real instance and its original delegate independently of
     // the web host to simulate events already enqueued at retirement.
     private var held: (view: ExactNativeInstance, canvas: PKCanvasView, delegate: any PKCanvasViewDelegate)?
+    private var finger: (recognizer: UIGestureRecognizer, touch: UITouch)?
 
     static func main() async throws {
         let tmp = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -55,6 +56,46 @@
         case "inspect":
             return ["drawing": canvas.map { $0.drawing.strokes.map { Int($0.ink)! } } ?? [],
                     "input": canvas?.isUserInteractionEnabled == true]
+        case "inputOwners":
+            guard let canvas, let gestures = canvas.gestureRecognizers else { return ["ok": false] }
+            return ["same": held?.canvas === canvas, "count": gestures.count,
+                    "turn": gestures.first?.isEnabled == true, "draw": canvas.drawingGestureRecognizer.isEnabled,
+                    "anyInput": canvas.drawingPolicy == .anyInput, "enabled": canvas.isUserInteractionEnabled]
+        case "strokeBarriers":
+            guard let canvas, let delegate = canvas.delegate,
+                  let packet = request["packet"] as? Message else { return ["ok": false] }
+            func available(_ during: String) -> Bool {
+                var state: Message?, reply: Message?
+                module.later(["op": "state"], reply: ExactReply { state = $0 })
+                module.later(packet, reply: ExactReply { reply = $0 })
+                precondition(state != nil && reply != nil, "unexpected queue hop at " + during)
+                return state?["fingerTicket"] as? String != "" || reply?["ok"] as? Bool != false
+            }
+            canvas.drawingGestureRecognizer.numberOfTouches = 1
+            let touching = available("touch")
+            canvas.drawingGestureRecognizer.numberOfTouches = 0
+            delegate.canvasViewDidBeginUsingTool(canvas)
+            let using = available("begin")
+            delegate.canvasViewDidEndUsingTool(canvas)
+            let settling = available("end")
+            await module.drainFixtureQueue()
+            return ["touching": touching, "using": using, "settling": settling]
+        case "reportStroke":
+            guard let canvas, let delegate = canvas.delegate else { return ["ok": false] }
+            delegate.canvasViewDrawingDidChange(canvas)
+        case "holdTurn":
+            guard finger == nil, let g = canvas?.gestureRecognizers?.first, g.isEnabled else { return ["ok": false] }
+            let touch = UITouch()
+            g.touchesBegan([touch], with: UIEvent(allTouches: [touch]))
+            finger = (g, touch)
+        case "releaseTurn":
+            guard let (g, touch) = finger else { return ["ok": false] }
+            let event = UIEvent(allTouches: [touch])
+            touch.point.x -= 100
+            if request["cancel"] as? Bool == true { g.touchesCancelled([touch], with: event) }
+            g.touchesEnded([touch], with: event)
+            g.reset()
+            finger = nil
         case "geometry":
             guard let canvas, let id = request["page"] as? String,
                   let page = UUID(uuidString: id), currentProps["pageId"] == id else { return ["ok": false] }
@@ -67,7 +108,8 @@
             return ["page": stored.id.uuidString, "revision": String(stored.revision),
                     "live": marks(canvas.drawing.strokes), "saved": marks(try Marks.read(stored.ink))]
         case "stroke":
-            guard let canvas, canvas.isUserInteractionEnabled, let delegate = canvas.delegate else {
+            guard let canvas, canvas.isUserInteractionEnabled, canvas.drawingGestureRecognizer.isEnabled,
+                  let delegate = canvas.delegate else {
                 return ["ok": false]
             }
             delegate.canvasViewDidBeginUsingTool(canvas)
@@ -98,6 +140,7 @@
 
     func swipe(_ canvas: PKCanvasView, _ mode: String) {
         let gesture = canvas.gestureRecognizers!.first!
+        guard gesture.isEnabled else { return }
         let touch = UITouch()
         let event = UIEvent(allTouches: [touch])
         if mode == "pencil" { touch.type = .pencil }

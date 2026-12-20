@@ -12,6 +12,7 @@ struct UIEvent { var allTouches: Set<UITouch>? }
     enum State { case possible, failed }
     weak var view: UIView?
     var state = State.possible
+    var numberOfTouches = 0
     var cancelsTouchesInView = true, delaysTouchesBegan = true, delaysTouchesEnded = true
     var requiresExclusiveTouchType = true, isEnabled = true
     init(target: Any?, action: Any?) {}
