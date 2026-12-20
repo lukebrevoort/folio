@@ -43,3 +43,9 @@ swiftc -j 1 -swift-version 5 -warnings-as-errors -Onone -module-cache-path "$d/c
 ```
 
 Expect six PASS lines. A late save acknowledgment may persist the source ink but cannot revive a canceled swipe. Only a fresh fitted swipe creates a blank. A new writer reopens the synthetic notebook in the same process. The fixture supplies contact and interruption signals. Native input and catalog integration require separate checks.
+
+### Replay a receipt after returning to the same page
+
+Use `"$d/check" previous-visit "$d"` with the host binary above and a fresh output directory. The regular `seed` run also includes this pair. Both cases cancel a held swipe, finish saving Page 2, select Page 1 and return to Page 2. A second swipe waits for a new save. A further contact during that save cannot start a turn.
+
+Expect two PASS lines. Both cases store the new edit. Returning the first visit's receipt must leave Page 2 selected without reserving a page until a fresh swipe. Returning the current receipt must allow the waiting swipe itself to complete. Each case reopens the same synthetic notebook with a new writer, checking order, the unchanged neighbor, the latest source and one selected blank at revisions 1/2/0. This checks callback ordering without measuring touch timing.
