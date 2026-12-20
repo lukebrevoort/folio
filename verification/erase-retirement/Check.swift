@@ -101,6 +101,8 @@ private struct Check {
             callback.canvasViewDrawingDidChange(old)
         }
         var current = first
+        let postLift = ["after", "silent", "drained", "restoreRetry", "corrected", "freshPen",
+                        "handoff", "liftDetach", "liftReplace", "nextErase"].contains(order)
         let penDeparture = ["pen", "penSwitch", "penPage"].contains(order)
         if penDeparture {
             callback.canvasViewDidBeginUsingTool(old)
@@ -138,6 +140,64 @@ private struct Check {
                 await action("undo", id, accepted: false)
             }
             switch order {
+            case _ where postLift:
+                partialErase()
+                callback.canvasViewDidEndUsingTool(old)
+                if order == "liftDetach" {
+                    first.destroy()
+                    break
+                }
+                if order == "liftReplace" {
+                    current = try mount(id)
+                    first.destroy()
+                    break
+                }
+                if !["after", "silent"].contains(order) {
+                    try await expect(id, first, [20], 5, redo: false)
+                }
+                if order == "corrected" {
+                    old.drawing.strokes = []
+                    callback.canvasViewDrawingDidChange(old)
+                    try await expect(id, first, [], 6, redo: false)
+                }
+                if order == "nextErase" {
+                    callback.canvasViewDidBeginUsingTool(old)
+                    old.drawing.strokes = []
+                    callback.canvasViewDidEndUsingTool(old)
+                    try await expect(id, first, [], 6, redo: false)
+                    await action("undo", id)
+                    try await expect(id, first, [20], 7, redo: true)
+                    await action("undo", id)
+                    try await expect(id, first, original, 8, redo: true)
+                    break
+                }
+                old.drawing.strokes = original
+                if order == "handoff" {
+                    current = try mount(id)
+                    first.destroy()
+                    old.drawing.strokes = [88]
+                    callback.canvasViewDrawingDidChange(old)
+                } else if order == "restoreRetry" {
+                    let pages = root.appendingPathComponent("folio-pages")
+                    let held = root.appendingPathComponent("held")
+                    try FileManager.default.moveItem(at: pages, to: held)
+                    try Data().write(to: pages)
+                    callback.canvasViewDrawingDidChange(old)
+                    await action("barrier", id, accepted: false)
+                    let failed = await send("state")
+                    precondition(failed["failed"] as? Bool == true && failed["canRedo"] as? Bool == true)
+                    await action("openPage", neighbor, accepted: false)
+                    try FileManager.default.removeItem(at: pages)
+                    try FileManager.default.moveItem(at: held, to: pages)
+                    await action("retry", id)
+                } else if order != "silent" {
+                    callback.canvasViewDrawingDidChange(old)
+                }
+                if order == "freshPen" {
+                    try await expect(id, first, original, 4, redo: true)
+                    try first.setProps(["pageId": id, "inkTool": "pen"])
+                    write(first, [10, 20, 40])
+                }
             case "completed", "restored":
                 do {
                     _ = try mount(id, tool: "invalid")
@@ -201,13 +261,17 @@ private struct Check {
             default: fatalError("unknown order")
             }
         }
-        if ["detach", "pen", "penSwitch"].contains(order) {
+        if ["detach", "pen", "penSwitch", "liftDetach"].contains(order) {
             // Drain any final write before creating the next owner.
             await action("barrier", id, accepted: false)
             current = try mount(id)
         }
-        if order == "completed" || penDeparture || order == "delayed" {
-            let result: [UInt8] = order == "completed" ? [20] : (penDeparture ? [10, 20, 40] : future)
+        let didErase = ["completed", "liftDetach", "liftReplace"].contains(order)
+        if order == "nextErase" {
+            await action("redo", id)
+            try await expect(id, current, [20], 9, redo: true)
+        } else if didErase || penDeparture || order == "freshPen" || order == "delayed" {
+            let result: [UInt8] = didErase ? [20] : (order == "delayed" ? future : [10, 20, 40])
             try await expect(id, current, result, 5, redo: false)
             await action("undo", id)
             try await expect(id, current, original, 6, redo: true)
@@ -221,10 +285,19 @@ private struct Check {
                 precondition(canvas(current) !== old && canvas(current).delegate != nil)
             }
             await action("retry", id, accepted: false)
-            await action("redo", id)
-            try await expect(id, current, future, 5, redo: false)
-            await action("undo", id)
-            try await expect(id, current, original, 6, redo: true)
+            if postLift {
+                await action("undo", id)
+                try await expect(id, current, [10], 5, redo: true)
+                await action("redo", id)
+                try await expect(id, current, original, 6, redo: true)
+                await action("redo", id)
+                try await expect(id, current, future, 7, redo: false)
+            } else {
+                await action("redo", id)
+                try await expect(id, current, future, 5, redo: false)
+                await action("undo", id)
+                try await expect(id, current, original, 6, redo: true)
+            }
         }
         if ["delayed", "interrupted", "detach", "lateBegin"].contains(order) {
             precondition(!old.isUserInteractionEnabled && old.delegate == nil)
