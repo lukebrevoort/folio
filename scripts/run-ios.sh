@@ -39,9 +39,9 @@ else
   stage="$root/.exact/folio-ios"
 fi
 mkdir -p "$stage/modules/apple" "$stage/assets"
-cp "$root/"{app.contract,toolbar.contract,saved-library.contract,app.json,app.ts} "$stage/"
+cp "$root/"{app.contract,toolbar.contract,saved-library.contract,lasso.contract,app.json,app.ts,lasso.ts} "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
-cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift} "$stage/modules/apple/"
+cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift,InkLasso.swift,LassoGeometry.swift} "$stage/modules/apple/"
 cp "$root/Navigation/"{NotebookRoutes,OriginalPageTurns,SavedShelf,WriterNavigation}.swift "$stage/modules/apple/"
 cp "$root/Viewport/"{PageSwipe,PaperViewport}.swift "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"

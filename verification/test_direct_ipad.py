@@ -16,6 +16,7 @@ FILES = ("app.contract", "saved-library.contract", "Navigation/NotebookRoutes.sw
          "Navigation/OriginalPageTurns.swift", "Navigation/SavedShelf.swift", "Navigation/WriterNavigation.swift",
          "Viewport/PaperViewport.swift", "Viewport/PageSwipe.swift", "toolbar.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
          "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
+         "lasso.contract", "lasso.ts", "modules/apple/InkLasso.swift", "modules/apple/LassoGeometry.swift",
          "Storage/Sources/FolioStorage/PageStore.swift")
 
 

@@ -1,9 +1,11 @@
+import { lasso, unavailableSelection, uuid, version } from './lasso.ts';
 import type { Answer, Result, Sources } from './app.contract.d.ts';
 
 export const grants = '';
 
 const offline = (error: string): Result<'writingState'> => ({
   ready: false,
+  selection: unavailableSelection,
   inLibrary: false,
   swipeAvailable: false,
   shelf: { visit: '', items: [], positions: [], recent: null },
@@ -24,12 +26,8 @@ const offline = (error: string): Result<'writingState'> => ({
 
 const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
 
-const uuid = (id: string) => typeof id === 'string' &&
-  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);
-const version = (id: string) => typeof id === 'string' && /^(0|[1-9]\d{0,19})$/.test(id) &&
-  (id.length < 20 || id <= '18446744073709551615');
-
 export const sources: Sources = {
+  lasso,
   async writingState([platform], _store, _storage, native) {
     if (platform !== 'ios' || !native?.available) return offline('Writing is unavailable on this host.');
     native.watch('writing');

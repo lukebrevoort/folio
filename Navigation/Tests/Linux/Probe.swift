@@ -1,17 +1,6 @@
-
-// Test-only extension concatenated with the actual module, after the last
-// production declaration. Nothing here is staged in an app.
-private extension FolioInkModule {
-    @MainActor func drainFixtureQueue() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
-        await tail?.value
-    }
-}
-
 @main @MainActor private struct Probe {
-    private let module = FolioInkModule()
+    private let module = FolioInkModule(context: ExactModuleContext(
+        URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)))
     private var instance: ExactNativeInstance?
     private var currentProps = [String: String]()
     private var canvas: PKCanvasView? { instance?.view.subviews.last as? PKCanvasView }
@@ -26,7 +15,7 @@ private extension FolioInkModule {
         while let line = await Task.detached(operation: { readLine() }).value {
             let request = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
             let answer = try await probe.run(request)
-            let data = try JSONSerialization.data(withJSONObject: ["response": answer, "notices": probe.module.context.notices])
+            let data = try JSONSerialization.data(withJSONObject: ["response": answer, "notices": probe.module.context.changes])
             FileHandle.standardOutput.write(data + Data([10]))
         }
         probe.instance?.destroy()
@@ -53,7 +42,7 @@ private extension FolioInkModule {
             instance = try type(of: module).views["folio-ink"]!.make(module, currentProps)
         case "late":
             guard let old = held, old.view !== instance, !old.canvas.isUserInteractionEnabled else { return ["ok": false] }
-            old.canvas.drawing.strokes.append(99)
+            old.canvas.drawing.strokes.append(Mark("99", 99, 99))
             if request["destroy"] as? Bool == true {
                 old.view.destroy()
                 held = nil
@@ -62,16 +51,30 @@ private extension FolioInkModule {
             }
         case "unreported":
             guard let canvas, canvas.isUserInteractionEnabled else { return ["ok": false] }
-            canvas.drawing.strokes.append(69)
+            canvas.drawing.strokes.append(Mark("69", 69, 69))
         case "inspect":
-            return ["drawing": canvas.map { Array($0.drawing.strokes) } ?? [],
+            return ["drawing": canvas.map { $0.drawing.strokes.map { Int($0.ink)! } } ?? [],
                     "input": canvas?.isUserInteractionEnabled == true]
+        case "geometry":
+            guard let canvas, let id = request["page"] as? String,
+                  let page = UUID(uuidString: id), currentProps["pageId"] == id else { return ["ok": false] }
+            let file = module.context.data.appendingPathComponent("folio-pages/\(page.uuidString).folio-page")
+            let stored = try PropertyListDecoder().decode(StoredPage.self, from: Data(contentsOf: file))
+            func marks(_ drawing: [Mark]) -> [[Double]] {
+                drawing.map { [Double($0.ink)!, Double($0.box.minX), Double($0.box.minY),
+                               Double($0.box.width), Double($0.box.height)] }
+            }
+            return ["page": stored.id.uuidString, "revision": String(stored.revision),
+                    "live": marks(canvas.drawing.strokes), "saved": marks(try Marks.read(stored.ink))]
         case "stroke":
             guard let canvas, canvas.isUserInteractionEnabled, let delegate = canvas.delegate else {
                 return ["ok": false]
             }
             delegate.canvasViewDidBeginUsingTool(canvas)
-            canvas.drawing.strokes.append(request["value"] as! UInt8)
+            let value = request["value"] as! Int
+            canvas.drawing.strokes.append(Mark(String(value),
+                CGFloat(request["x"] as? Double ?? 50), CGFloat(request["y"] as? Double ?? 50),
+                CGFloat(request["width"] as? Double ?? 4)))
             delegate.canvasViewDrawingDidChange(canvas)
             delegate.canvasViewDidEndUsingTool(canvas)
             if request["immediate"] as? Bool == true { swipe(canvas, "left") }

@@ -1,0 +1,142 @@
+import Foundation
+
+// Linux test host only. Compile the production module and surface bodies
+// against value-only view doubles. No native hit testing or PencilKit proof.
+typealias Message = [String: Any]
+final class ExactModuleContext {
+    let data: URL
+    var changes = 0
+    init(_ data: URL) { self.data = data }
+    func changed(_ name: String) {
+        precondition(name == "writing")
+        changes += 1
+    }
+}
+
+final class ExactReply {
+    let resolve: (Message) -> Void
+    init(_ resolve: @escaping (Message) -> Void) { self.resolve = resolve }
+    func send(_ value: Message) {
+        precondition(JSONSerialization.isValidJSONObject(value))
+        resolve(value)
+    }
+    func fail(_ reason: String) { send(["ok": false, "error": reason]) }
+}
+
+class ExactModule {
+    class var views: [String: ExactNativeFactory] { [:] }
+    let context: ExactModuleContext
+    required init(context: ExactModuleContext) { self.context = context }
+    func later(_ request: Message, reply: ExactReply) { fatalError() }
+    func destroy() {}
+}
+
+struct ExactNativeFactory {
+    let make: (ExactModule, [String: String]) throws -> ExactNativeInstance
+    init<M: ExactModule>(for: M.Type, _ f: @escaping (M, [String: String], ExactNativeEvents) throws -> ExactNativeInstance) {
+        make = { try f($0 as! M, $1, ExactNativeEvents()) }
+    }
+}
+struct ExactNativeEvents {}
+struct ExactNativeRefusal: Error {
+    let reason: String
+    init(_ reason: String) { self.reason = reason }
+}
+typealias ExactNativeView = UIView
+class ExactNativeInstance {
+    init(events: ExactNativeEvents) {}
+    var view: ExactNativeView { fatalError() }
+    func setProps(_ props: [String: String]) throws {}
+    func destroy() {}
+}
+
+struct UIColor {
+    init(red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 1) {}
+    static let black = UIColor(), clear = UIColor(alpha: 0)
+}
+struct UndoManager {}
+@MainActor class UIView {
+    enum Resize { case flexibleWidth, flexibleHeight }
+    var autoresizingMask: [Resize] = []
+    var backgroundColor = UIColor.clear
+    var bounds: CGRect
+    var isHidden = false
+    var isUserInteractionEnabled = true
+    var window: Bool?
+    var subviews: [UIView] = []
+    weak var parent: UIView?
+    var gestureRecognizers: [UIGestureRecognizer]? = []
+    func addGestureRecognizer(_ gesture: UIGestureRecognizer) {
+        gesture.view = self
+        gestureRecognizers?.append(gesture)
+    }
+    init(frame: CGRect) {
+        bounds = frame
+        #if NAVIGATION_TEST
+        if frame == .zero { bounds.size = CGSize(width: 800, height: 900) }
+        window = true
+        #endif
+    }
+    required init?(coder: NSCoder) { nil }
+    func didMoveToWindow() {}
+    func layoutSubviews() {}
+    func addSubview(_ v: UIView) {
+        v.parent = self
+        v.window = window
+        subviews.append(v)
+    }
+    func removeFromSuperview() {
+        window = nil
+        parent?.subviews.removeAll { $0 === self }
+    }
+    func resignFirstResponder() {}
+    var undoManager: UndoManager? { nil }
+}
+protocol PKTool {}
+struct PKInkingTool: PKTool {
+    enum InkType {
+        case pen, marker
+        var validWidthRange: ClosedRange<CGFloat> { 0.5...12 }
+    }
+    init(_ ink: InkType, color: UIColor, width: CGFloat) {}
+}
+struct PKEraserTool: PKTool {
+    enum Kind { case vector }
+    init(_ kind: Kind) {}
+}
+struct PKLassoTool: PKTool {}
+struct PKDrawing: Equatable {
+    var strokes: [Mark] = []
+    init() {}
+    init(data: Data) throws { strokes = try Marks.read(data) }
+    func dataRepresentation() -> Data { try! Marks.write(strokes) }
+}
+typealias PencilLasso = InkLasso<Marks>
+@MainActor protocol PKCanvasViewDelegate: AnyObject {
+    func canvasViewDidBeginUsingTool(_ view: PKCanvasView)
+    func canvasViewDidEndUsingTool(_ view: PKCanvasView)
+    func canvasViewDrawingDidChange(_ view: PKCanvasView)
+}
+@MainActor class UIScrollView: UIView {
+    var contentSize = CGSize.zero, adjustedContentInset = CGPoint.zero
+    var isZooming = false, isZoomBouncing = false, isDecelerating = false, isDragging = false
+    #if NAVIGATION_TEST
+    var contentOffset = CGPoint.zero
+    var zoomScale: CGFloat = 1
+    #else
+    var contentOffset = CGPoint(x: 10, y: 20)
+    var zoomScale: CGFloat = 2
+    #endif
+}
+@MainActor class PKCanvasView: UIScrollView {
+    enum Policy { case pencilOnly, anyInput }
+    weak var delegate: PKCanvasViewDelegate?
+    var tool: any PKTool = PKInkingTool(.pen, color: .black, width: 3)
+    var drawingPolicy: Policy = .pencilOnly
+    #if NAVIGATION_TEST
+    // Navigation controls notification explicitly, including a pending final sample.
+    var drawing = PKDrawing()
+    #else
+    var drawing = PKDrawing() { didSet { delegate?.canvasViewDrawingDidChange(self) } }
+    #endif
+}

@@ -1,6 +1,7 @@
 // Synthetic Linux test only. Drive the real built Contract/TS using Exact's
 // test platform override. Its normal module callbacks go to the real Swift
 // adapter under Linux doubles. Never draw a substitute canvas in the browser.
+import { combined } from './combined.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -90,7 +91,7 @@ async function start() {
   return {page, get, send, state, show, image, wait, stop, errors, stale: op => {refuse = op;}};
 }
 let c = await start();
-try {
+async function run() {
   await c.show();
   const first = await c.state();
   if (mode !== 'before') await c.get('new-page').waitFor({state:'detached'});
@@ -107,9 +108,9 @@ try {
       await c.page.waitForFunction(n => document.querySelector('[data-testid="pages"]')?.textContent.includes('Page '+n), n);
       return c.wait(s => s.canvasMounted && s.active === s.pages[n-1]?.id && !s.dirty, 'wrong selected page');
     };
-    const mark = async (value, immediate = false) => {
+    const mark = async (value, immediate = false, box = {}) => {
       const before = await c.state();
-      assert.equal((await custom('stroke', {value,immediate})).ok, true);
+      assert.equal((await custom('stroke', {value,immediate,...box})).ok, true);
       const result = await mounted(before.active, before.visibleStrokeCount + 1);
       assert.equal(BigInt(result.revision), BigInt(before.revision) + 1n);
       assert.equal(result.pages.length, before.pages.length);
@@ -142,6 +143,10 @@ try {
       assert.equal((await c.state()).inLibrary,false);
       check(reopened.active === saved.active, (cover?'cover':'Continue') + ' exact saved book/page, no canvas on shelf, stale and foreign requests refused');
     };
+    if (mode === 'combined') {
+      const restart = async () => { await c.stop(); c = await start(); await c.show(); };
+      return combined({current: () => c, first, gesture, mark, resume, file, onPage, recorded, check, restart});
+    }
     const newSource = {op:'newPage', page:first.active, book:first.book, source:first.active, visit:first.visit, revision:'0', folder:''};
     check(!(await c.send(newSource)).ok, 'a forged New page cannot bypass the fitted route');
     check(first.pages.length===1 && first.swipeAvailable && first.active===first.pages[0].id, 'single original notebook and genuine surface props');
@@ -306,6 +311,9 @@ try {
     assert.deepEqual(file(first.active),neighbor);
     check(readdirSync(live).filter(n=>n.endsWith('.folio-page')).length===4,'failed save blocks turns and Library, preserves pending input and all files');
   }
+}
+try {
+  await run();
 } catch (error) {
   console.error(c.errors, await c.page.locator('body').innerText(), recorded.slice(-2));
   throw error;
