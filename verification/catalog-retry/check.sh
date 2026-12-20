@@ -10,7 +10,7 @@ fi
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 catalog=$(cd -- "$1" && pwd -P)
 base=7399ad28f86a2a17f1fa6448c1bb2f0650a5768c
-expected=67043e8ab24ab7dac1ad5bc301cd71447d800e2c
+expected=ccb86a8f21b799b44855e002ee7d6faac62aa2ad
 unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
 if [[ $(git -C "$catalog" rev-parse HEAD) != "$base" ]]; then
