@@ -21,6 +21,7 @@ private final class Owner: NotebookRouteOwner {
     var waiting: CheckedContinuation<Void, Never>?
     var refuse = false
     var wrongBook = false
+    var replay: Routes.Page?
     var observed: Routes.Location?
     var failDecode = false
 
@@ -54,6 +55,10 @@ private final class Owner: NotebookRouteOwner {
         switch request {
         case let .openNotebook(_, _, book, page):
             guard book == original.originalID, page == original.writer.active else { return .refused }
+            if let replay {
+                observed = .page(replay)
+                return .selected
+            }
             if wrongBook {
                 observed = .page(.init(book: id(1), pageID: id(12), session: UUID(),
                                        order: [id(11), id(12)], revision: 0))
@@ -170,24 +175,49 @@ private struct Check {
         let declined = routes.begin(at: start, contact: ready)!
         check(await routes.release(declined, at: left, contact: ready) == .refused, "refusal keeps current selection")
         owner.refuse = false
-        owner.hold = true
-        let delayed = routes.begin(at: start, contact: ready)!
-        let pending = Task { await routes.release(delayed, at: left, contact: ready) }
-        for _ in 0..<2_000 {
-            if owner.waiting != nil { break }
-            await Task.yield()
+        // The writer suspends before its last check. Even if the host omits
+        // interrupt(), a conflicting second begin must invalidate this turn.
+        func delayed(_ next: Routes.Contact, cancel: Bool = false) async -> Routes.Result {
+            owner.hold = true
+            owner.waiting = nil
+            let token = routes.begin(at: start, contact: ready)!
+            let pending = Task { await routes.release(token, at: left, contact: ready) }
+            for _ in 0..<2_000 {
+                if owner.waiting != nil { break }
+                await Task.yield()
+            }
+            precondition(owner.waiting != nil, "expected a suspended writer")
+            precondition(routes.begin(at: start, contact: next) == nil)
+            let back = await routes.returnToLibrary(from: saved)
+            precondition(back == .ignored, "Library raced a suspended turn")
+            if cancel { routes.interrupt() }
+            owner.hold = false
+            owner.waiting!.resume()
+            let outcome = await pending.value
+            let duplicate = await routes.release(token, at: left, contact: ready)
+            precondition(duplicate == .ignored, "replayed release was accepted")
+            return outcome
         }
-        precondition(owner.waiting != nil, "expected a suspended writer")
-        check(routes.begin(at: start, contact: ready) == nil, "no overlapping swipe during publication")
-        check(await routes.returnToLibrary(from: saved) == .ignored, "Library cannot race publication")
-        routes.interrupt()
-        owner.hold = false
-        owner.waiting!.resume()
-        check(await pending.value == .refused && owner.original.savedPage == saved, "late canceled request cannot publish")
+        check(await delayed(ready, cancel: true) == .refused, "canceled after lift, no publication")
+        var resized = ready.viewport
+        resized.resize(to: CGSize(width: 1000, height: 800))
+        let conflicts: [(String, Routes.Contact)] = [
+            ("Pencil", contact(saved, pencil: true)),
+            ("zoom", contact(saved, zoom: true)),
+            ("pan", .init(displayed: saved, viewport: ready.viewport, horizontalPanRoom: 4,
+                          singleDirectFinger: true, pencilIdle: true)),
+            ("mixed", .init(displayed: saved, viewport: ready.viewport, horizontalPanRoom: 0,
+                            singleDirectFinger: false, pencilIdle: true)),
+            ("layout", .init(displayed: saved, viewport: resized, horizontalPanRoom: 0,
+                             singleDirectFinger: true, pencilIdle: true))
+        ]
+        for (name, conflict) in conflicts {
+            check(await delayed(conflict) == .refused && owner.original.savedPage == saved,
+                  "\(name) after lift prevents publication")
+        }
         check(try await Set(writer.pages.list()) == [neighbor, source], "no extra archives before fresh gesture")
-        let final = routes.begin(at: start, contact: ready)!
-        check(await routes.release(final, at: left, contact: ready) == .selected, "fresh fitted swipe selects a blank")
-        check(await routes.release(final, at: left, contact: ready) == .ignored, "duplicate release consumed")
+        check(await delayed(ready) == .selected, "matching repeat leaves one fresh fitted turn")
+        check(!routes.needsRecovery, "duplicate releases and attempted Library overlap were inert")
         let added = owner.original.savedPage!
         check(added.order == [neighbor, source, added.pageID] && added.revision == 0 &&
               writer.pages.snapshot(for: added.pageID)?.archive == Data(), "exactly one blank after source")
@@ -198,6 +228,17 @@ private struct Check {
         check(await open("", added.pageID, recent) == .selected, "Continue resumes the right nested notebook and page")
         try added.pageID.uuidString.write(to: witness, atomically: true, encoding: .utf8)
         check(await routes.returnToLibrary(from: owner.original.savedPage!) == .selected, "re-enter Library")
+        // A recycled visit would let a stale page tap target a new activation.
+        let replay = Owner(writer)
+        replay.shelf = nil
+        let prior = replay.original.savedPage!
+        let held = Routes(owner: replay)
+        check(await held.returnToLibrary(from: prior) == .selected, "saved visit retired into Library")
+        replay.replay = prior
+        let recycled = await held.openNotebook(visit: replay.shelf!.visit.uuidString, folder: folder,
+                                               book: target, page: prior.pageID.uuidString)
+        check(recycled == .reconcile && held.needsRecovery, "reused page visit cannot restore obsolete controls")
+        check(await held.openPage(neighbor, from: prior) == .ignored, "old tap cannot reach a recycled owner")
         owner.wrongBook = true
         check(await open("", added.pageID, owner.shelf!.visit.uuidString) == .reconcile && routes.needsRecovery,
               "wrong-book acknowledgment quarantined")
