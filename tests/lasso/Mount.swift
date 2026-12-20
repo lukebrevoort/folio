@@ -1,0 +1,400 @@
+import Foundation
+
+private struct Mismatch: Error { let message: String }
+private func require(_ ok: Bool, _ message: String) throws {
+    if !ok { throw Mismatch(message: message) }
+}
+
+@MainActor
+final class Mounted {
+    static let original = [Mark("blue", 18, 24), Mark("cross", 14, 30, 100),
+                           Mark("red", 30, 34), Mark("outside", 140, 85)]
+    static let moved = [Mark("blue", 38, 34), original[1], Mark("red", 50, 44), original[3]]
+    static let pasted = moved + [Mark("blue", 48, 44), Mark("red", 60, 54)]
+    static let witness = [Mark("witness", 80, 110)]
+    static let loop = "20,20 70,20 70,65 20,65 20,20"
+    static let drag = "30,32 70,52"
+    let module: FolioInkModule
+    let root: URL
+    var instance: ExactNativeInstance!
+    var canvas: PKCanvasView { instance.view.subviews.only as! PKCanvasView }
+    var bookID = "", visit = ""
+    var page = ""
+    var other = ""
+    var originalNeighbor = Data()
+
+    init(_ root: URL) {
+        self.root = root
+        module = FolioInkModule(context: ExactModuleContext(root))
+    }
+
+    func file(_ id: String) throws -> Data {
+        try Data(contentsOf: root.appendingPathComponent("folio-pages/\(id).folio-page"))
+    }
+
+    func call(_ message: Message) async -> Message {
+        await withCheckedContinuation { continuation in
+            module.later(message, reply: ExactReply { continuation.resume(returning: $0) })
+        }
+    }
+
+    func state() async -> Message { await call(["op": "state"]) }
+    func selection() async -> Message { await state()["selection"] as! Message }
+    func ticket() async -> String { await selection()["ticket"] as! String }
+
+    // The live entry passes through unmodified in serve(). Only the standalone
+    // writer probes below construct requests directly.
+    func scoped(_ message: Message) async -> Message {
+        let snapshot = await state()
+        return message.merging(["book": bookID, "visit": visit, "source": snapshot["active"]!,
+                                "revision": snapshot["revision"]!, "folder": ""]) { old, _ in old }
+    }
+
+    func start(seed: Bool) async throws {
+        if seed {
+            let book = try InkNotebook(directory: root)
+            try await book.resume(blank: Marks.write(Self.original))
+            let first = book.active!
+            try await book.create(blank: Marks.write(Self.witness))
+            try book.select(first)
+        }
+        let initial = await state()
+        bookID = initial["book"] as! String
+        visit = initial["visit"] as! String
+        let pages = initial["pages"] as! [[String: String]]
+        page = pages[0]["id"]!
+        other = pages[1]["id"]!
+        try require(initial["active"] as? String == page, "wrong active page")
+        try require(initial["canvasMounted"] as? Bool == false, "premature mounted claim")
+        originalNeighbor = try file(other)
+        let receipt = root.appendingPathComponent("witness.bin")
+        if seed { try originalNeighbor.write(to: receipt) }
+        try require(try Data(contentsOf: receipt) == originalNeighbor, "neighbor changed on reopen")
+        try mount("pen")
+        try require(canvas.isUserInteractionEnabled && canvas.tool is PKInkingTool, "missing initial Pen")
+        try require((initial["selection"] as? Message)?["ticket"] as? String == "",
+                    "unmounted writer must expose an unavailable selection")
+        try require(await ticket().isEmpty, "Pen issued a lasso ticket")
+    }
+
+    func mount(_ tool: String) throws {
+        let old = instance
+        instance = try FolioInkModule.views["folio-ink"]!.make(module, ["pageId": page, "bookId": bookID, "visitId": visit, "inkTool": tool])
+        old?.destroy()
+        instance.view.bounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+        instance.view.window = true
+        canvas.bounds = instance.view.bounds
+        canvas.window = true
+        instance.view.didMoveToWindow()
+        instance.view.layoutSubviews()
+    }
+
+    func set(_ tool: String, page id: String? = nil) throws {
+        try instance.setProps(["pageId": id ?? page, "bookId": bookID, "visitId": visit, "inkTool": tool])
+    }
+
+    func verify(_ marks: [Mark], revision: UInt64) throws {
+        let bytes = try file(page)
+        let record = try PropertyListDecoder().decode(StoredPage.self, from: bytes)
+        try require(record.id.uuidString == page && record.revision == revision, "wrong stored page or revision")
+        try require(try record.ink == Marks.write(marks), "wrong stored stroke order, style or positions")
+        try require(canvas.drawing.strokes == marks, "canvas diverged from stored drawing")
+        try require(try file(other) == originalNeighbor, "neighbor changed")
+    }
+
+    func command(_ action: String, path: String = "", captured: String? = nil,
+                 id: String? = nil, expect: Bool = true) async throws {
+        let prior = await ticket()
+        let request = ["op": "lasso", "action": action, "page": id ?? page, "ticket": captured ?? prior, "path": path]
+        let response = await call(scoped(request))
+        try require(response["ok"] as? Bool == expect, "\(action) expected \(expect), got \(response)")
+        if expect { try require(await ticket() != prior, "replayable \(action)") }
+    }
+
+    func history(_ op: String, _ expected: [Mark], revision: UInt64) async throws {
+        let response = await call(scoped(["op": op, "page": page]))
+        try require(response["ok"] as? Bool == true, "history refused")
+        try verify(expected, revision: revision)
+        try require(await selection()["count"] as? Int == 0, "history retained an obsolete selection")
+    }
+
+    // Optional transport for the pinned Exact plan regression. All product
+    // requests still go through FolioInkModule.later. Test directives only
+    // bind the emitted props or inspect the saved synthetic pages.
+    func serve() async throws {
+        while let line = readLine() {
+            let req = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! Message
+            let response: Message
+            switch req["test"] as? String {
+            case "bind":
+                let props = req["props"] as! [String: String]
+                let previousCanvas = canvas
+                let previousTool = canvas.tool is PKLassoTool
+                let target = props["inkTool"] == "lasso"
+                let before = module.context.changes
+                let width = req["width"] as! Double, height = req["height"] as! Double
+                instance.view.bounds.size = CGSize(width: width, height: height)
+                canvas.bounds = instance.view.bounds
+                try instance.setProps(props)
+                instance.view.layoutSubviews()
+                await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+                try require(canvas === previousCanvas && target == (canvas.tool is PKLassoTool), "wrong tool or remount")
+                try require(canvas.isUserInteractionEnabled != target, "input owner mismatch")
+                try require(target == previousTool || module.context.changes > before, "no writing refresh")
+                response = ["ok": true]
+            case "check":
+                try verify(Self.pasted, revision: 6)
+                response = ["ok": true]
+            case nil:
+                response = await call(req)
+            default:
+                throw Mismatch(message: "unknown test directive")
+            }
+            FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: response) + Data([10]))
+        }
+    }
+
+    func checkLatePen(_ scenario: String) async throws {
+        let old = canvas
+        let original = old.drawing
+        var correction = original
+        correction.strokes.append(Mark("pen-final", 90, 100))
+        old.delegate!.canvasViewDidBeginUsingTool(old)
+        if !scenario.hasPrefix("prior-pen") { try set("lasso") }
+        old.delegate!.canvasViewDidEndUsingTool(old)
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+
+        if scenario == "before" {
+            old.drawing = correction
+            await module.drainFixtureQueue()
+            try verify(correction.strokes, revision: 1)
+            return
+        }
+
+        // Hold the replaced view until after the new writer's edit. Its
+        // destroy callback can arrive later than the successor's attach.
+        let prior = instance!
+        if scenario == "replaced" || scenario.hasPrefix("prior-pen") {
+            instance = nil
+            try mount("lasso")
+        }
+        if scenario == "prior-pen-before" {
+            let ticketBefore = await ticket()
+            old.drawing = correction
+            prior.destroy()
+            await module.drainFixtureQueue()
+            // This callback is AFTER the old owner retired. The "before"
+            // control still persists a final correction on a live canvas.
+            try verify(Self.original, revision: 0)
+            let fresh = await ticket()
+            try require(!fresh.isEmpty && fresh == ticketBefore, "retired Pen disturbed live selection")
+            return
+        }
+        try await command("select", path: Self.loop)
+        try await command("move", path: Self.drag)
+        try verify(Self.moved, revision: 1)
+        switch scenario {
+        case "replaced", "prior-pen":
+            old.drawing = correction
+            prior.destroy()
+        case "disabled":
+            old.delegate!.canvasViewDidBeginUsingTool(old)
+            try set("pen")
+            try require(canvas.isUserInteractionEnabled && canvas.tool is PKInkingTool, "stale Begin stranded Pen")
+        case "after":
+            old.drawing = correction
+        case "done":
+            try set("pen")
+            old.drawing = correction
+        default:
+            throw Mismatch(message: "unknown case")
+        }
+        // Wait for the real save queue, then check disk and canvas separately.
+        await module.drainFixtureQueue()
+        try verify(Self.moved, revision: 1)
+        if scenario == "done" {
+            var fresh = canvas.drawing
+            fresh.strokes.append(Mark("new-pen", 90, 100))
+            canvas.delegate!.canvasViewDidBeginUsingTool(canvas)
+            canvas.drawing = fresh
+            canvas.delegate!.canvasViewDidEndUsingTool(canvas)
+            await module.drainFixtureQueue()
+            try verify(fresh.strokes, revision: 2)
+        }
+    }
+
+    static func latePenCases(_ root: URL) async throws {
+        var failed = [String]()
+        for name in ["before", "after", "replaced", "prior-pen", "prior-pen-before", "disabled", "done"] {
+            let host = Mounted(root.appendingPathComponent(name))
+            try await host.start(seed: true)
+            do {
+                try await host.checkLatePen(name)
+                print("PASS Pen handoff \(name)")
+            } catch {
+                failed.append(name)
+                print("FAIL Pen handoff \(name) \(error)")
+            }
+        }
+        try require(failed.isEmpty, "Pen handoff failed \(failed)")
+    }
+
+    func guardOwnership() async throws {
+        // A tool request can arrive while the old Pen still owns a stroke.
+        // Check admission before and during the writer's own deferred pass.
+        let live = canvas
+        live.delegate!.canvasViewDidBeginUsingTool(live)
+        try set("lasso")
+        try require(await ticket().isEmpty, "Lasso took an active Pen contact")
+        try require(live.tool is PKInkingTool && live.isUserInteractionEnabled, "interrupted Pen")
+        live.delegate!.canvasViewDidEndUsingTool(live)
+        var waiting: Message?
+        module.later(["op": "state"], reply: ExactReply { waiting = $0 })
+        try require((waiting?["selection"] as? Message)?["ticket"] as? String == "",
+                    "ticket issued during the writer's deferred pass")
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        try require(canvas === live && !live.isUserInteractionEnabled, "two input owners after deferred switch")
+        try require(await !ticket().isEmpty, "no fresh ticket after deferred switch")
+        try await command("select", path: Self.loop)
+        let before = try file(page)
+        let old = await ticket()
+        // Queue a move, then leave the tool before the writer can execute
+        // it. A simultaneous second action must not be deferred to a later
+        // ticket. No sleeps or assumed callback ordering.
+        let delayed = await scoped(["op": "lasso", "page": page, "ticket": old,
+                                "action": "move", "path": Self.drag])
+        let refused: Message = await withCheckedContinuation { continuation in
+            module.later(delayed, reply: ExactReply { continuation.resume(returning: $0) })
+            var duplicate: Message?
+            module.later(delayed, reply: ExactReply { duplicate = $0 })
+            precondition(duplicate?["ok"] as? Bool == false, "queued duplicate was not refused immediately")
+            try! set("pen")
+            try! set("lasso")
+        }
+        try require(refused["ok"] as? Bool == false, "queued move escaped a tool change")
+        try require(await ticket() != old, "tool round trip revived an obsolete ticket")
+        try await command("select", path: Self.loop)
+        let resized = await ticket()
+        canvas.contentOffset.x += 5
+        instance.view.layoutSubviews()
+        canvas.contentOffset.x -= 5
+        instance.view.layoutSubviews()
+        try await command("move", path: Self.drag, captured: resized, expect: false)
+
+        try await command("select", path: Self.loop)
+        let stale = await ticket()
+        for id in [other, page] {
+            let opened = await call(scoped(["op": "openPage", "page": id]))
+            try require(opened["ok"] as? Bool == true, "legitimate page transition refused")
+            visit = await state()["visit"] as! String
+            try set("lasso", page: id)
+            try require(await state()["active"] as? String == id, "page selection drift")
+            try await command("move", path: Self.drag, captured: stale, expect: false)
+            try require(await selection()["count"] as? Int == 0, "selection survived a page visit")
+        }
+
+        try await command("select", path: Self.loop)
+        let detached = await ticket()
+        try mount("lasso")
+        try await command("move", path: Self.drag, captured: detached, expect: false)
+        try await command("select", path: Self.loop)
+        try await command("cancel")
+        try await command("move", path: Self.drag, expect: false)
+        try require(try file(page) == before, "rejected gesture wrote the page")
+        try require(await state()["canUndo"] as? Bool == false, "rejected gesture added history")
+        try verify(Self.original, revision: 0)
+        try set("pen")
+        print("PASS live Pen guard, queued exit, duplicate, viewport round-trip, A/B/A, remount and cancel preserve bytes and history")
+    }
+
+    func rejectFailedWrite() async throws {
+        try set("lasso")
+        try await command("select", path: Self.loop)
+        let initial = try file(page)
+        let folder = root.appendingPathComponent("folio-pages")
+        let parked = root.appendingPathComponent("parked")
+        try FileManager.default.moveItem(at: folder, to: parked)
+        try await command("move", path: Self.drag, expect: false)
+        let unsaved = await state()
+        try require(unsaved["dirty"] as? Bool == true && unsaved["failed"] as? Bool == true,
+                    "failed store was reported saved")
+        try require(await ticket().isEmpty, "pending edit admitted more lasso input")
+        try require(canvas.drawing.strokes == Self.moved, "failed edit was lost")
+        try FileManager.default.moveItem(at: parked, to: folder)
+        try require(try file(page) == initial, "failed save damaged the original")
+        try require(try file(other) == originalNeighbor, "failed save changed the neighbor")
+        print("PASS unavailable directory refused the move, retained pending drawing, original and neighbor intact")
+    }
+
+    func write() async throws {
+        let pen = canvas
+        try set("lasso")
+        try require(canvas === pen && canvas.tool is PKLassoTool && !canvas.isUserInteractionEnabled,
+                    "tool switch replaced the canvas or left two input owners")
+        let first = await ticket()
+        try set("lasso")
+        try require(await ticket() == first && !first.isEmpty, "missing or unstable ticket")
+        try await command("select", path: Self.loop)
+        try require(await selection()["count"] as? Int == 2, "loop must select blue and red only")
+        try await command("move", path: Self.drag, captured: first, expect: false)
+        try await command("move", path: Self.drag, id: other, expect: false)
+        try verify(Self.original, revision: 0)
+        try await command("move", path: Self.drag)
+        try verify(Self.moved, revision: 1)
+        try await command("copy")
+        try verify(Self.moved, revision: 1)
+        let used = await ticket()
+        try await command("paste")
+        try await command("paste", captured: used, expect: false)
+        try require(canvas === pen, "move or paste replaced the live canvas")
+        try verify(Self.pasted, revision: 2)
+        try await history("undo", Self.moved, revision: 3)
+        try await history("undo", Self.original, revision: 4)
+        try await history("redo", Self.moved, revision: 5)
+        try await history("redo", Self.pasted, revision: 6)
+        print("PASS two selected, same canvas for move/copy/paste, no replay, undo twice and redo twice, neighbor exact")
+    }
+
+    func reopen() async throws {
+        try verify(Self.pasted, revision: 6)
+        try set("lasso")
+        try require(await selection()["canPaste"] as? Bool == false, "private clipboard survived process exit")
+        try await command("select", path: "83,69 93,69 93,77 83,77")
+        try require(await selection()["count"] as? Int == 1, "pasted ink no longer selectable")
+        try await command("move", path: "90,72 100,82")
+        var expected = Self.pasted
+        expected[4] = Mark("blue", 53, 49)
+        try verify(expected, revision: 7)
+        try set("pen")
+        try require(canvas.isUserInteractionEnabled && canvas.tool is PKInkingTool, "no Pen fallback")
+        print("PASS separate process opened revision 6, moved pasted blue only at 7 and returned to Pen")
+    }
+}
+
+private extension Array {
+    var only: Element { precondition(count == 1); return self[0] }
+}
+
+@main @MainActor
+private enum MountCheck {
+    static func main() async throws {
+        let m = Mounted(URL(fileURLWithPath: CommandLine.arguments[2]))
+        let seed = CommandLine.arguments[1] != "reopen"
+        do {
+            try await m.start(seed: seed)
+            if CommandLine.arguments[1] == "entry" { try await m.serve() }
+            else if seed {
+                try await Mounted.latePenCases(m.root.appendingPathComponent("handoff"))
+                try await m.guardOwnership()
+                try await m.write()
+                let failure = Mounted(m.root.appendingPathComponent("failure"))
+                try await failure.start(seed: true)
+                try await failure.rejectFailedWrite()
+            }
+            else { try await m.reopen() }
+        } catch {
+            FileHandle.standardError.write(Data("FAIL \(error)\n".utf8))
+            exit(1)
+        }
+    }
+}

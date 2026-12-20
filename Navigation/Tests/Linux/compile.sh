@@ -11,8 +11,8 @@ sed 's/^import Darwin$/import Glibc/' Storage/Sources/FolioStorage/PageStore.swi
 {
   echo 'import Foundation'
   sed -n '/^final class FolioInkModule:/,/^#else$/{ /^#else$/!p; }' modules/apple/FolioInk.swift
-  cat Navigation/Tests/Linux/Probe.swift
+  cat Navigation/Tests/Linux/{Drain,Probe}.swift
 } > "$d/FolioInk.swift"
-swiftc -swift-version 5 -j 1 -warnings-as-errors "$mode" -module-cache-path "$d/cache" \
-  "$d/PageStore.swift" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
-  Navigation/*.swift Navigation/Tests/Linux/Host.swift "$d/FolioInk.swift" -o "$d/connected"
+swiftc -swift-version 5 -D NAVIGATION_TEST -j 1 -warnings-as-errors "$mode" -module-cache-path "$d/cache" \
+  "$d/PageStore.swift" modules/apple/{InkPages,InkNotebook,InkLasso,LassoGeometry}.swift Viewport/{PageSwipe,PaperViewport}.swift \
+  Navigation/*.swift tests/lasso/{Marks,LinuxHost}.swift Navigation/Tests/Linux/Host.swift "$d/FolioInk.swift" -o "$d/connected"

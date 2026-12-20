@@ -1,0 +1,135 @@
+use WriterKey, oxide from "./toolbar.contract"
+
+shape LassoFrame
+  ticket: string
+  count: number
+  canPaste: bool
+  left: number
+  top: number
+  right: number
+  bottom: number
+
+// Place over the existing paper only in Lasso mode. Keep samples in local
+// view points. The writer owns the conversion to the current page transform.
+component WriterLasso
+  props
+    selection: LassoFrame
+    disabled: bool
+    submit: action
+    contactChanged: action
+
+  state contact = -1
+  state device = ""
+  state ticket = ""
+  state moving = false
+  state path = ""
+  state samples = 0
+  state startX = 0
+  state startY = 0
+  state dx = 0
+  state dy = 0
+
+  derive blocked = disabled or selection.ticket == ""
+  derive selected = selection.count > 0
+  derive holding = contact != -1 and ticket == selection.ticket and not blocked
+  derive drag = holding and moving
+  derive tracing = holding and not moving
+
+  action clear
+    if contact != -1
+      contactChanged(ticket, contact, device, false)
+    contact = -1
+    ticket = ""
+    path = ""
+    samples = 0
+    moving = false
+    dx = 0
+    dy = 0
+
+  derive generation = `${selection.ticket}/${blocked}`
+  task invalidate when true key=generation
+    change(clear)
+
+  action abandon
+    if holding
+      submit("cancel", ticket, "")
+    clear()
+
+  action begin(e: PointerEvent)
+    if contact != -1
+      abandon()
+    else if not blocked and e.isPrimary and e.button == 0 and e.buttons == 1
+      contactChanged(selection.ticket, e.pointerId, e.pointerType, true)
+      contact = e.pointerId
+      device = e.pointerType
+      ticket = selection.ticket
+      startX = e.offsetX
+      startY = e.offsetY
+      moving = selected and e.offsetX >= selection.left and e.offsetX < selection.right and e.offsetY >= selection.top and e.offsetY < selection.bottom
+      path = `${e.offsetX},${e.offsetY}`
+      samples = 1
+
+  action track(e: PointerEvent)
+    if e.pointerId == contact and e.pointerType == device
+      if not holding or not e.isPrimary or e.buttons != 1
+        abandon()
+      else if moving
+        dx = e.offsetX - startX
+        dy = e.offsetY - startY
+      else if samples < 1023
+        path = `${path} ${e.offsetX},${e.offsetY}`
+        samples = samples + 1
+      else
+        abandon()
+
+  action interrupted(e: PointerEvent)
+    if contact == e.pointerId and e.pointerType == device
+      abandon()
+
+  action finish(e: PointerEvent)
+    if e.pointerId == contact and e.pointerType == device
+      if not holding or not e.isPrimary or e.button != 0 or e.buttons != 0
+        abandon()
+      else
+        if moving
+          if e.offsetX != startX or e.offsetY != startY
+            submit("move", ticket, `${startX},${startY} ${e.offsetX},${e.offsetY}`)
+        else if samples >= 2
+          submit("select", ticket, `${path} ${e.offsetX},${e.offsetY}`)
+        else if selected
+          submit("cancel", ticket, "")
+        clear()
+
+  view
+    view position="absolute" left=0 top=0 width="100%" height="100%" overflow="hidden"
+      svg width="100%" height="100%" aria-hidden=true
+        if selected and not tracing
+          rect x=(selection.left + (drag ? dx : 0)) y=(selection.top + (drag ? dy : 0)) width=(selection.right - selection.left) height=(selection.bottom - selection.top) rx=9 fill="none" stroke=oxide() stroke-width=2 stroke-dasharray="6 5"
+        if tracing
+          polyline points=path stroke=oxide() stroke-linecap="round" stroke-linejoin="round" stroke-width=2.5 stroke-dasharray="6 4" fill="#96402410"
+      if selected and not tracing
+        text `${selection.count} selected` role="status" testId="lasso-count" position="absolute" left=12 top=12 color=oxide() font-weight=600 font-size=14
+      view position="absolute" left=0 top=0 width="100%" height="100%" testId="lasso-input" touch-action="none" cursor=(drag ? "grabbing" : "crosshair") pointerdown=begin pointermove=track pointerup=finish pointercancel=interrupted
+
+// Render in the writer's existing toolbar slot while Lasso is active. Use
+// WriterKey's down/up ownership check for clicks and keyboard activation.
+component WriterLassoActions
+  props
+    selection: LassoFrame
+    disabled: bool
+    submit: action
+
+  action run(op: string, ticket: string)
+    if not disabled and ticket != "" and ticket == selection.ticket
+      submit(op, ticket, "")
+
+  view
+    row gap=4 align-items="center"
+      WriterKey(scope=selection.ticket, name="lasso-copy", label="Copy selection", disabled=(disabled or selection.count == 0), selected=none, menu="", expanded=false, choose=run("copy"))
+        svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+          rect x=8 y=8 width=12 height=13 rx=2 fill="none" stroke="currentColor" stroke-width=1.8
+          path d="M15 5V4Q15 3 13 3H5Q3 3 3 5V14Q3 16 5 16" fill="none" stroke="currentColor" stroke-width=1.8 stroke-linecap="round"
+      WriterKey(scope=selection.ticket, name="lasso-paste", label="Paste selection", disabled=(disabled or not selection.canPaste), selected=none, menu="", expanded=false, choose=run("paste"))
+        svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true
+          path d="M8 5H6Q4 5 4 7V19Q4 21 6 21H18Q20 21 20 19V7Q20 5 18 5H16M8 12H16M8 16H14" fill="none" stroke="currentColor" stroke-width=1.8 stroke-linecap="round"
+          rect x=8 y=2 width=8 height=5 rx=2 fill="none" stroke="currentColor" stroke-width=1.8

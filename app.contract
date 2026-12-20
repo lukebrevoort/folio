@@ -1,5 +1,6 @@
 use SavedLibrary, SavedShelf from "./saved-library.contract"
-use WriterSize, WriterPalette, WriterHistory, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
+use LassoFrame, WriterLasso, WriterLassoActions from "./lasso.contract"
+use WriterKey, WriterSize, WriterPalette, WriterHistory, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
 
 shape HostPage
   platform: string
@@ -15,6 +16,7 @@ shape PenSettings
   recents: string[]
 
 shape WritingState
+  selection: LassoFrame
   ready: bool
   inLibrary: bool
   swipeAvailable: bool
@@ -44,6 +46,8 @@ style WriterAction
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=2
 
 component Folio
+  state lassoVisit = ""
+  state lassoOwner = ""
   state erasing = false
   state revision = 0
   state pageListVisit = ""
@@ -51,7 +55,7 @@ component Folio
   resource host = exactPage() as shape HostPage
   resource writing = writingState(host.platform) as shape WritingState else empty()
   mutation operation as shape WriteReply refreshes writing
-  derive blocked = pending(operation) or pending(writing) or not writing.ready
+  derive unavailable = pending(operation) or pending(writing) or not writing.ready
   derive showingPages = pageListVisit != "" and pageListVisit == writing.visit
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
@@ -60,9 +64,13 @@ component Folio
   // Dirty covers the in-flight save too. Retire the menu on the first
   // pending edit so its controls cannot stay in the Retry tab order.
   derive unsaved = writing.dirty or writing.failed
+  derive selecting = lassoVisit != "" and lassoVisit == writing.visit and not writing.inLibrary
+  derive inputBlocked = unavailable or unsaved
+  derive lassoHeld = selecting and lassoOwner != "" and lassoOwner.startsWith(`${writing.selection.ticket}/`)
+  derive blocked = unavailable or lassoHeld
   derive locked = blocked or unsaved
   derive visit = `${writing.book}/${writing.visit}/${writing.active}/${writing.revision}/${unsaved}`
-  derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${writing.tool.color}/${writing.tool.width}`
+  derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${selecting}/${writing.selection.ticket}/${writing.tool.color}/${writing.tool.width}`
 
   task invalidate when locked key=scopeKey
     change(retire)
@@ -74,6 +82,7 @@ component Folio
 
   action useTool(next: bool, ticket: string)
     if ticket == scope and not locked
+      lassoVisit = ""
       erasing = next
       retire()
 
@@ -82,8 +91,28 @@ component Folio
       retire()
       run(op, writing.active)
 
+  action holdLasso(ticket: string, contact: number, device: string, down: bool)
+    let owner = `${ticket}/${device}/${contact}`
+    if down
+      if selecting and not locked and ticket != "" and ticket == writing.selection.ticket
+        lassoOwner = owner
+    else if lassoOwner == owner
+      lassoOwner = ""
+
+  action toggleLasso(ticket: string)
+    if ticket == scope and not locked and (selecting or writing.canvasMounted)
+      lassoVisit = selecting ? "" : writing.visit
+      retire()
+
+  action submitLasso(name: string, ticket: string, path: string)
+    let fromButton = name == "copy" or name == "paste"
+    if selecting and not inputBlocked and ticket != "" and ticket == writing.selection.ticket and (fromButton != lassoHeld)
+      retire()
+      send operation = lasso(writing.active, name, ticket, path, writing.book, writing.visit, writing.revision)
+
   action togglePages
-    pageListVisit = showingPages ? "" : writing.visit
+    if not locked and not writing.inLibrary
+      pageListVisit = showingPages ? "" : writing.visit
 
   action refreshWriting
     refresh writing
@@ -172,10 +201,21 @@ component Folio
                   text (viewport.width < 480 ? "Retry" : "Retry save")
               else if writing.ready and writing.dirty
                 text "Saving…" testId="saving" role="status" font-size="min(0.875rem, 14px)"
+              else if writing.ready
+                WriterKey(scope=scope, name="lasso", label="Lasso", disabled=(locked or (not selecting and not writing.canvasMounted)), selected=some(selecting), menu="", expanded=false, choose=toggleLasso)
+                  svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+                    path d="M5 16C-4 6 14 1 20 7C27 16 7 21 5 16C2 10 13 11 9 18C8 20 6 21 4 21" fill="none" stroke=(selecting ? oxide() : lettering()) stroke-width=1.8 stroke-linecap="round"
             WriterHistory(scope=scope, undoBlocked=(locked or not writing.canUndo), redoBlocked=(locked or not writing.canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
           if writing.ready
             column testId="pen-toolbar" flex-shrink=0 background-color=chalk()
-              WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+              if selecting
+                row testId="lasso-tools" role="group" aria-label="Lasso" height=74 justify-content="center" align-items="center" gap=8
+                  text "Lasso" color=oxide() font-weight=600 font-size=16
+                  WriterLassoActions(selection=writing.selection, disabled=locked, submit=submitLasso)
+                  WriterKey(scope=scope, name="lasso-done", label="Done", disabled=locked, selected=none, menu="", expanded=false, choose=toggleLasso)
+                    text "Done" font-size=15 font-weight=600 color=lettering()
+              else
+                WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
             if showingPages
               scroll max-height=180 testId="page-list" background-color=board()
                 column
@@ -189,7 +229,10 @@ component Folio
             button press=refreshWriting min-height=44 testId="reopen"
               text "Try again"
           if writing.ready
-            folio-ink bookId=writing.book visitId=writing.visit pageId=writing.active inkTool=(erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+            column flex=1 min-height=0 width="100%" position="relative"
+              folio-ink bookId=writing.book visitId=writing.visit pageId=writing.active inkTool=(selecting ? "lasso" : erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+              if selecting
+                WriterLasso(selection=writing.selection, disabled=inputBlocked, submit=submitLasso, contactChanged=holdLasso)
         if failed(operation) or error != ""
           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
       else
