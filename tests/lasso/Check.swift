@@ -263,6 +263,52 @@ private enum Check {
         print("PASS explicit paste into a second page and local Undo/Redo. Source byte-identical")
     }
 
+    static func cut(_ root: URL) async throws {
+        // A word with separate stem, crossbar and dot, in stroke order.
+        let word = [Mark("stem", 18, 24), Mark("crossbar", 16, 26, 10),
+                    Mark("body", 27, 28), Mark("dot", 27, 22)]
+        let s = try await Session(root, word)
+        try await s.send(.select, loop)
+        try check(s.frame.count == word.count, "incomplete word")
+        let originalBytes = try s.file(s.page)
+        let ticket = s.frame.ticket
+        // A committed save can outlive its reply. It must never become
+        // an unpasteable deletion, even with no strokes left on the page.
+        struct LostReply: Error {}
+        do {
+            try await s.lasso.perform(.cut, ticket: ticket, page: s.page, in: s.book,
+                                      canvas: s.canvas, viewport: s.view) { edit, _ in
+                try check(try await s.book.pages.persist(edit), "Cut did not commit")
+                throw LostReply()
+            }
+            throw Failure(description: "lost reply reported success")
+        } catch is LostReply {}
+        try s.verify([], revision: 1)
+        try check(s.frame.canPaste && s.frame.count == 0, "lost clipboard after commit")
+        try await s.refuse(.cut, "", ticket: ticket, error: .stale)
+        try await s.send(.paste, writes: 1)
+        let pasted = word.map { Marks.translated($0, by: CGSize(width: 10, height: 10)) }
+        try s.verify(pasted, revision: 2)
+        try await history(s, redo: false, expected: [], revision: 3)
+        try await history(s, redo: false, expected: word, revision: 4)
+        let prior = try PropertyListDecoder().decode(StoredPage.self, from: originalBytes)
+        try check(s.snapshot.archive == prior.ink && !s.snapshot.canUndo, "Undo did not restore the exact original")
+        try await history(s, redo: true, expected: [], revision: 5)
+        try await history(s, redo: true, expected: pasted, revision: 6)
+
+        // Select a line wider than this viewport by its center. A refusal
+        // must keep both the selected line and the previously copied word.
+        let wide = Mark("wide", 12, 70, 230)
+        try await s.book.create(blank: Marks.write([wide]))
+        try await s.send(.select, "220,105 270,105 270,140 220,140")
+        try await s.refuse(.cut, "", ticket: s.frame.ticket, error: .invalidPath)
+        try check(s.frame.count == 1 && s.frame.canPaste && !s.snapshot.canUndo, "rejected Cut replaced state")
+        try await s.send(.cancel)
+        try await s.send(.paste, writes: 1)
+        try s.verify([wide] + pasted, revision: 1)
+        print("PASS whole word Cut, missing reply after commit, exact Undo/Redo and refused oversized Cut preserved clipboard")
+    }
+
     static func interrupted(_ root: URL) async throws {
         let s = try await Session(root, original)
         try await s.send(.select, loop)
@@ -312,6 +358,7 @@ private enum Check {
                 try await write(root)
                 try await edges(root.appendingPathComponent("edges"))
                 try await transfer(root.appendingPathComponent("transfer"))
+                try await cut(root.appendingPathComponent("cut"))
                 try await interrupted(root.appendingPathComponent("depart"))
             }
         } catch {

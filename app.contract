@@ -116,7 +116,7 @@ component Folio
       send operation = fingerInput(turning ? "draw" : "swipe", ticket, writing.active, writing.book, writing.visit, writing.revision)
 
   action submitLasso(name: string, ticket: string, path: string)
-    let fromButton = name == "copy" or name == "paste"
+    let fromButton = name == "cut" or name == "copy" or name == "paste"
     if selecting and not inputBlocked and ticket != "" and ticket == writing.selection.ticket and (fromButton != lassoHeld)
       retire()
       send operation = lasso(writing.active, name, ticket, path, writing.book, writing.visit, writing.revision)

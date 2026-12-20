@@ -9,7 +9,7 @@ export const uuid = (id: string) => typeof id === 'string' &&
 export const version = (id: string) => typeof id === 'string' && /^(0|[1-9]\d{0,19})$/.test(id) &&
   (id.length < 20 || id <= '18446744073709551615');
 
-const actions = new Set(['select', 'move', 'copy', 'paste', 'cancel']);
+const actions = new Set(['select', 'move', 'copy', 'cut', 'paste', 'cancel']);
 
 // Keep the page, ticket and path from the original event.
 // The native reply authorizes no local edit. Exact refreshes writingState.
