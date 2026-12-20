@@ -18,7 +18,13 @@ final class FolioInkModule: ExactModule {
     @MainActor private weak var surface: InkSurface?
 
     @MainActor
-    fileprivate func attach(_ surface: InkSurface) { self.surface = surface }
+    fileprivate func attach(_ surface: InkSurface) {
+        let flushedErase = self.surface?.retire() == true
+        self.surface = surface
+        // Validation installed the replacement before the old owner could
+        // flush a completed erase or observe a silent restoration.
+        if flushedErase { surface.reloadSelectedDrawing() }
+    }
 
     @MainActor
     fileprivate func detach(_ surface: InkSurface) {
@@ -158,8 +164,13 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
-    fileprivate func edited(_ archive: Data, pageID: UUID) {
-        guard let notebook, let edit = notebook.pages.replace(archive, on: pageID) else { return }
+    fileprivate func beginErase(on id: UUID) -> InkPages.Erase? {
+        notebook?.pages.beginErase(on: id)
+    }
+
+    @MainActor
+    fileprivate func edited(_ archive: Data, pageID: UUID, erase: InkPages.Erase?) {
+        guard let notebook, let edit = notebook.pages.replace(archive, on: pageID, erase: erase) else { return }
         // Stage callback bytes immediately, even if a prior operation is suspended on disk.
         enqueue { [self] _ in
             try? await persist(edit, in: notebook)
@@ -250,7 +261,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var pageID: UUID?
     private var requestedID: UUID?
     private var lastArchive: Data?
+    private var retired = false
     private var usingTool = false
+    private var erasing: Bool { usingTool && canvas?.tool is PKEraserTool }
+    private var erase: InkPages.Erase?
+    private var eraseStart: PKDrawing?
     private var settling = false
     private var settleGeneration = 0
     var allowsTransition: Bool { !usingTool && !settling }
@@ -285,6 +300,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func setProps(_ props: [String: String]) throws {
+        guard !retired else { return }
         defer { reportMountIfChanged() }
         requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
         guard let requestedID, let snapshot = module.selected(requestedID) else {
@@ -299,7 +315,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             toolNeedsUpdate = true
         }
 
-        if requestedID != pageID {
+        if requestedID != pageID || canvas == nil {
             let drawing = try decodeDrawing(snapshot.archive)
             capture()
             install(drawing, pageID: requestedID)
@@ -312,13 +328,42 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     func updateInput() {
         let acceptsInput = pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
+            // Capture a late Pen sample before disconnecting. capture() rejects
+            // an unfinished erase, even during a deferred switch back to Pen.
             capture()
+            // A temporary lock alone leaves an idle Eraser on its current page.
+            if let pageID, canvas?.tool is PKEraserTool || erase != nil,
+               erasing || module.selected(pageID) == nil {
+                disconnectCanvas()
+            }
             canvas?.resignFirstResponder()
+        } else if canvas == nil, !retired, let pageID, let snapshot = module.selected(pageID),
+                  let drawing = try? decodeDrawing(snapshot.archive) {
+            // A → B → A can finish before the host sends any new props.
+            install(drawing, pageID: pageID)
         }
         canvas?.isUserInteractionEnabled = acceptsInput
     }
 
+    @discardableResult
+    func retire() -> Bool {
+        retired = true
+        // An installed Eraser alone is insufficient. Pen may have just ended
+        // and still have a final drawing to capture after a queued tool switch.
+        let ended = erase != nil && !usingTool
+        if ended { capture() }
+        if erasing || ended { disconnectCanvas() }
+        return ended
+    }
+
+    func reloadSelectedDrawing() {
+        guard let pageID, let snapshot = module.selected(pageID),
+              let drawing = try? decodeDrawing(snapshot.archive) else { return }
+        replaceDrawing(drawing, pageID: pageID)
+    }
+
     func detach() {
+        retire()
         capture()
         canvas?.delegate = nil
         module.detach(self)
@@ -330,12 +375,21 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         updateInput()
     }
 
-    private func install(_ drawing: PKDrawing, pageID: UUID) {
-        canvas?.delegate = nil
-        canvas?.removeFromSuperview()
+    private func disconnectCanvas() {
+        let old = canvas
+        canvas = nil
+        erase = nil
+        eraseStart = nil
         usingTool = false
         settling = false
         settleGeneration += 1
+        old?.delegate = nil
+        old?.isUserInteractionEnabled = false
+        old?.removeFromSuperview()
+    }
+
+    private func install(_ drawing: PKDrawing, pageID: UUID) {
+        disconnectCanvas()
         let next = InkCanvas(frame: bounds)
         next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         next.backgroundColor = .clear
@@ -356,7 +410,20 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        if canvasView === canvas { usingTool = true }
+        guard canvasView === canvas, !usingTool else { return }
+        if erase != nil { capture() }
+        erase = nil
+        eraseStart = nil
+        usingTool = true
+        // Begin itself may arrive after replacement or while input is locked.
+        if erasing {
+            guard !retired, canvasView.isUserInteractionEnabled, let pageID else {
+                disconnectCanvas()
+                return
+            }
+            erase = module.beginErase(on: pageID)
+            if let erase { eraseStart = try? decodeDrawing(erase.original) }
+        }
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
@@ -368,7 +435,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         guard canvasView === canvas else { return }
         usingTool = false
-        capture()
+        // Read the erase on the existing queued pass. A later restoration
+        // can still retract it until a new contact or canvas takes over.
+        if erase == nil { capture() }
         settleStroke()
         applyTool()
     }
@@ -385,11 +454,17 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func capture() {
-        guard let canvas, let pageID else { return }
-        let archive = canvas.drawing.dataRepresentation()
+        guard !erasing, let canvas, let pageID else { return }
+        let drawing = canvas.drawing
+        var archive = drawing.dataRepresentation()
+        #if canImport(UIKit)
+        // PencilKit can re-encode the same drawing. Preserve the page's
+        // original archive when the drawing itself has been restored.
+        if let erase, drawing == eraseStart { archive = erase.original }
+        #endif
         guard archive != lastArchive else { return }
         lastArchive = archive
-        module.edited(archive, pageID: pageID)
+        module.edited(archive, pageID: pageID, erase: erase)
     }
 
     private func applyTool() {

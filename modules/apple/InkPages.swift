@@ -16,15 +16,37 @@ final class InkPages {
         fileprivate let id = UUID()
     }
 
-    private struct Draft {
-        let edit: Edit
-        var save: PendingPageSave?
+    // One canvas contact holds a copy-on-write history checkpoint. Keeping
+    // both stacks also preserves the oldest entry at the 32-step limit.
+    final class Erase {
+        fileprivate let pageID: UUID
+        let original: Data
+        fileprivate let undo, redo: [Data]
+        fileprivate let revision: UInt64?
+        fileprivate var latest: Edit?
+        fileprivate var receipt: EraseReceipt?
+
+        fileprivate init(_ id: UUID, page: Page) {
+            pageID = id
+            original = page.archive
+            undo = page.undo
+            redo = page.redo
+            revision = page.pending == nil ? page.revision : nil
+            latest = page.latest
+        }
     }
 
-    private struct Page {
+    fileprivate struct Draft {
+        let edit: Edit
+        var save: PendingPageSave?
+        var erase: Erase?
+    }
+
+    fileprivate struct Page {
         var archive: Data
         var revision: UInt64
         var pending: Draft?
+        var latest: Edit?
         var undo: [Data] = []
         var redo: [Data] = []
 
@@ -40,6 +62,7 @@ final class InkPages {
         mutating func stage(_ archive: Data, for pageID: UUID) -> Edit {
             let edit = Edit(pageID: pageID)
             self.archive = archive
+            latest = edit
             pending = Draft(edit: edit)
             return edit
         }
@@ -78,12 +101,28 @@ final class InkPages {
 
     func snapshot(for id: UUID) -> Snapshot? { pages[id]?.snapshot }
 
-    func replace(_ archive: Data, on id: UUID) -> Edit? {
+    func beginErase(on id: UUID) -> Erase? {
+        pages[id].map { Erase(id, page: $0) }
+    }
+
+    func replace(_ archive: Data, on id: UUID, erase: Erase? = nil) -> Edit? {
         guard var page = pages[id], page.archive != archive else { return nil }
-        if page.undo.count == 32 { page.undo.removeFirst() }
-        page.undo.append(page.archive)
-        page.redo.removeAll()
+        if let erase {
+            guard erase.pageID == id, erase.latest == page.latest else { return nil }
+            // A post-lift correction belongs to this contact, not a second
+            // edit. Rebuild from the same starting point on every sample.
+            page.undo = erase.undo
+            page.redo = erase.redo
+        }
+        let restoring = archive == erase?.original
+        if !restoring {
+            if page.undo.count == 32 { page.undo.removeFirst() }
+            page.undo.append(erase?.original ?? page.archive)
+            page.redo.removeAll()
+        }
         let edit = page.stage(archive, for: id)
+        erase?.latest = edit
+        page.pending?.erase = erase
         pages[id] = page
         return edit
     }
@@ -108,6 +147,26 @@ final class InkPages {
     func persist(_ edit: Edit) async throws -> Bool {
         let id = edit.pageID
         guard let page = pages[id], let pending = page.pending, pending.edit == edit else { return false }
+        // The module serializes writes. Keep the receipt even if the
+        // canvas restored the drawing while this write was suspended.
+        // A dirty starting page needs an ordinary save of its unsaved ink.
+        if let erase = pending.erase, let baseline = erase.revision {
+            let revision: UInt64
+            if page.archive == erase.original {
+                if let receipt = erase.receipt {
+                    revision = try await store.retractErase(receipt)
+                    erase.receipt = nil
+                } else {
+                    revision = baseline
+                }
+            } else {
+                let receipt = try await store.saveErase(page: id, ink: page.archive, replacing: erase.original,
+                                                        revision: baseline, correcting: erase.receipt)
+                erase.receipt = receipt
+                revision = receipt.revision
+            }
+            return finish(edit, revision: revision)
+        }
         let save: PendingPageSave
         if let existing = pending.save {
             save = existing
@@ -117,8 +176,14 @@ final class InkPages {
             current.pending?.save = save
             pages[id] = current
         }
-        guard try await store.commit(save), var current = pages[id] else { return false }
-        current.revision = save.revision
+        guard try await store.commit(save) else { return false }
+        return finish(edit, revision: save.revision)
+    }
+
+    private func finish(_ edit: Edit, revision: UInt64) -> Bool {
+        let id = edit.pageID
+        guard var current = pages[id] else { return false }
+        current.revision = revision
         if current.pending?.edit == edit { current.pending = nil }
         pages[id] = current
         return true

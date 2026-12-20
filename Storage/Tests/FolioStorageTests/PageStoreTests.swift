@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 import PencilKit
-import FolioStorage
+@testable import FolioStorage
 
 final class PageStoreTests: XCTestCase {
     private var root: URL!
@@ -107,6 +107,36 @@ final class PageStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url(a.id)), bytes)
         let sibling = try await store.load(b.id)
         XCTAssertEqual(sibling.ink, Data([2]))
+    }
+
+    func testOnlyLatestEraseCanRetractEvenWhenRevisionAndInkRepeat() async throws {
+        let store = try PageStore(directory: pages)
+        let page = try await store.create(ink: Data([10, 20]))
+        let file = pages.appendingPathComponent(page.id.uuidString + ".folio-page")
+        let before = try Data(contentsOf: file)
+        func erase() async throws -> EraseReceipt {
+            try await store.saveErase(page: page.id, ink: Data([20]), replacing: page.ink,
+                                      revision: page.revision, correcting: nil)
+        }
+        let first = try await erase()
+        let restored = try await store.retractErase(first)
+        XCTAssertEqual(restored, page.revision)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        let second = try await erase()
+        XCTAssertEqual(first.revision, second.revision)
+        do {
+            _ = try await store.retractErase(first)
+            XCTFail("A previous receipt retracted a different erase")
+        } catch PageStoreError.invalidRecord {}
+        let newer = try await store.prepare(page: page.id, ink: Data([20, 30]))
+        do {
+            _ = try await store.retractErase(second)
+            XCTFail("A prepared edit lost its ticket")
+        } catch PageStoreError.invalidRecord {}
+        let accepted = try await store.commit(newer)
+        XCTAssertTrue(accepted)
+        let final = try await store.load(page.id)
+        XCTAssertEqual(final.ink, Data([20, 30]))
     }
 
     func testSecondWriterRefused() async throws {
