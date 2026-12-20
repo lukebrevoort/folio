@@ -307,23 +307,68 @@ final class Mounted {
         print("PASS live Pen guard, queued exit, duplicate, viewport round-trip, A/B/A, remount and cancel preserve bytes and history")
     }
 
-    func rejectFailedWrite() async throws {
+    func rejectFailedWrite(_ action: String) async throws {
         try set("lasso")
         try await command("select", path: Self.loop)
         let initial = try file(page)
         let folder = root.appendingPathComponent("folio-pages")
         let parked = root.appendingPathComponent("parked")
         try FileManager.default.moveItem(at: folder, to: parked)
-        try await command("move", path: Self.drag, expect: false)
+        try await command(action, path: action == "move" ? Self.drag : "", expect: false)
         let unsaved = await state()
         try require(unsaved["dirty"] as? Bool == true && unsaved["failed"] as? Bool == true,
                     "failed store was reported saved")
         try require(await ticket().isEmpty, "pending edit admitted more lasso input")
-        try require(canvas.drawing.strokes == Self.moved, "failed edit was lost")
+        let staged = action == "move" ? Self.moved : [Self.original[1], Self.original[3]]
+        try require(canvas.drawing.strokes == staged && unsaved["canUndo"] as? Bool == true,
+                    "pending edit lost drawing or original history")
         try FileManager.default.moveItem(at: parked, to: folder)
         try require(try file(page) == initial, "failed save damaged the original")
         try require(try file(other) == originalNeighbor, "failed save changed the neighbor")
-        print("PASS unavailable directory refused the move, retained pending drawing, original and neighbor intact")
+        print("PASS unavailable directory refused \(action), preserved pending edit, Undo history, original and neighbor")
+    }
+
+    func cutAndTransfer() async throws {
+        let mounted = canvas
+        let before = try file(page)
+        try set("lasso")
+        try await command("cut", expect: false)
+        try await command("select", path: Self.loop)
+        let canceled = await ticket()
+        try await command("cancel")
+        try await command("select", path: Self.loop)
+        try await command("cut", captured: canceled, expect: false)
+        try await command("cut", path: Self.drag, expect: false)
+        try await command("cut", id: other, expect: false)
+        try require(try file(page) == before, "invalid Cut changed the source")
+        let used = await ticket()
+        try await command("cut")
+        try await command("cut", captured: used, expect: false)
+        let survivors = [Self.original[1], Self.original[3]]
+        try verify(survivors, revision: 1)
+        let cleared = await selection()
+        try require(canvas === mounted && cleared["count"] as? Int == 0 && cleared["canPaste"] as? Bool == true,
+                    "Cut replaced canvas, kept selection or lost clipboard")
+        try await history("undo", Self.original, revision: 2)
+        try await history("redo", survivors, revision: 3)
+        let source = try file(page)
+        let originalPage = page
+        let stale = await ticket()
+        let opened = await call(scoped(["op": "openPage", "page": other]))
+        try require(opened["ok"] as? Bool == true, "could not open paste destination")
+        visit = await state()["visit"] as! String
+        page = other
+        other = originalPage
+        originalNeighbor = source
+        try set("lasso")
+        try await command("paste", captured: stale, expect: false)
+        try verify(Self.witness, revision: 0)
+        try await command("paste")
+        let result = Self.witness + [Mark("blue", 28, 34), Mark("red", 40, 44)]
+        try verify(result, revision: 1)
+        try await history("undo", Self.witness, revision: 2)
+        try await history("redo", result, revision: 3)
+        print("PASS Cut selected 2/4, Undo/Redo on source, paste across page visits, destination Undo/Redo and exact neighbor")
     }
 
     func write() async throws {
@@ -387,9 +432,14 @@ private enum MountCheck {
                 try await Mounted.latePenCases(m.root.appendingPathComponent("handoff"))
                 try await m.guardOwnership()
                 try await m.write()
-                let failure = Mounted(m.root.appendingPathComponent("failure"))
-                try await failure.start(seed: true)
-                try await failure.rejectFailedWrite()
+                let cut = Mounted(m.root.appendingPathComponent("cut"))
+                try await cut.start(seed: true)
+                try await cut.cutAndTransfer()
+                for action in ["move", "cut"] {
+                    let failure = Mounted(m.root.appendingPathComponent("failure-\(action)"))
+                    try await failure.start(seed: true)
+                    try await failure.rejectFailedWrite(action)
+                }
             }
             else { try await m.reopen() }
         } catch {

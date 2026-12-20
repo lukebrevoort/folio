@@ -57,7 +57,7 @@ final class InkLasso<Archive: LassoArchive> {
         }
     }
 
-    enum Action: String { case select, move, copy, paste, cancel }
+    enum Action: String { case select, move, copy, cut, paste, cancel }
 
     private struct Target {
         let page: UUID
@@ -141,6 +141,7 @@ final class InkLasso<Archive: LassoArchive> {
         try Self.validate(strokes)
         guard indices.allSatisfy(strokes.indices.contains) else { throw LassoError.invalidArchive }
         var selection = indices
+        var cutGroup: [Archive.Stroke]?
 
         switch action {
         case .select:
@@ -156,6 +157,18 @@ final class InkLasso<Archive: LassoArchive> {
             guard path.isEmpty, !indices.isEmpty else { throw LassoError.unavailable }
             clipboard = indices.map { strokes[$0] }
             return
+        case .cut:
+            guard path.isEmpty, !indices.isEmpty else { throw LassoError.unavailable }
+            let screen = viewport.screen(box)
+            guard screen.width <= viewport.size.width, screen.height <= viewport.size.height else {
+                throw LassoError.invalidPath
+            }
+            let group = indices.map { strokes[$0] }
+            _ = try Self.roundTrip(group)
+            cutGroup = group
+            let removed = Set(indices)
+            strokes = strokes.indices.compactMap { removed.contains($0) ? nil : strokes[$0] }
+            selection = []
         case .move:
             let pair = try LassoGeometry.parse(path, viewport)
             guard pair.count == 2, !indices.isEmpty,
@@ -174,16 +187,14 @@ final class InkLasso<Archive: LassoArchive> {
         case .cancel: return
         }
 
-        let bytes = try Archive.write(strokes)
-        let decoded = try Archive.read(bytes)
-        try Self.validate(decoded)
-        guard bytes != t.archive, decoded.count == strokes.count,
-              strokes.indices.allSatisfy({ Archive.bounds(strokes[$0]) == Archive.bounds(decoded[$0]) }) else {
-            throw LassoError.invalidArchive
-        }
+        let (bytes, decoded) = try Self.roundTrip(strokes)
+        guard bytes != t.archive else { throw LassoError.invalidArchive }
         // No await separates the live target check from staging the edit.
         guard current(book, canvas, viewport),
               let edit = book.pages.replace(bytes, on: page) else { throw LassoError.stale }
+        // A failed save leaves the staged removal pending. Keep the original
+        // strokes available for Paste even if the writer has to retry.
+        if let cutGroup { clipboard = cutGroup }
         let generation = target?.ticket
         saving = true
         defer { saving = false }
@@ -220,6 +231,17 @@ final class InkLasso<Archive: LassoArchive> {
         let x = place(start.minX, viewport.size.width - screen.width)
         let y = place(start.minY, viewport.size.height - screen.height)
         return CGSize(width: (x - screen.minX) / viewport.scale, height: (y - screen.minY) / viewport.scale)
+    }
+
+    private static func roundTrip(_ strokes: [Archive.Stroke]) throws -> (Data, [Archive.Stroke]) {
+        let bytes = try Archive.write(strokes)
+        let decoded = try Archive.read(bytes)
+        try validate(decoded)
+        guard decoded.count == strokes.count,
+              strokes.indices.allSatisfy({ Archive.bounds(strokes[$0]) == Archive.bounds(decoded[$0]) }) else {
+            throw LassoError.invalidArchive
+        }
+        return (bytes, decoded)
     }
 
     private static func validate(_ strokes: [Archive.Stroke]) throws {

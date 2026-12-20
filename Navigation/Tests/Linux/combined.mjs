@@ -17,13 +17,13 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   const original = [[31,100,100,4,4], [32,96,111,220,4], [33,135,130,4,4], [34,400,180,4,4]];
   const moved = [[31,200,145,4,4], original[1], [33,235,175,4,4], original[3]];
   const pasted = [...moved, [31,220,165,4,4], [33,255,195,4,4]];
-  const geometry = async (revision, expected) => {
+  const geometry = async (revision, expected, page = id) => {
     const actual = current();
-    const s = await actual.wait(w => !w.dirty && w.canvasMounted && w.active === id &&
+    const s = await actual.wait(w => !w.dirty && w.canvasMounted && w.active === page &&
       w.revision === String(revision) && w.visibleStrokeCount === expected.length, 'missing committed edit ' + revision);
     assert.equal(s.book, first.book);
-    assert.deepEqual(await actual.send({fixture:'geometry', page:id}),
-      {page:id, revision:String(revision), live:expected, saved:expected});
+    assert.deepEqual(await actual.send({fixture:'geometry', page}),
+      {page, revision:String(revision), live:expected, saved:expected});
     assert.deepEqual(file(first.active), neighbor);
     return s;
   };
@@ -38,6 +38,7 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   const point = (a,b) => mouse.move(x+a,y+b);
   const press = async (a,b) => { await point(a,b); await mouse.down(); };
   const selectable = await c.wait(s=>s.selection.ticket, 'no live Lasso');
+  assert.ok(await c.get('lasso-cut').isDisabled(), 'Cut available without a selection');
   if (chooseSwipe) {
     assert.equal(selectable.fingerTicket, '');
     assert.ok(await c.get('finger-mode').isDisabled());
@@ -69,7 +70,7 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   await press(103,103);
   await point(203,148);
   await c.page.waitForFunction(() => document.querySelector('[data-testid="return-library"]')?.disabled);
-  for (const name of ['return-library','pages','undo','lasso-done','lasso-copy']) {
+  for (const name of ['return-library','pages','undo','lasso-done','lasso-copy','lasso-cut']) {
     assert.ok(await c.get(name).isDisabled(), 'held Lasso allowed ' + name);
   }
   await gesture('duplicate');
@@ -138,4 +139,57 @@ export async function combined({ current, first, gesture, mark, resume, file, on
     await current().image('reopened-'+(i+1));
     check(file(next.active).equals(third), 'cold '+(i+1)+' restored Page 2, both neighbors byte-identical, new Pen edit at 11');
   }
+
+  // Re-select only the two pasted strokes after the second cold start.
+  // The notch leaves the nearby original at (237,177) outside the loop.
+  const ink = current();
+  await ink.get('lasso').click();
+  await ink.wait(s => s.selection.ticket && !s.selection.canPaste, 'clipboard survived relaunch');
+  const origin = await ink.get('lasso-input').boundingBox();
+  const pen = ink.page.mouse;
+  const moveTo = (x,y) => pen.move(origin.x+x, origin.y+y);
+  await moveTo(214,160);
+  await pen.down();
+  for (const [x,y] of [[231,160],[231,183],[265,183],[265,206],[214,206],[214,160]]) await moveTo(x,y);
+  await pen.up();
+  await ink.get('lasso-count').waitFor();
+  const word = await ink.wait(s => s.selection.count === 2, 'wrong Cut group');
+  assert.equal(word.selection.left, 212);
+  assert.equal(word.selection.top, 157);
+  await ink.image('cut-selected');
+  await ink.get('lasso-cut').click();
+  const remaining = [...moved,[35,50,50,4,4]];
+  const cut = await geometry(12, remaining);
+  assert.equal(cut.selection.count,0);
+  assert.equal(cut.selection.canPaste,true);
+  const issued = recorded.findLast(r => r.sent.action==='cut' && r.reply.ok).sent;
+  assert.deepEqual(issued,{...packet, action:'cut', path:'', visit:word.visit, revision:'11', ticket:word.selection.ticket});
+  assert.equal((await ink.send(issued)).ok,false);
+  await ink.image('cut-committed');
+  await ink.get('undo').click();
+  await geometry(13,[...pasted,[35,50,50,4,4]]);
+  await ink.get('redo').click();
+  await geometry(14,remaining);
+  assert.deepEqual(file(next.active),third);
+  const afterCut = file(id);
+  check((await ink.state()).canUndo, 'Cut once, stale ticket refused, Undo restored the exact group, Redo removed it again');
+  await ink.get('lasso-done').click();
+  await ink.get('pages').click();
+  await ink.get('open-page-'+next.active).click();
+  await onPage(3);
+  await ink.get('lasso').click();
+  await ink.wait(s => s.selection.ticket && s.selection.canPaste && !s.selection.count, 'missing page-local Paste');
+  assert.equal((await ink.send(issued)).ok,false);
+  assert.deepEqual(file(next.active),third);
+  const transferred = [[31,240,185,4,4],[33,275,215,4,4]];
+  for (const [op,rev,expected] of [['lasso-paste',1,transferred], ['undo',2,[]], ['redo',3,transferred]]) {
+    await ink.get(op).click();
+    await geometry(rev,expected,next.active);
+    assert.deepEqual(file(id),afterCut);
+    if (rev === 1) await ink.image('cut-pasted-on-next-page');
+  }
+  await restart();
+  await onPage(3);
+  await geometry(3,transferred,next.active);
+  check(file(id).equals(afterCut),'Page 3 Paste, Undo, Redo and cold reopen matched editable archives and unchanged Pages 1 and 2');
 }
