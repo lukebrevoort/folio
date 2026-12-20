@@ -9,8 +9,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 struct Transport {
-    _child: Child,
-    send: ChildStdin,
+    child: Child,
+    send: Option<ChildStdin>,
     receive: BufReader<ChildStdout>,
     events: Vec<(String, String)>,
     ticket: String,
@@ -53,9 +53,9 @@ impl Transport {
             .stdout(Stdio::piped())
             .spawn().unwrap();
         Self {
-            send: child.stdin.take().unwrap(),
+            send: child.stdin.take(),
             receive: BufReader::new(child.stdout.take().unwrap()),
-            _child: child,
+            child,
             events: vec![],
             ticket: String::new(),
             page: String::new(),
@@ -67,11 +67,19 @@ impl Transport {
 
     fn ask(&mut self, source: &str, args: &[Value]) -> Json {
         let fields: Vec<Json> = args.iter().map(to_json).collect();
-        writeln!(self.send, "{}", json!([source, fields])).unwrap();
-        self.send.flush().unwrap();
+        let pipe = self.send.as_mut().unwrap();
+        writeln!(pipe, "{}", json!([source, fields])).unwrap();
+        pipe.flush().unwrap();
         let mut line = String::new();
         assert!(self.receive.read_line(&mut line).unwrap() > 0, "writer ended");
         serde_json::from_str(&line).unwrap()
+    }
+
+    fn finish(&mut self) {
+        // EOF tells the bridge to close the writer. Wait for its confirmed
+        // exit instead of racing the second process against PageStore.
+        drop(self.send.take());
+        assert!(self.child.wait().unwrap().success(), "entry bridge failed");
     }
 
     // Pack the real writer reply in the record order declared in app.contract.
@@ -294,5 +302,10 @@ fn production_plan_pointer_arguments() {
     press(app, "new-page");
     assert_eq!(app.data().navigation, ["openPage", "newPage"], "fresh navigation swallowed");
     assert_eq!(app.data().ask("check", &[])["ok"], true);
+    app.data().finish();
+    // A successful test must leave PageStore's real lock available now.
+    let path = std::path::PathBuf::from(env::var("BOOK").unwrap()).join("folio-pages/.writer");
+    let lock = std::fs::File::open(path).unwrap();
+    lock.try_lock().expect("entry replied before the first writer released the notebook");
     println!("PASS Linux Exact route, contact guards, history and unchanged neighbor");
 }

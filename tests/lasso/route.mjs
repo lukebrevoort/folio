@@ -3,9 +3,11 @@
 import { answer } from '../../app.ts';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 
 const ink = spawn(process.argv[2], ['entry', process.argv[3]], { stdio: ['pipe', 'pipe', 'inherit'] });
+const closed = once(ink, 'close');
 const replies = createInterface({ input: ink.stdout })[Symbol.asyncIterator]();
 let watched = false;
 const native = {
@@ -34,3 +36,5 @@ for await (const line of createInterface({ input: process.stdin })) {
   console.log(JSON.stringify(reply));
 }
 ink.stdin.end();
+const [status, signal] = await closed;
+assert.equal(status, 0, `writer exited with ${signal ?? status}`);
