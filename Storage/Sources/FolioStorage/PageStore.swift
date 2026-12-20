@@ -22,7 +22,16 @@ public struct StoredPage: Codable, Sendable {
 
 public struct PendingPageSave: Sendable {
     fileprivate let session: UUID
+    fileprivate let token = UUID()
     fileprivate let page: StoredPage
+    public var revision: UInt64 { page.revision }
+}
+
+// Held only by the writer that owns this erase, never serialized.
+struct EraseReceipt: Sendable {
+    fileprivate let save: PendingPageSave
+    fileprivate let original: Data
+    var revision: UInt64 { save.revision }
 }
 
 /// A single writer owns a local directory. Prepare each save in edit order,
@@ -31,7 +40,7 @@ public actor PageStore {
     private let directory: URL
     private let descriptor: Int32
     private let session = UUID()
-    private var issued: [UUID: UInt64] = [:]
+    private var issued: [UUID: (revision: UInt64, token: UUID)] = [:]
 
     public init(directory: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -60,7 +69,20 @@ public actor PageStore {
     }
 
     public func create(ink: Data) throws -> StoredPage {
-        let page = StoredPage(id: UUID(), revision: 0, ink: ink)
+        try create(id: UUID(), ink: ink)
+    }
+
+    /// Resume a page identity reserved by the notebook without replacing existing ink.
+    public func createIfMissing(id: UUID, ink: Data) throws -> StoredPage {
+        do {
+            return try load(id)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return try create(id: id, ink: ink)
+        }
+    }
+
+    private func create(id: UUID, ink: Data) throws -> StoredPage {
+        let page = StoredPage(id: id, revision: 0, ink: ink)
         try write(page)
         return page
     }
@@ -78,25 +100,67 @@ public actor PageStore {
     }
 
     public func load(_ id: UUID) throws -> StoredPage {
-        let page = try PropertyListDecoder().decode(StoredPage.self, from: Data(contentsOf: url(for: id)))
+        try decode(Data(contentsOf: url(for: id)), for: id)
+    }
+
+    private func decode(_ data: Data, for id: UUID) throws -> StoredPage {
+        let page = try PropertyListDecoder().decode(StoredPage.self, from: data)
         guard page.format == 1 else { throw PageStoreError.unsupportedFormat }
         guard page.id == id else { throw PageStoreError.invalidRecord }
         return page
     }
 
     public func prepare(page id: UUID, ink: Data) throws -> PendingPageSave {
-        let base = try issued[id] ?? load(id).revision
+        let base = try issued[id]?.revision ?? load(id).revision
         guard base < UInt64.max else { throw PageStoreError.exhaustedRevision }
         let page = StoredPage(id: id, revision: base + 1, ink: ink)
-        issued[id] = page.revision
-        return PendingPageSave(session: session, page: page)
+        let save = PendingPageSave(session: session, page: page)
+        issued[id] = (page.revision, save.token)
+        return save
+    }
+
+    // The writer submits one contact's samples in order. Keep its exact
+    // starting record, including the encoding. Only the latest receipt can
+    // correct it, even when a later edit reuses a cancelled revision.
+    func saveErase(page id: UUID, ink: Data, replacing original: Data, revision: UInt64,
+                   correcting receipt: EraseReceipt?) throws -> EraseReceipt {
+        let bytes = try Data(contentsOf: url(for: id))
+        let current = try decode(bytes, for: id)
+        if let receipt {
+            guard owns(receipt, current) else { throw PageStoreError.invalidRecord }
+        } else {
+            guard current.revision == revision, current.ink == original,
+                  issued[id]?.revision ?? revision == revision else { throw PageStoreError.invalidRecord }
+        }
+        let base = receipt?.revision ?? revision
+        guard base < UInt64.max else { throw PageStoreError.exhaustedRevision }
+        let page = StoredPage(id: id, revision: base + 1, ink: ink)
+        let save = PendingPageSave(session: session, page: page)
+        try write(page)
+        issued[id] = (page.revision, save.token)
+        return EraseReceipt(save: save, original: receipt?.original ?? bytes)
+    }
+
+    private func owns(_ receipt: EraseReceipt, _ current: StoredPage) -> Bool {
+        let save = receipt.save
+        return save.session == session && issued[current.id]?.token == save.token
+            && current.id == save.page.id && current.revision == save.revision && current.ink == save.page.ink
+    }
+
+    func retractErase(_ receipt: EraseReceipt) throws -> UInt64 {
+        let id = receipt.save.page.id
+        guard try owns(receipt, load(id)) else { throw PageStoreError.invalidRecord }
+        let original = try decode(receipt.original, for: id)
+        try receipt.original.write(to: url(for: id), options: .atomic)
+        issued[id] = nil
+        return original.revision
     }
 
     /// Returns false for a superseded save or a ticket from an earlier opening.
     /// After an I/O error the caller can retry the same ticket until superseded.
     @discardableResult public func commit(_ save: PendingPageSave) throws -> Bool {
         let page = save.page
-        guard save.session == session, issued[page.id] == page.revision else { return false }
+        guard save.session == session, issued[page.id]?.token == save.token else { return false }
         try write(page)
         return true
     }
