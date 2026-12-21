@@ -73,6 +73,9 @@ class ObserverTests(unittest.TestCase):
              patch.object(observer.Path,"read_bytes",return_value=b"executable"), \
              patch.object(observer.Path,"mkdir"), \
              patch.object(observer.Path,"write_text"), \
+             patch.object(observer.Path,"write_bytes"), \
+             patch.object(observer,"source_bytes",return_value=b"trusted supplement"), \
+             patch.object(observer,"dependency_identity",return_value="observed dependencies"), \
              patch.object(observer.Path,"open",return_value=MagicMock()), \
              patch.object(observer,"identity",side_effect=[c,h,e,stage,("0"*40,c[1]) if changed else c,h,e,stage]), \
              patch.object(observer,"stage_sources",return_value={"source":"inert"}), \
@@ -122,6 +125,20 @@ class ObserverTests(unittest.TestCase):
         with patch.object(observer.os,"killpg"):
             self.assertFalse(observer.stop_group(child))
 
+
+
+class CompatibilityTests(unittest.TestCase):
+    def test_swift_and_fixture_rejections(self):
+        self.assertEqual(observer.swift_fixture("Swift version 6.2.3 (release)"),b"")
+        for version,data in [("Swift version 6.1.2",None),("Swift version 6.1.2",b"x"*170+b"\n"),
+                             ("Swift version 6.2.3",b"fixture"),("Swift version 6.1.3",None)]:
+            with self.assertRaises(ValueError):
+                observer.swift_fixture(version,data)
+
+    def test_tool_drift(self):
+        records={"Swift":{"path":"/tool","sha256":"old"}}
+        with patch.object(observer.Path,"read_bytes",return_value=b"changed"):
+            self.assertNotEqual(observer.tool_identity(records),records)
 
 if __name__ == "__main__":
     unittest.main()

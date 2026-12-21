@@ -51,7 +51,47 @@ PRODUCTION = [
     "modules/apple/InkPages.swift",
     "modules/apple/LassoGeometry.swift"
 ]
-GAPS = ("post-paste cold-reopen reselect/move", "successful permitted Retry and cold reopen")
+GAPS = ("runtime qualification of pinned supplemental observers and compatibility fixture",)
+
+
+
+POINT_SHA256 = "cb439fdd11aa4b4f43d20ee7a3c90cd4358c1c406fca4d80ae7260929c20dacf"
+SUPPLEMENT_SHA = "2e913366d7089968ce97f042db2a785fdb725e7c"
+SUPPLEMENTS = {"combined":"d11f066a6ae765d7a35461d084ee8cdc5465bdcc","replay":"c6024df80b93ce3607236678239e30e7792c5043"}
+
+def swift_fixture(version, fixture=None):
+    lines = version.splitlines()
+    matches = lambda v: any(x == "Swift version "+v or x.startswith("Swift version "+v+" ") for x in lines)
+    if matches("6.2.3"):
+        if fixture is not None:
+            raise ValueError("Point compatibility fixture forbidden on Swift 6.2.3.")
+        return b""
+    if not matches("6.1.2") or sys.platform != "linux":
+        raise ValueError("Unsupported Swift version/platform.")
+    if fixture is None:
+        raise ValueError("Swift 6.1.2 requires approved external Point.swift.")
+    if len(fixture) != 171 or not fixture.endswith(b"\n") or b"\r" in fixture or hashlib.sha256(fixture).hexdigest() != POINT_SHA256:
+        raise ValueError("Point.swift size/digest mismatch.")
+    return fixture
+
+def dependency_identity(root):
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Missing dependency directory.")
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        resolved = path.resolve(strict=True)
+        if resolved != root and root not in resolved.parents:
+            raise ValueError("Dependency symlink leaves pinned directory.")
+        if path.is_file():
+            data = path.read_bytes()
+            record = (str(path.relative_to(root)), str(resolved.relative_to(root)), hashlib.sha256(data).hexdigest())
+            digest.update(json.dumps(record).encode()+b"\n")
+    return digest.hexdigest()
+
+def tool_identity(records):
+    return {name: {"path": row["path"], "sha256": hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest()}
+            for name,row in records.items()}
 
 
 def git(root, *args):
@@ -160,15 +200,32 @@ def run_rehearsal(candidate):
             tool_hashes[name] = {"path": str(Path(executable).resolve()),
                                  "sha256": hashlib.sha256(Path(executable).read_bytes()).hexdigest()}
             versions[name] = subprocess.check_output(command, timeout=30, text=True).strip()
-        if (versions["Bun"] != "1.4.2" or not versions["Node"].startswith("v24.")
-                or not any(line.startswith("Swift version 6.2.3 ") or line == "Swift version 6.2.3"
-                           for line in versions["Swift"].splitlines())):
+        if versions["Bun"] != "1.4.2" or not versions["Node"].startswith("v24."):
             raise ValueError("Bun, Node, or Swift pin mismatch.")
+        point_path = os.environ.get("FOLIO_POINT_FIXTURE")
+        point_file = Path(point_path).resolve(strict=True) if point_path else None
+        if point_file is not None and (point_file == candidate or candidate in point_file.parents):
+            raise ValueError("Point fixture must be external to candidate.")
+        point = swift_fixture(versions["Swift"], point_file.read_bytes() if point_file else None)
+        dependencies = dependency_identity(exact / "node_modules")
         output = Path(tempfile.mkdtemp(prefix="folio-primary-observer-"))
         stage = output / "source"
         stage.mkdir()
         manifest = stage_sources(candidate, before[0], HARNESS, stage)
-        binding = dict(sha=before[0], tree=before[1], exact=exact_before,
+        for name, pin in SUPPLEMENTS.items():
+            source = "verification/observers/linux/" + name + ".mjs"
+            data = source_bytes(HARNESS, SUPPLEMENT_SHA, source, pin)
+            target = "Navigation/Tests/Linux/" + name + ".mjs"
+            (stage / target).write_bytes(data)
+            manifest[target] = {"origin": "supplement", "commit": SUPPLEMENT_SHA, "blob": pin,
+                                "sha256": hashlib.sha256(data).hexdigest()}
+        if point:
+            # Append only to the trusted Linux fixture compilation unit.
+            host = stage / "Navigation/Tests/Linux/Host.swift"
+            host.write_bytes(host.read_bytes()+b"\n"+point)
+            manifest["Navigation/Tests/Linux/Host.swift"]["sha256"] = hashlib.sha256(host.read_bytes()).hexdigest()
+            manifest["Point.swift"] = {"origin":"external compatibility fixture", "sha256":POINT_SHA256}
+        binding = dict(dependencies=dependencies, sha=before[0], tree=before[1], exact=exact_before,
                        harness=harness_before, toolchain=versions, executables=tool_hashes,
                        fixtures=manifest, nonce=secrets.token_hex(32))
         (output / "binding.json").write_text(json.dumps(binding, indent=2))
@@ -196,7 +253,10 @@ def run_rehearsal(candidate):
                 raise ValueError("Observer timed out; " + ("owned process group absent." if stopped
                                  else "owned process-group cleanup could not be confirmed."))
         result["exit_code"] = code
-        unchanged = (identity(candidate) == before and identity(HARNESS) == harness_before
+        runtime_unchanged = (tool_identity(tool_hashes) == tool_hashes
+                             and dependency_identity(exact / "node_modules") == dependencies
+                             and (point_file is None or point_file.read_bytes() == point))
+        unchanged = (runtime_unchanged and identity(candidate) == before and identity(HARNESS) == harness_before
                      and identity(exact, allow_ignored=True) == exact_before
                      and identity(stage) == tuple(binding["stage"]))
         result["status"], result["reason"] = completion(code, unchanged)
