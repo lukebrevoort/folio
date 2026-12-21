@@ -59,5 +59,69 @@ class ObserverTests(unittest.TestCase):
         self.assertIn("differs from pin",result["reason"])
         launch.assert_not_called()
 
+
+    def exercise_inert_process(self, changed=False, timeout=False):
+        # Mock every filesystem/process boundary; no product proof or disk writes.
+        candidate=observer.Path("/candidate")
+        exact=observer.Path("/exact")
+        c=("a"*40,"b"*40); h=(observer.HARNESS_SHA,"c"*40)
+        e=(observer.EXACT_SHA,"d"*40); stage=("e"*40,"f"*40)
+        child=MagicMock(); child.wait.return_value=0
+        if timeout:
+            child.wait.side_effect=observer.subprocess.TimeoutExpired("observer",1800)
+        with patch.object(observer.Path,"resolve",lambda self,**kw:self), \
+             patch.object(observer.Path,"read_bytes",return_value=b"executable"), \
+             patch.object(observer.Path,"mkdir"), \
+             patch.object(observer.Path,"write_text"), \
+             patch.object(observer.Path,"open",return_value=MagicMock()), \
+             patch.object(observer,"identity",side_effect=[c,h,e,stage,("0"*40,c[1]) if changed else c,h,e,stage]), \
+             patch.object(observer,"stage_sources",return_value={"source":"inert"}), \
+             patch.object(observer.tempfile,"mkdtemp",return_value="/inert/output"), \
+             patch.object(observer.shutil,"which",return_value="/inert/tool"), \
+             patch.object(observer.subprocess,"check_output",side_effect=["1.4.2","Swift version 6.2.3 (release)","v24.1","Chrome151"]), \
+             patch.object(observer.subprocess,"run"), \
+             patch.object(observer.subprocess,"Popen",return_value=child) as launch, \
+             patch.object(observer,"stop_group",return_value=True) as cleanup, \
+             patch.dict(observer.os.environ,{"EXACT_ROOT":str(exact),"CHROME":"/chrome"}):
+            result,log=observer.run_rehearsal(candidate)
+        self.assertEqual(result["status"],"blocked")
+        self.assertEqual(result["exit_code"],None if timeout else 0)
+        self.assertEqual(log,"")
+        self.assertEqual(result["environment"]["sha"],c[0])
+        self.assertEqual(result["environment"]["stage"],stage)
+        self.assertEqual(len(result["environment"]["nonce"]),64)
+        self.assertEqual(launch.call_args.args[0],["bash","Navigation/Tests/Linux/run.sh","/inert/output"])
+        self.assertTrue(launch.call_args.kwargs["start_new_session"])
+        child.wait.assert_called_once_with(timeout=1800)
+        if timeout:
+            cleanup.assert_called_once_with(child)
+            self.assertIn("owned process group absent",result["reason"])
+        elif changed:
+            self.assertIn("Inputs changed",result["reason"])
+        else:
+            self.assertIn("missing observers",result["reason"])
+
+    def test_inert_complete_process_remains_blocked(self):
+        self.exercise_inert_process()
+
+    def test_inert_post_run_changed_identity(self):
+        self.exercise_inert_process(changed=True)
+
+    def test_inert_timeout_uses_group_cleanup(self):
+        self.exercise_inert_process(timeout=True)
+
+    def test_exited_leader_still_kills_descendants(self):
+        child=MagicMock(); child.pid=123; child.wait.return_value=0
+        with patch.object(observer.os,"killpg",side_effect=[None,None,ProcessLookupError()]) as kill:
+            self.assertTrue(observer.stop_group(child))
+        self.assertEqual([call.args for call in kill.call_args_list],
+                         [(123,observer.signal.SIGTERM),(123,observer.signal.SIGKILL),(123,0)])
+
+    def test_live_group_cleanup_not_confirmed(self):
+        child=MagicMock();child.pid=123;child.wait.return_value=0
+        with patch.object(observer.os,"killpg"):
+            self.assertFalse(observer.stop_group(child))
+
+
 if __name__ == "__main__":
     unittest.main()

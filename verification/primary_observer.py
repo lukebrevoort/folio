@@ -97,6 +97,32 @@ def stage_sources(candidate, sha, harness, stage):
     return manifest
 
 
+def stop_group(child):
+    """Stop our new-session process group, including a surviving descendant."""
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    # The leader exiting does not prove that its descendants exited.
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        return False
+    try:
+        os.killpg(child.pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
 def completion(code, unchanged):
     if not unchanged:
         return "blocked", "Inputs changed during observation."
@@ -134,8 +160,10 @@ def run_rehearsal(candidate):
             tool_hashes[name] = {"path": str(Path(executable).resolve()),
                                  "sha256": hashlib.sha256(Path(executable).read_bytes()).hexdigest()}
             versions[name] = subprocess.check_output(command, timeout=30, text=True).strip()
-        if versions["Bun"] != "1.4.2" or not versions["Node"].startswith("v24."):
-            raise ValueError("Bun or Node pin mismatch.")
+        if (versions["Bun"] != "1.4.2" or not versions["Node"].startswith("v24.")
+                or not any(line.startswith("Swift version 6.2.3 ") or line == "Swift version 6.2.3"
+                           for line in versions["Swift"].splitlines())):
+            raise ValueError("Bun, Node, or Swift pin mismatch.")
         output = Path(tempfile.mkdtemp(prefix="folio-primary-observer-"))
         stage = output / "source"
         stage.mkdir()
@@ -164,13 +192,9 @@ def run_rehearsal(candidate):
             try:
                 code = child.wait(timeout=1800)
             except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGTERM)
-                try:
-                    child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
-                raise ValueError("Observer timed out; process group stopped.")
+                stopped = stop_group(child)
+                raise ValueError("Observer timed out; " + ("owned process group absent." if stopped
+                                 else "owned process-group cleanup could not be confirmed."))
         result["exit_code"] = code
         unchanged = (identity(candidate) == before and identity(HARNESS) == harness_before
                      and identity(exact, allow_ignored=True) == exact_before
