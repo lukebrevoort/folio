@@ -1,0 +1,7 @@
+# Linux primary-app policy plumbing — incomplete draft
+
+This draft keeps every portable check and native evidence validator. Simulator checks move to internal-release while a new mandatory Linux primary-app gate remains blocked: no reviewed observer is registered. This is not a functioning product observer or permission to merge.
+
+The verifier binds clean Git HEAD/tree and creates a new random run nonce. No receipt file, caller command or environment-selected producer is accepted. `validate_result` is only an internal reply-shape validator, not authentication: even a valid synthetic reply cannot make `run_primary` pass. A future reviewed supervisor must independently observe toolchain and fixture identities, launch the normal app entry, read fresh capture bytes for every exact assertion ID, and recheck source and dependencies after execution. It must implement actual Library/mount/writer/swipe/ink/history/cold-reopen/refusal/permitted-Retry checks. Existing stopped corrections are not reopened.
+
+Until that supervisor exists all runs block, including this policy-only bootstrap draft. No exemption from the old gate is granted; approving this policy requires an explicit policy-transition decision. Run `python3 -B verification/test_primary_app.py` for synthetic boundary tests only. Independent review must inspect the exact candidate and must not count these synthetic tests as primary-app evidence.

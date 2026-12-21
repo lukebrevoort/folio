@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 from ci_evidence import GITHUB_REPO
 from manual_evidence import ENVIRONMENTS, OUTCOMES, SHA, is_text, load_json, read_evidence
 from suite_results import test_count
+from primary_app import run_primary
 
 HERE = Path(__file__).resolve().parent
 LANES = ("Portable", "iPad Simulator", "Real Pencil/iPad", "TestFlight signing/install")
@@ -95,6 +96,8 @@ def validate_plan(plan):
 
 
 def run_suite(name, suite, candidate, output, results):
+    if suite.get("kind") == "linux-primary-app":
+        return run_primary(candidate)
     env = os.environ.copy()
     env.update(EXACT_FEEDBACK="0", NO_COLOR="1")
     chrome = env.get("CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
@@ -370,7 +373,7 @@ def main():
             "schema": 1, "plan": plan["name"], "plan_sha256": hashlib.sha256(raw_plan).hexdigest(),
             "runner_sha256": hashlib.sha256(b"".join(
                 name.encode() + b"\0" + (HERE / name).read_bytes()
-                for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py")
+                for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py", "primary_app.py")
             )).hexdigest(),
             "checkout": None if synthetic else str(candidate),
             "synthetic": synthetic, "candidate_sha": sha, "checkout_head": None if synthetic else git(candidate, "rev-parse", "HEAD"),
