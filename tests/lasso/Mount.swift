@@ -58,16 +58,21 @@ final class Mounted {
             try await book.create(blank: Marks.write(Self.witness))
             try book.select(first)
         }
+        let receipt = root.appendingPathComponent("witness.bin")
+        if !seed {
+            try require(FileManager.default.fileExists(atPath: receipt.path), "missing reopen witness")
+        }
         let initial = await state()
         bookID = initial["book"] as! String
         visit = initial["visit"] as! String
-        let pages = initial["pages"] as! [[String: String]]
+        guard let pages = initial["pages"] as? [[String: String]], pages.count == 2 else {
+            throw Mismatch(message: "expected both fixture pages")
+        }
         page = pages[0]["id"]!
         other = pages[1]["id"]!
         try require(initial["active"] as? String == page, "wrong active page")
         try require(initial["canvasMounted"] as? Bool == false, "premature mounted claim")
         originalNeighbor = try file(other)
-        let receipt = root.appendingPathComponent("witness.bin")
         if seed { try originalNeighbor.write(to: receipt) }
         try require(try Data(contentsOf: receipt) == originalNeighbor, "neighbor changed on reopen")
         try mount("pen")
@@ -328,6 +333,117 @@ final class Mounted {
         print("PASS unavailable directory refused \(action), preserved pending edit, Undo history, original and neighbor")
     }
 
+    // The drawing recognizer can own a touch before the tool delegate begins.
+    // Supply that observation on either side of the writer's queue hop.
+    private func rejectHeldHistory(_ op: String, eraser: Bool = false) async throws {
+        let request = await scoped(["op": op, "page": page])
+        let live = canvas
+        let original = live.drawing
+        let before = try file(page)
+        let gesture = live.drawingGestureRecognizer
+        try require(live.isUserInteractionEnabled && (eraser ? live.tool is PKEraserTool : live.tool is PKInkingTool),
+                    "wrong drawing tool before history")
+        for atAdmission in [true, false] {
+            let phase = atAdmission ? "at admission" : "in the queue"
+            gesture.numberOfTouches = atAdmission ? 1 : 0
+            var reply: Message?
+            module.later(request, reply: ExactReply { reply = $0 })
+            let locked = !live.isUserInteractionEnabled
+            gesture.numberOfTouches = atAdmission ? 0 : 1
+            await module.drainFixtureQueue()
+            gesture.numberOfTouches = 0
+            try require(reply?["ok"] as? Bool == false, "\(op) accepted drawing touch \(phase)")
+            try require(locked != atAdmission && live === canvas && live.isUserInteractionEnabled &&
+                        live.drawing == original, "\(op) disturbed the active canvas \(phase)")
+            try require(try file(page) == before && file(other) == originalNeighbor,
+                        "\(op) changed a saved page \(phase)")
+        }
+    }
+
+    // Simulate cancellation by restoring the drawing on the same test canvas.
+    // The host supplies this order and cannot establish PencilKit timing.
+    func ordinaryHistory(seed: Bool) async throws {
+        let one = Self.original + [Mark("first", 100, 40)]
+        let two = one + [Mark("second", 120, 40)]
+        var erased = two
+        erased.remove(at: 2)
+        func contact(_ marks: [Mark]) {
+            let live = canvas
+            live.delegate!.canvasViewDidBeginUsingTool(live)
+            live.drawing.strokes = marks
+            live.delegate!.canvasViewDidEndUsingTool(live)
+        }
+
+        guard seed else {
+            try verify(erased, revision: 8)
+            let cold = await state()
+            try require(cold["canUndo"] as? Bool == false && cold["canRedo"] as? Bool == false,
+                        "reopen inherited an obsolete history")
+            let edited = erased + [Mark("fresh", 95, 90)]
+            contact(edited)
+            await module.drainFixtureQueue()
+            try verify(edited, revision: 9)
+            try await history("undo", erased, revision: 10)
+            try await history("redo", edited, revision: 11)
+            print("PASS cold reopen preserved the erase, accepted fresh Pen and Undo/Redo, neighbor exact")
+            return
+        }
+
+        // There is no yield between contacts. One saved drawing must still
+        // have two Undo steps, and a duplicate button request gets only one.
+        contact(one)
+        contact(two)
+        await module.drainFixtureQueue()
+        try verify(two, revision: 1)
+        try await rejectHeldHistory("undo")
+        let undo = await scoped(["op": "undo", "page": page])
+        var duplicate: Message?
+        let reply: Message = await withCheckedContinuation { continuation in
+            module.later(undo, reply: ExactReply { continuation.resume(returning: $0) })
+            module.later(undo, reply: ExactReply { duplicate = $0 })
+        }
+        try require(reply["ok"] as? Bool == true && duplicate?["ok"] as? Bool == false,
+                    "two rapid Undo deliveries were not accepted exactly once")
+        try require(await call(undo)["ok"] as? Bool == false, "replayed Undo after save was accepted")
+        try verify(one, revision: 2)
+        try await history("undo", Self.original, revision: 3)
+        try await rejectHeldHistory("redo")
+        try await history("redo", one, revision: 4)
+        print("PASS rapid Pen retained two Undo steps, busy Undo/Redo and duplicate Undo refused")
+
+        let before = try file(page)
+        let redo = await scoped(["op": "redo", "page": page])
+        try set("eraser")
+        let live = canvas
+        try require(live.tool is PKEraserTool && live.isUserInteractionEnabled, "missing Eraser")
+        let original = live.drawing
+        live.delegate!.canvasViewDidBeginUsingTool(live)
+        live.drawing.strokes.remove(at: 1)
+        try require(await call(redo)["ok"] as? Bool == false, "Redo interrupted an erase")
+        try require(try file(page) == before, "erase saved during contact")
+        live.delegate!.canvasViewDidEndUsingTool(live)
+        await module.drainFixtureQueue()
+        try verify(one.filter { $0.ink != "cross" }, revision: 5)
+        try require(await state()["canRedo"] as? Bool == false, "erase left old Redo active")
+        live.drawing = original
+        await module.drainFixtureQueue()
+        try require(try file(page) == before, "restoration changed the original record")
+        try verify(one, revision: 4)
+        try require(await state()["canRedo"] as? Bool == true, "restoration lost Redo")
+        try await history("redo", two, revision: 5)
+        print("PASS held Redo refused, restored Eraser contact recovered the file, revision and prior Redo")
+
+        try require(canvas.tool is PKEraserTool && canvas.isUserInteractionEnabled, "history dropped Eraser")
+        contact(erased)
+        await module.drainFixtureQueue()
+        try verify(erased, revision: 6)
+        try await rejectHeldHistory("undo", eraser: true)
+        try await history("undo", two, revision: 7)
+        try await rejectHeldHistory("redo", eraser: true)
+        try await history("redo", erased, revision: 8)
+        print("PASS Eraser refused busy Undo/Redo, idle history changed only the middle mark, neighbor exact")
+    }
+
     func cutAndTransfer() async throws {
         let mounted = canvas
         let before = try file(page)
@@ -424,11 +540,14 @@ private extension Array {
 private enum MountCheck {
     static func main() async throws {
         let m = Mounted(URL(fileURLWithPath: CommandLine.arguments[2]))
-        let seed = CommandLine.arguments[1] != "reopen"
+        let mode = CommandLine.arguments[1]
+        let seed = mode != "reopen"
+        let fixture = m.root.appendingPathComponent("mount-mode")
         do {
             try await m.start(seed: seed)
-            if CommandLine.arguments[1] == "entry" { try await m.serve() }
-            else if seed {
+            if seed { try Data(mode.utf8).write(to: fixture) }
+            if mode == "entry" { return try await m.serve() }
+            if seed {
                 try await Mounted.latePenCases(m.root.appendingPathComponent("handoff"))
                 try await m.guardOwnership()
                 try await m.write()
@@ -440,8 +559,17 @@ private enum MountCheck {
                     try await failure.start(seed: true)
                     try await failure.rejectFailedWrite(action)
                 }
+            } else {
+                // Only the Exact entry seeds a single notebook. A missing
+                // ordinary notebook must still fail a regular writer reopen.
+                let producer = try String(contentsOf: fixture, encoding: .utf8)
+                try require(producer == "entry" || producer == "write", "unknown mount fixture")
+                try await m.reopen()
+                if producer == "entry" { return }
             }
-            else { try await m.reopen() }
+            let writer = Mounted(m.root.appendingPathComponent("ordinary"))
+            try await writer.start(seed: seed)
+            try await writer.ordinaryHistory(seed: seed)
         } catch {
             FileHandle.standardError.write(Data("FAIL \(error)\n".utf8))
             exit(1)
