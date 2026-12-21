@@ -204,6 +204,9 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   for (const [x,y] of [[290,175],[290,230],[230,230],[230,175]]) await reopenedPoint(x,y);
   await pointer.up();
   await reopened.wait(s => s.selection.count === 2, 'cold pasted strokes not selectable');
+  await reopened.page.waitForFunction(() =>
+    document.querySelector('[data-testid="lasso-count"]')?.innerText.trim() === '2 selected' &&
+    document.querySelector('[data-testid="lasso-cut"]')?.disabled === false);
   await reopenedPoint(244,189);
   await pointer.down();
   await reopenedPoint(264,204);
