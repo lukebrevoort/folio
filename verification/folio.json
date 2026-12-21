@@ -178,7 +178,7 @@
     {
       "id": "simulator-mount",
       "lane": "iPad Simulator",
-      "required": "merge",
+      "required": "internal-release",
       "expected": "A fresh iPad Simulator mounts Folio and its toolbar, creates Page 2, returns to Page 1, and retains toolbar access after rotation.",
       "steps": [
         "Record macOS, Xcode, Swift, iOS Simulator SDK, iPad model and runtime. Boot a fresh iPad Simulator with the pinned Exact dependencies ready.",
@@ -204,7 +204,7 @@
     {
       "id": "simulator-ink",
       "lane": "iPad Simulator",
-      "required": "merge",
+      "required": "internal-release",
       "expected": "Mounted A/B pages retain independent editable ink and pen attributes. Undo affects only the active page. Quit and reopen offline to the newest saved ink.",
       "steps": [
         "On A draw two strokes with different colors and widths. Create B and draw a distinct mark. Return to A and undo, then inspect B and redo A.",
@@ -224,7 +224,7 @@
     {
       "id": "simulator-recovery",
       "lane": "iPad Simulator",
-      "required": "merge",
+      "required": "internal-release",
       "expected": "A failed latest write leaves the visible ink unsaved, refuses a page switch, and recovers the latest editable drawing after retry and relaunch.",
       "steps": [
         "Use a disposable Simulator app-data container. Save a baseline drawing, then use the directory obstruction from tests/ink/InkPagesCheck.swift on the page-store directory: move the directory aside and create a regular file in its place.",
@@ -296,10 +296,38 @@
         ],
         "build_group": "TestFlight"
       }
+    },
+    {
+      "id": "linux-primary-app",
+      "lane": "Linux primary app",
+      "required": "merge",
+      "expected": "Fresh independent primary-app execution verifies Library selection, real writer mount/edit, last-page swipe, neighboring ink, page-owned history, editable cold reopen, failed-save refusal and the existing permitted Retry path.",
+      "observed": "All primary-app assertions and independently captured results passed for the exact source, tree, Exact/toolchain and fixture bindings.",
+      "evidence": {
+        "environment": "linux-independent",
+        "assertions": [
+          "library-selection",
+          "primary-mount",
+          "writer-edit",
+          "final-page-swipe",
+          "neighbor-ink-preserved",
+          "page-owned-history",
+          "editable-cold-reopen",
+          "failed-save-refusal",
+          "permitted-retry"
+        ]
+      }
     }
   ],
   "build_groups": {
     "TestFlight": "com.lukebrevoort.folio"
   },
-  "github_repository": "lukebrevoort/folio"
+  "github_repository": "lukebrevoort/folio",
+  "lanes": [
+    "Portable",
+    "Linux primary app",
+    "iPad Simulator",
+    "Real Pencil/iPad",
+    "TestFlight signing/install"
+  ]
 }

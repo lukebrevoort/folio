@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 from ci_evidence import GITHUB_REPO
 from manual_evidence import ENVIRONMENTS, OUTCOMES, SHA, is_text, load_json, read_evidence
 from suite_results import test_count
+from independent_review import validate_review
 
 HERE = Path(__file__).resolve().parent
 LANES = ("Portable", "iPad Simulator", "Real Pencil/iPad", "TestFlight signing/install")
@@ -317,6 +318,8 @@ def main():
     run.add_argument("--builder")
     run.add_argument("--independent-reviewer")
     run.add_argument("--skip-portable", action="store_true")
+    run.add_argument("--merge-preview")
+    run.add_argument("--reviewer-designation")
     modes.add_parser("sample", help="Run the synthetic demonstration with a known failure.")
     for mode in modes.choices.values():
         mode.add_argument("--output", type=Path, required=True, help="New directory outside the checkouts.")
@@ -355,6 +358,23 @@ def main():
         evidence_path = HERE / "sample-evidence.json" if synthetic else args.evidence
         problem = None if synthetic else checkout_problem(candidate, sha)
         evidence = read_evidence(evidence_path, plan, sha, verify_ci=not synthetic and not problem)
+        expected = None
+        linux = evidence.get("linux-primary-app")
+        if not synthetic and linux and linux.get("status") in ("passed","failed"):
+            try:
+                preview = args.merge_preview
+                if not preview or not SHA.fullmatch(preview):
+                    raise ValueError("Exact merge-preview SHA required.")
+                main_sha = git(candidate,"rev-parse","refs/remotes/origin/main")
+                parents = git(candidate,"show","-s","--format=%P",preview).split()
+                if parents != [main_sha,sha]:
+                    raise ValueError("Preview must merge this candidate into current fetched main.")
+                expected = dict(candidate_sha=sha,candidate_tree=git(candidate,"rev-parse","HEAD^{tree}"),
+                                main_sha=main_sha,merge_sha=preview,
+                                merge_tree=git(candidate,"rev-parse",preview+"^{tree}"))
+                validate_review(linux,expected,builder,reviewer,args.reviewer_designation)
+            except (ValueError,OSError) as error:
+                linux.update(status="blocked",reason=str(error))
         os.umask(0o077)
         output.mkdir(mode=0o700)
         rows = observations(
@@ -366,11 +386,13 @@ def main():
                 for row in rows:
                     if "command" in row and row["status"] == "passed":
                         row.update(status="blocked", reason="The candidate checkout changed during verification.")
+        if not synthetic and expected is not None and git(candidate,"rev-parse","refs/remotes/origin/main") != expected["main_sha"]:
+            problem = "Main changed during review."
         report = {
             "schema": 1, "plan": plan["name"], "plan_sha256": hashlib.sha256(raw_plan).hexdigest(),
             "runner_sha256": hashlib.sha256(b"".join(
                 name.encode() + b"\0" + (HERE / name).read_bytes()
-                for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py")
+                for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py", "independent_review.py")
             )).hexdigest(),
             "checkout": None if synthetic else str(candidate),
             "synthetic": synthetic, "candidate_sha": sha, "checkout_head": None if synthetic else git(candidate, "rev-parse", "HEAD"),

@@ -14,6 +14,7 @@ EXECUTED = ("passed", "failed")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,2}")
 BUNDLE_ID = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 ENVIRONMENTS = {
+    "linux-independent": {"platform":"linux", "distribution": re.compile(r".+"), "browser":re.compile(r".+")},
     "ipad-simulator": {"platform": "macos", "macos_version": VERSION, "xcode_version": VERSION,
                        "ipados_version": VERSION, "device_model": re.compile(r"iPad\b.*")},
     "pencil-ipad": {"platform": "ipados", "ipados_version": VERSION,
@@ -128,6 +129,8 @@ def read_evidence(path, plan, candidate_sha, *, verify_ci):
     for check_id, entry in entries.items():
         if entry["status"] != "passed" or not verify_ci:
             continue
+        if allowed[check_id]["evidence"]["environment"] == "linux-independent":
+            continue  # Explicit human review authority is checked by the CLI, not CI.
         problem = verify_source(entry, allowed[check_id], plan.get("github_repository"), load_json)
         entry["ci_verified"] = problem is None
         if problem:
@@ -147,6 +150,8 @@ def validate_entry(entry, check, directory, sources, builds, plan, candidate_sha
     profile = check["evidence"]
     group = profile.get("build_group")
     fields = {"sha", "status", "reason", "environment", "assertions", "steps", "artifacts"}
+    if profile["environment"] == "linux-independent":
+        fields.add("review")
     if group:
         fields.add("build")
     if entry.keys() - {"ci"} != fields:
