@@ -47,14 +47,24 @@ def validate_review(entry, expected, builder, reviewer, designation):
     retained=review["retention"]
     if not isinstance(retained,list) or len(retained)!=len(entry["artifacts"]):
         raise ValueError("Every artifact needs versioned private retention.")
+    versions = {}
     for artifact, record in zip(entry["artifacts"],retained):
         if not isinstance(record,dict) or set(record)!={"uri","version","sha256","readback_sha256","private","readback_by"}:
             raise ValueError("Incomplete private readback record.")
         uri=urlsplit(record["uri"]) if isinstance(record["uri"],str) else None
-        if (uri is None or uri.scheme!="https" or not uri.hostname or uri.username is not None or uri.password is not None
+        if (uri is None or uri.scheme!="https" or not uri.hostname or uri.username is not None or uri.password is not None or uri.fragment
                 or not isinstance(record["version"],str) or not record["version"].strip()
                 or record["private"] is not True or record["readback_by"]!=reviewer):
             raise ValueError("Independent private versioned readback required.")
         digest=artifact.get("sha256")
         if not isinstance(digest,str) or not HASH.fullmatch(digest) or record["sha256"]!=digest or record["readback_sha256"]!=digest:
             raise ValueError("Local capture and retained readback hashes must match.")
+        host=uri.hostname.lower()
+        if ":" in host:
+            host="["+host+"]"
+        port=uri.port
+        if port not in (None,443):
+            host+=":"+str(port)
+        canonical=("https",host,uri.path or "/",uri.query,record["version"])
+        if versions.setdefault(canonical,digest)!=digest:
+            raise ValueError("Conflicting hashes for the same immutable retained version.")

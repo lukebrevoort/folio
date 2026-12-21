@@ -36,5 +36,23 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_review(entry,binding,"builder","reviewer","Luke decision record")
 
+
+    def test_retained_version_conflict_canonical_aliases(self):
+        for location in ("https://private.invalid/evidence",
+                         "https://PRIVATE.INVALID:443/evidence"):
+            entry,binding=self.sample()
+            entry["artifacts"].append({"sha256":"a"*64})
+            retained=copy.deepcopy(entry["review"]["retention"][0])
+            retained.update(uri=location,sha256="a"*64,readback_sha256="a"*64)
+            entry["review"]["retention"].append(retained)
+            with self.assertRaisesRegex(ValueError,"Conflicting hashes"):
+                validate_review(entry,binding,"builder","reviewer","Luke decision record")
+
+    def test_retention_fragment_rejected(self):
+        entry,binding=self.sample()
+        entry["review"]["retention"][0]["uri"]+="#alias"
+        with self.assertRaises(ValueError):
+            validate_review(entry,binding,"builder","reviewer","Luke decision record")
+
 if __name__=="__main__":
     unittest.main()
