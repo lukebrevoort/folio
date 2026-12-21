@@ -152,5 +152,25 @@ class CompatibilityTests(unittest.TestCase):
         with patch.object(observer,"tool_identity",return_value=records), patch.object(observer,"dependency_identity",return_value="changed"):
             self.assertFalse(observer.runtime_matches(records,observer.Path("/deps"),"original"))
 
+
+class WorkspaceDependencyTests(unittest.TestCase):
+    def test_only_literal_known_workspace_link(self):
+        observer.validate_workspace_link("@exact/actions","../../packages/actions")
+        for relative,literal in [("@exact/other","../../packages/actions"),
+                                  ("@exact/actions","/exact/packages/actions"),
+                                  ("@exact/actions","../../packages/other"),
+                                  ("@exact/actions","../../packages/actions/../actions")]:
+            with self.assertRaises(ValueError):
+                observer.validate_workspace_link(relative,literal)
+
+    def test_tracked_closure_and_drift(self):
+        tracked={"packages/actions/package.json":b"pinned"}
+        first=observer.validate_workspace_files(tracked,dict(tracked))
+        self.assertEqual(first,observer.validate_workspace_files(tracked,dict(tracked)))
+        for observed in [{}, {**tracked,"packages/actions/untracked":b"extra"},
+                         {"packages/actions/package.json":b"changed"}]:
+            with self.assertRaises(ValueError):
+                observer.validate_workspace_files(tracked,observed)
+
 if __name__ == "__main__":
     unittest.main()

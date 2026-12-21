@@ -74,20 +74,91 @@ def swift_fixture(version, fixture=None):
         raise ValueError("Point.swift size/digest mismatch.")
     return fixture
 
+def validate_workspace_link(relative, literal):
+    if relative != "@exact/actions" or literal != "../../packages/actions":
+        raise ValueError("Unapproved external dependency link.")
+
+
+def validate_workspace_files(tracked, observed):
+    if not tracked or set(tracked) != set(observed):
+        raise ValueError("Workspace target has missing or untracked files.")
+    for path, data in tracked.items():
+        if observed[path] != data:
+            raise ValueError("Workspace tracked source changed.")
+    return hashlib.sha256(b"".join(
+        json.dumps((path, hashlib.sha256(tracked[path]).hexdigest())).encode()+b"\n"
+        for path in sorted(tracked))).hexdigest()
+
+
+def workspace_identity(exact):
+    if git(exact, "rev-parse", "HEAD").decode().strip() != EXACT_SHA:
+        raise ValueError("Workspace target requires pinned Exact HEAD.")
+    target = exact / "packages/actions"
+    # No symlink aliases in the target or its parents.
+    if (exact / "packages").is_symlink() or target.is_symlink():
+        raise ValueError("Workspace target alias forbidden.")
+    tracked = {}
+    modes = {}
+    records = git(exact, "ls-tree", "-r", "-z", EXACT_SHA, "--", "packages/actions")
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        meta, raw_path = record.split(b"\t", 1)
+        mode, kind, blob = meta.decode().split()
+        path = raw_path.decode()
+        if mode not in ("100644", "100755") or kind != "blob":
+            raise ValueError("Workspace target contains non-regular tracked input.")
+        if not path.startswith("packages/actions/"):
+            raise ValueError("Workspace tracked path escaped allowlist.")
+        tracked[path] = git(exact, "show", EXACT_SHA + ":" + path)
+        modes[path] = mode
+    observed = {}
+    for path in target.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("Workspace target contains symlink/cycle.")
+        if path.is_file():
+            relative = str(path.relative_to(exact))
+            if relative not in modes or bool(path.stat().st_mode & 0o111) != (modes[relative] == "100755"):
+                raise ValueError("Untracked workspace file or executable mode drift.")
+            observed[relative] = path.read_bytes()
+        elif path.is_dir():
+            prefix = str(path.relative_to(exact)) + "/"
+            if not any(name.startswith(prefix) for name in tracked):
+                raise ValueError("Untracked workspace directory.")
+        else:
+            raise ValueError("Workspace target contains special input.")
+    closure = validate_workspace_files(tracked, observed)
+    return {"commit": EXACT_SHA,
+            "tree": git(exact, "rev-parse", EXACT_SHA+"^{tree}").decode().strip(),
+            "closure": closure}
+
+
 def dependency_identity(root):
     root = root.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Missing dependency directory.")
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):
+        relative = str(path.relative_to(root))
+        literal = os.readlink(path) if path.is_symlink() else None
         resolved = path.resolve(strict=True)
         if resolved != root and root not in resolved.parents:
-            raise ValueError("Dependency symlink leaves pinned directory.")
+            validate_workspace_link(relative, literal)
+            exact = root.parent
+            # Validate literal and canonical location before reading any target files.
+            if resolved != exact / "packages/actions":
+                raise ValueError("Workspace link target alias/escape.")
+            record = (relative, literal, workspace_identity(exact))
+            digest.update(json.dumps(record, sort_keys=True).encode()+b"\n")
+            continue
+        if literal is not None:
+            digest.update(json.dumps((relative, "symlink", literal)).encode()+b"\n")
         if path.is_file():
             data = path.read_bytes()
-            record = (str(path.relative_to(root)), str(resolved.relative_to(root)), hashlib.sha256(data).hexdigest())
+            record = (relative, str(resolved.relative_to(root)), hashlib.sha256(data).hexdigest())
             digest.update(json.dumps(record).encode()+b"\n")
     return digest.hexdigest()
+
 
 def tool_identity(records):
     observed = {}
