@@ -17,6 +17,9 @@ struct Transport {
     page: String,
     book: String,
     visit: String,
+    revision: String,
+    undo_ticket: String,
+    redo_ticket: String,
     selected: u64,
     other: String,
     navigation: Vec<String>,
@@ -63,6 +66,9 @@ impl Transport {
             page: String::new(),
             book: String::new(),
             visit: String::new(),
+            revision: String::new(),
+            undo_ticket: String::new(),
+            redo_ticket: String::new(),
             selected: 0,
             other: String::new(),
             navigation: vec![],
@@ -95,6 +101,9 @@ impl Transport {
         self.other = reply["pages"][1]["id"].as_str().unwrap().into();
         self.book = reply["book"].as_str().unwrap().into();
         self.visit = reply["visit"].as_str().unwrap().into();
+        self.revision = reply["revision"].as_str().unwrap().into();
+        self.undo_ticket = reply["undoTicket"].as_str().unwrap().into();
+        self.redo_ticket = reply["redoTicket"].as_str().unwrap().into();
         let mut values = vec![record(frame, &[
             "ticket", "count", "canPaste", "left", "top", "right", "bottom",
         ])];
@@ -111,7 +120,7 @@ impl Transport {
         values.push(Value::list(pages.collect()));
         values.push(field(&reply["active"]));
         values.push(record(&reply["tool"], &["color", "width", "custom", "recents"]));
-        for name in ["dirty", "failed", "canUndo", "canRedo"] {
+        for name in ["dirty", "failed", "canUndo", "canRedo", "undoTicket", "redoTicket"] {
             values.push(field(&reply[name]));
         }
         Value::record(values)
@@ -138,9 +147,19 @@ impl DataSource for Transport {
             assert_eq!(args[5].as_str(), Some(self.visit.as_str()));
             (args[1].as_str().unwrap(), args[3].as_str().unwrap())
         } else {
-            assert_eq!(source, "write");
-            assert_eq!(args[1].as_str(), Some(self.page.as_str()));
-            (args[0].as_str().unwrap(), "")
+            assert_eq!(source, "stepHistory");
+            assert_eq!(args.len(), 6);
+            let action = args[0].as_str().unwrap();
+            let ticket = match action {
+                "undo" => &self.undo_ticket,
+                "redo" => &self.redo_ticket,
+                _ => panic!("unexpected history action"),
+            };
+            assert!(!ticket.is_empty());
+            for (arg, expected) in args[1..].iter().zip([&self.page, &self.book, &self.visit, &self.revision, ticket]) {
+                assert_eq!(arg.as_str(), Some(expected.as_str()));
+            }
+            (action, "")
         };
         println!("Folio event {action} [{path}]");
         self.events.push((action.into(), path.into()));

@@ -46,8 +46,12 @@ final class Mounted {
     // writer probes below construct requests directly.
     func scoped(_ message: Message) async -> Message {
         let snapshot = await state()
-        return message.merging(["book": bookID, "visit": visit, "source": snapshot["active"]!,
-                                "revision": snapshot["revision"]!, "folder": ""]) { old, _ in old }
+        var packet = message.merging(["book": bookID, "visit": visit, "source": snapshot["active"]!,
+                                      "revision": snapshot["revision"]!, "folder": ""]) { old, _ in old }
+        if let op = message["op"] as? String, op == "undo" || op == "redo" {
+            packet["ticket"] = snapshot[op + "Ticket"]
+        }
+        return packet
     }
 
     func start(seed: Bool) async throws {
@@ -72,6 +76,8 @@ final class Mounted {
         other = pages[1]["id"]!
         try require(initial["active"] as? String == page, "wrong active page")
         try require(initial["canvasMounted"] as? Bool == false, "premature mounted claim")
+        try require(initial["undoTicket"] as? String == "" && initial["redoTicket"] as? String == "",
+                    "unmounted writer published history tickets")
         originalNeighbor = try file(other)
         if seed { try originalNeighbor.write(to: receipt) }
         try require(try Data(contentsOf: receipt) == originalNeighbor, "neighbor changed on reopen")
@@ -117,8 +123,11 @@ final class Mounted {
     }
 
     func history(_ op: String, _ expected: [Mark], revision: UInt64) async throws {
-        let response = await call(scoped(["op": op, "page": page]))
+        let request = await scoped(["op": op, "page": page])
+        let response = await call(request)
         try require(response["ok"] as? Bool == true, "history refused")
+        guard let receipt = response["receipt"] as? [String: String], receipt == request as? [String: String]
+        else { throw Mismatch(message: "wrong history receipt") }
         try verify(expected, revision: revision)
         try require(await selection()["count"] as? Int == 0, "history retained an obsolete selection")
     }
@@ -336,7 +345,6 @@ final class Mounted {
     // The drawing recognizer can own a touch before the tool delegate begins.
     // Supply that observation on either side of the writer's queue hop.
     private func rejectHeldHistory(_ op: String, eraser: Bool = false) async throws {
-        let request = await scoped(["op": op, "page": page])
         let live = canvas
         let original = live.drawing
         let before = try file(page)
@@ -344,6 +352,7 @@ final class Mounted {
         try require(live.isUserInteractionEnabled && (eraser ? live.tool is PKEraserTool : live.tool is PKInkingTool),
                     "wrong drawing tool before history")
         for atAdmission in [true, false] {
+            let request = await scoped(["op": op, "page": page])
             let phase = atAdmission ? "at admission" : "in the queue"
             gesture.numberOfTouches = atAdmission ? 1 : 0
             var reply: Message?
@@ -352,12 +361,30 @@ final class Mounted {
             gesture.numberOfTouches = atAdmission ? 0 : 1
             await module.drainFixtureQueue()
             gesture.numberOfTouches = 0
+            try require(await call(request)["ok"] as? Bool == false, "held request revived after lift")
             try require(reply?["ok"] as? Bool == false, "\(op) accepted drawing touch \(phase)")
             try require(locked != atAdmission && live === canvas && live.isUserInteractionEnabled &&
                         live.drawing == original, "\(op) disturbed the active canvas \(phase)")
             try require(try file(page) == before && file(other) == originalNeighbor,
                         "\(op) changed a saved page \(phase)")
         }
+    }
+
+    private func challengeHistoryTickets() async throws {
+        let undo = await scoped(["op": "undo", "page": page])
+        let redo = await scoped(["op": "redo", "page": page])
+        guard let a = undo["ticket"] as? String, let b = redo["ticket"] as? String,
+              !a.isEmpty, !b.isEmpty, a != b else { throw Mismatch(message: "missing distinct tickets") }
+        let before = try file(page)
+        var wrong = undo
+        wrong["op"] = "redo"
+        try require(await call(wrong)["ok"] as? Bool == false, "Undo ticket authorized Redo")
+        wrong["ticket"] = nil
+        try require(await call(wrong)["ok"] as? Bool == false, "bare Redo accepted")
+        let refreshed = await state()
+        try require(refreshed["undoTicket"] as? String == a && refreshed["redoTicket"] as? String == b,
+                    "refresh or stale command consumed current tickets")
+        try require(try file(page) == before, "foreign ticket wrote a page")
     }
 
     // Simulate cancellation by restoring the drawing on the same test canvas.
@@ -379,6 +406,8 @@ final class Mounted {
             let cold = await state()
             try require(cold["canUndo"] as? Bool == false && cold["canRedo"] as? Bool == false,
                         "reopen inherited an obsolete history")
+            try require(cold["undoTicket"] as? String == "" && cold["redoTicket"] as? String == "",
+                        "cold reopen inherited history tickets")
             let edited = erased + [Mark("fresh", 95, 90)]
             contact(edited)
             await module.drainFixtureQueue()
@@ -411,6 +440,7 @@ final class Mounted {
         try await history("redo", one, revision: 4)
         print("PASS rapid Pen retained two Undo steps, busy Undo/Redo and duplicate Undo refused")
 
+        try await challengeHistoryTickets()
         let before = try file(page)
         let redo = await scoped(["op": "redo", "page": page])
         try set("eraser")
@@ -425,12 +455,40 @@ final class Mounted {
         await module.drainFixtureQueue()
         try verify(one.filter { $0.ink != "cross" }, revision: 5)
         try require(await state()["canRedo"] as? Bool == false, "erase left old Redo active")
+        let oldUndo = await scoped(["op": "undo", "page": page])
         live.drawing = original
         await module.drainFixtureQueue()
         try require(try file(page) == before, "restoration changed the original record")
         try verify(one, revision: 4)
+
+        // Keep the same canvas, page and visit. Erase a different mark at
+        // the reused revision, then deliver the first Undo exactly once.
+        let different = one.filter { $0.ink != "red" }
+        contact(different)
+        await module.drainFixtureQueue()
+        try verify(different, revision: 5)
+        try require(canvas === live, "second erase replaced the canvas")
+        try require(await call(oldUndo)["ok"] as? Bool == false, "old Undo changed a different erase at revision 5")
+        try verify(different, revision: 5)
+        live.drawing = original
+        await module.drainFixtureQueue()
         try require(await state()["canRedo"] as? Bool == true, "restoration lost Redo")
+
+        let oldRedo = await scoped(["op": "redo", "page": page])
+        contact(different)
+        await module.drainFixtureQueue()
+        try verify(different, revision: 5)
+        live.drawing = original
+        await module.drainFixtureQueue()
+        let current = await state()["redoTicket"] as? String
+        try require(current != nil && current != "" && current != oldRedo["ticket"] as? String,
+                    "restoration reused the old Redo ticket")
+        try require(await call(oldRedo)["ok"] as? Bool == false, "old Redo changed a later restoration at revision 4")
+        try require(await state()["redoTicket"] as? String == current, "delayed Redo consumed the fresh ticket")
+        try require(try file(page) == before, "replayed history changed the restored file")
+        try verify(one, revision: 4)
         try await history("redo", two, revision: 5)
+        print("PASS single delayed Undo and Redo refused across restored revisions, fresh Redo committed")
         print("PASS held Redo refused, restored Eraser contact recovered the file, revision and prior Redo")
 
         try require(canvas.tool is PKEraserTool && canvas.isUserInteractionEnabled, "history dropped Eraser")
@@ -438,6 +496,14 @@ final class Mounted {
         await module.drainFixtureQueue()
         try verify(erased, revision: 6)
         try await rejectHeldHistory("undo", eraser: true)
+        let queued = await scoped(["op": "undo", "page": page])
+        var answer: Message?
+        module.later(queued, reply: ExactReply { answer = $0 })
+        try require(!canvas.isUserInteractionEnabled, "Undo was not queued")
+        try mount("eraser")
+        await module.drainFixtureQueue()
+        try require(answer?["ok"] as? Bool == false, "queued Undo crossed canvas replacement")
+        try verify(erased, revision: 6)
         try await history("undo", two, revision: 7)
         try await rejectHeldHistory("redo", eraser: true)
         try await history("redo", erased, revision: 8)

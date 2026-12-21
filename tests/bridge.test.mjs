@@ -41,6 +41,8 @@ test('unsupported hosts report unavailable and never call the module', async () 
   const unavailable = await call('writingState', ['ios']);
   assert.equal(unavailable.ready, false);
   assert.equal(unavailable.canvasMounted, false);
+  assert.equal(unavailable.undoTicket, '');
+  assert.equal(unavailable.redoTicket, '');
 });
 
 test('native state is observed and unsaved or undo state is preserved', async () => {
@@ -57,17 +59,53 @@ test('native state is observed and unsaved or undo state is preserved', async ()
 test('page-scoped commands and tool changes reach native with only their expected fields', async () => {
   const sent = [];
   const native = { available: true, later: request => { sent.push(request); return { ok: true }; } };
-  for (const [op, page] of [['newPage', b], ['openPage', a], ['undo', b], ['redo', b], ['retry', b], ['saveTool', b], ['returnToLibrary', b]]) {
+  for (const [op, page] of [['newPage', b], ['openPage', a], ['retry', b], ['saveTool', b], ['returnToLibrary', b]]) {
     assert.deepEqual(await command(op, page, native), { ok: true, error: '' });
   }
   const cover = { book, visit, source: '', revision: '', folder: a };
   assert.equal((await command('openNotebook', b, native, cover)).ok, true);
   assert.deepEqual(sent, [
     { op: 'newPage', page: b, ...scope }, { op: 'openPage', page: a, ...scope },
-    { op: 'undo', page: b, ...scope }, { op: 'redo', page: b, ...scope },
     { op: 'retry', page: b, ...scope }, { op: 'saveTool', page: b, ...scope, tool },
     { op: 'returnToLibrary', page: b, ...scope }, { op: 'openNotebook', page: b, ...cover },
   ]);
+});
+
+test('history requires the current action ticket and an exact one-action receipt', async () => {
+  const sent = [];
+  const native = { available: true, later: packet => {
+    sent.push(packet);
+    return { ok: true, error: '', receipt: { ...packet } };
+  }};
+  const args = ['undo', b, book, visit, scope.revision, a];
+  for (const op of ['undo', 'redo']) assert.equal((await command(op, b, native)).ok, false);
+  for (const [index,value] of [[0,'openPage'], [1,''], [2,null], [3,'x'], [4,'01'], [5,''], [5,2]]) {
+    assert.equal((await call('stepHistory', args.with(index, value), native)).ok, false);
+  }
+  for (const bad of [args.slice(0,-1), [...args, 'extra']]) {
+    assert.equal((await call('stepHistory', bad, native)).ok, false);
+  }
+  assert.equal(sent.length, 0);
+  const packet = { op:'undo', page:b, ...scope, ticket:a };
+  const second = '00112233-4455-4677-8899-AABBCCDDEEF1';
+  assert.deepEqual(await call('stepHistory', args, native), { ok:true, error:'' });
+  assert.deepEqual(await call('stepHistory', args.with(0,'redo').with(5,second), native), { ok:true, error:'' });
+  assert.deepEqual(sent, [packet, {...packet, op:'redo', ticket:second}]);
+  const stale = { available:true, later: captured => {
+    captured.ticket = a;
+    return {ok:true, error:'', receipt:captured};
+  }};
+  assert.equal((await call('stepHistory', args.with(5,second), stale)).ok, false);
+
+  const receive = reply => call('stepHistory', args, {available:true, later:() => reply});
+  for (const patch of [{op:'redo'}, {page:a}, {source:a}, {book:a}, {visit:a}, {revision:'4'},
+    {folder:a}, {ticket:b}, {ticket:undefined}, {extra:true}]) {
+    assert.equal((await receive({ok:true, error:'', receipt:{...packet, ...patch}})).ok, false);
+  }
+  for (const reply of [{ok:true}, {ok:true, error:'', receipt:null}, {ok:false, receipt:packet},
+    {ok:1, error:'', receipt:packet}, {ok:true, error:'not saved', receipt:packet}]) {
+    assert.equal((await receive(reply)).ok, false);
+  }
 });
 
 test('missing ownership, invalid revision, mixed surfaces and fabricated gesture commands never reach native', async () => {
