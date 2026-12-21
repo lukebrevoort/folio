@@ -81,7 +81,7 @@ class ObserverTests(unittest.TestCase):
              patch.object(observer,"stage_sources",return_value={"source":"inert"}), \
              patch.object(observer.tempfile,"mkdtemp",return_value="/inert/output"), \
              patch.object(observer.shutil,"which",return_value="/inert/tool"), \
-             patch.object(observer.subprocess,"check_output",side_effect=["1.4.2","Swift version 6.2.3 (release)","v24.1","Chrome151"]), \
+             patch.object(observer.subprocess,"check_output",side_effect=["1.4.2","Swift version 6.2.3 (release)","v24.22.3","Chrome151"]), \
              patch.object(observer.subprocess,"run"), \
              patch.object(observer.subprocess,"Popen",return_value=child) as launch, \
              patch.object(observer,"stop_group",return_value=True) as cleanup, \
@@ -136,9 +136,21 @@ class CompatibilityTests(unittest.TestCase):
                 observer.swift_fixture(version,data)
 
     def test_tool_drift(self):
-        records={"Swift":{"path":"/tool","sha256":"old"}}
-        with patch.object(observer.Path,"read_bytes",return_value=b"changed"):
+        records={"Swift":{"invocation":"swiftc","path":"/tool","sha256":"old"}}
+        with patch.object(observer.Path,"read_bytes",return_value=b"changed"), patch.object(observer.shutil,"which",return_value="/tool"), patch.object(observer.Path,"resolve",lambda self,**kw:self):
             self.assertNotEqual(observer.tool_identity(records),records)
+
+
+    def test_alias_retarget_same_bytes(self):
+        digest=observer.hashlib.sha256(b"same").hexdigest()
+        records={"Swift":{"invocation":"swiftc","path":"/old","sha256":digest}}
+        with patch.object(observer.shutil,"which",return_value="/new"), patch.object(observer.Path,"resolve",lambda self,**kw:self), patch.object(observer.Path,"read_bytes",return_value=b"same"):
+            self.assertNotEqual(observer.tool_identity(records),records)
+
+    def test_dependency_drift(self):
+        records={"inert":"identity"}
+        with patch.object(observer,"tool_identity",return_value=records), patch.object(observer,"dependency_identity",return_value="changed"):
+            self.assertFalse(observer.runtime_matches(records,observer.Path("/deps"),"original"))
 
 if __name__ == "__main__":
     unittest.main()

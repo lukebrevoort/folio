@@ -90,8 +90,20 @@ def dependency_identity(root):
     return digest.hexdigest()
 
 def tool_identity(records):
-    return {name: {"path": row["path"], "sha256": hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest()}
-            for name,row in records.items()}
+    observed = {}
+    for name,row in records.items():
+        executable = shutil.which(row["invocation"])
+        if executable is None:
+            raise ValueError("Tool selector no longer resolves: " + row["invocation"])
+        target = Path(executable).resolve(strict=True)
+        observed[name] = {"invocation": row["invocation"], "path": str(target),
+                          "sha256": hashlib.sha256(target.read_bytes()).hexdigest()}
+    return observed
+
+
+def runtime_matches(records, dependency_root, expected_dependencies):
+    return (tool_identity(records) == records
+            and dependency_identity(dependency_root) == expected_dependencies)
 
 
 def git(root, *args):
@@ -197,10 +209,10 @@ def run_rehearsal(candidate):
             executable = shutil.which(command[0])
             if executable is None:
                 raise ValueError("Missing executable: " + command[0])
-            tool_hashes[name] = {"path": str(Path(executable).resolve()),
+            tool_hashes[name] = {"invocation": command[0], "path": str(Path(executable).resolve()),
                                  "sha256": hashlib.sha256(Path(executable).read_bytes()).hexdigest()}
             versions[name] = subprocess.check_output(command, timeout=30, text=True).strip()
-        if versions["Bun"] != "1.4.2" or not versions["Node"].startswith("v24."):
+        if versions["Bun"] != "1.4.2" or versions["Node"] != "v24.22.3":
             raise ValueError("Bun, Node, or Swift pin mismatch.")
         point_path = os.environ.get("FOLIO_POINT_FIXTURE")
         point_file = Path(point_path).resolve(strict=True) if point_path else None
@@ -239,10 +251,12 @@ def run_rehearsal(candidate):
         binding["stage"] = identity(stage)
         (output / "binding.json").write_text(json.dumps(binding, indent=2))
         env = {k:v for k,v in os.environ.items() if k in ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR")}
-        env.update(EXACT_ROOT=str(exact), CHROME=chrome, EXACT_NO_CACHE="1",
+        env.update(EXACT_ROOT=str(exact), CHROME=tool_hashes["Chrome"]["path"], EXACT_NO_CACHE="1",
                    EXACT_FEEDBACK="0", CARGO_NET_OFFLINE="true")
         command = ["bash", "Navigation/Tests/Linux/run.sh", str(output)]
         result.update(command=command, environment=binding)
+        if not runtime_matches(tool_hashes, exact / "node_modules", dependencies):
+            raise ValueError("Tool resolution or dependencies changed before dispatch.")
         with (output / "observer.log").open("wb") as log:
             child = subprocess.Popen(command, cwd=stage, env=env, stdout=log,
                                      stderr=subprocess.STDOUT, start_new_session=True)
@@ -253,8 +267,7 @@ def run_rehearsal(candidate):
                 raise ValueError("Observer timed out; " + ("owned process group absent." if stopped
                                  else "owned process-group cleanup could not be confirmed."))
         result["exit_code"] = code
-        runtime_unchanged = (tool_identity(tool_hashes) == tool_hashes
-                             and dependency_identity(exact / "node_modules") == dependencies
+        runtime_unchanged = (runtime_matches(tool_hashes, exact / "node_modules", dependencies)
                              and (point_file is None or point_file.read_bytes() == point))
         unchanged = (runtime_unchanged and identity(candidate) == before and identity(HARNESS) == harness_before
                      and identity(exact, allow_ignored=True) == exact_before
