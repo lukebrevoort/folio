@@ -230,6 +230,7 @@ component WriterKey
   derive useColor = name == "pen-use-color"
   derive favorite = name == "pen-add-favorite"
   derive keepFocus = toolKey or name == "undo" or name == "redo" or name.startsWith("pen-favorite-")
+  derive framed = active and (toolKey or name == "lasso" or expanded)
 
   action start(e: PointerEvent)
     // A primary mouse button cannot go down twice without a release. Recover
@@ -277,8 +278,8 @@ component WriterKey
           aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
           disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
           width=(name == "pen" ? (tiny ? 65 : 96) : name == "eraser" ? (tiny ? 91 : 120) : name == "pen-width-toggle" ? (showWidthLabel(size.width) ? 184 : showWidthValue(size.width) ? 124 : 50) : name == "pen-palette-toggle" ? (showColorLabel(size.width) ? 120 : 50) : 44)
-          border=(active and (toolKey or expanded) ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
-          background-color=(active and (swatch or toolKey or expanded) ? sand() : "transparent") opacity=(blocked ? 0.48 : 1)
+          border=(framed ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
+          background-color=(framed or (active and swatch) ? sand() : "transparent") opacity=(blocked ? 0.48 : 1)
           children
 
 component WriterSwatch
