@@ -1,8 +1,6 @@
-"""Fail-closed primary-app observer boundary. No producer is approved yet."""
+"""Primary-app boundary; fresh partial rehearsal cannot grant readiness."""
 import re
-import secrets
-import subprocess
-import sys
+from primary_observer import run_rehearsal
 
 EXACT = "26396c4acb2ac22328b0f72f84af28f460e73c75"
 ASSERTIONS = (
@@ -10,9 +8,6 @@ ASSERTIONS = (
     "final-page-swipe", "neighbor-ink-preserved", "page-owned-history",
     "editable-cold-reopen", "failed-save-refusal", "permitted-retry",
 )
-# Registration requires a separately reviewed observer implementation.
-# This module never executes a candidate-supplied command or reads a receipt.
-PRODUCERS = ()
 
 
 def validate_result(result, expected):
@@ -57,28 +52,4 @@ def validate_result(result, expected):
 
 
 def run_primary(candidate):
-    result = {"command": [], "environment": {"Exact SHA": EXACT},
-              "exit_code": None, "artifacts": [], "status": "blocked",
-              "reason": "No reviewed Linux primary-app observer is registered."}
-    if sys.platform != "linux":
-        result["reason"] = "Primary-app observer requires Linux."
-        return result, ""
-    try:
-        def git(*args):
-            return subprocess.check_output(
-                ["git", "-C", str(candidate), *args], text=True,
-                stderr=subprocess.STDOUT, timeout=30).strip()
-        head, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
-        if not re.fullmatch("[0-9a-f]{40}", head) or not re.fullmatch("[0-9a-f]{40}", tree):
-            raise ValueError("Invalid Git identity")
-        if git("status", "--porcelain", "--untracked-files=all", "--ignored=matching"):
-            result["reason"] = "Primary-app candidate is not clean."
-            return result, ""
-        result["environment"].update(candidate_sha=head, candidate_tree=tree,
-                                     run_nonce=secrets.token_hex(32))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        result["reason"] = "Cannot independently bind primary-app candidate."
-        return result, ""
-    if PRODUCERS:
-        result["reason"] = "Producer registration requires an implemented, reviewed supervisor."
-    return result, ""
+    return run_rehearsal(candidate)

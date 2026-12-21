@@ -373,7 +373,7 @@ def main():
             "schema": 1, "plan": plan["name"], "plan_sha256": hashlib.sha256(raw_plan).hexdigest(),
             "runner_sha256": hashlib.sha256(b"".join(
                 name.encode() + b"\0" + (HERE / name).read_bytes()
-                for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py", "primary_app.py")
+                for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py", "primary_app.py", "primary_observer.py")
             )).hexdigest(),
             "checkout": None if synthetic else str(candidate),
             "synthetic": synthetic, "candidate_sha": sha, "checkout_head": None if synthetic else git(candidate, "rev-parse", "HEAD"),

@@ -24,18 +24,10 @@ class BoundaryTests(unittest.TestCase):
             self.assertIsNotNone(gate.validate_result(r,b))
         r=self.reply(b);r["assertions"][gate.ASSERTIONS[0]]="skipped"
         self.assertIsNotNone(gate.validate_result(r,b))
-    def test_no_producer_cannot_pass(self):
-        for registry in ((),("caller executable",)):
-            with patch.object(gate,"PRODUCERS",registry), patch.object(gate.sys,"platform","linux"), patch.object(gate.subprocess,"check_output",side_effect=["a"*40,"b"*40,""]):
-                result,log=gate.run_primary(".")
-                self.assertEqual(result["status"],"blocked")
-                self.assertIsNone(result["exit_code"])
-                self.assertEqual(log,"")
-    def test_dirty_and_git_failure(self):
-        with patch.object(gate.sys,"platform","linux"), patch.object(gate.subprocess,"check_output",side_effect=["a"*40,"b"*40," M app.contract"]):
-            self.assertEqual(gate.run_primary(".")[0]["status"],"blocked")
-        with patch.object(gate.sys,"platform","linux"), patch.object(gate.subprocess,"check_output",side_effect=OSError()):
-            self.assertEqual(gate.run_primary(".")[0]["status"],"blocked")
+    def test_fixed_supervisor_delegation(self):
+        with patch.object(gate, "run_rehearsal", return_value=({"status":"blocked"},"")) as run:
+            self.assertEqual(gate.run_primary("candidate")[0]["status"], "blocked")
+            run.assert_called_once_with("candidate")
 
 if __name__ == "__main__":
     unittest.main()

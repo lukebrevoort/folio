@@ -1,0 +1,185 @@
+"""Fresh, separately pinned Linux rehearsal. Partial evidence, never a pass."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HARNESS_SHA = "1f15291ecdb444b0ed6ebc890c6217e7de2329a8"
+EXACT_SHA = "26396c4acb2ac22328b0f72f84af28f460e73c75"
+# Provision this reviewed public checkout beside the verifier checkout.
+# Neither candidate code nor environment variables select the observer.
+HARNESS = Path(__file__).resolve().parents[2] / "folio-primary-harness"
+FIXTURES = {
+    "Navigation/Tests/Linux/Drain.swift": "0f8c59829ada61c332ed0d7f5290206e9e87c282",
+    "Navigation/Tests/Linux/Host.swift": "8c79d429c597b6c0a92ea8596b3fe1aa8f76a85a",
+    "Navigation/Tests/Linux/Probe.swift": "a930cc1ec57e5d9eef73ffb489bceaa19d538ee3",
+    "Navigation/Tests/Linux/README.md": "3f8a6ae86628ec3cc9d624a1f699fa357e522196",
+    "Navigation/Tests/Linux/combined.mjs": "23c872dd6a046780e3f530213c3af56da5d8eeff",
+    "Navigation/Tests/Linux/compile.sh": "28f143d6ab953a0f3072172df609b9e1d856063f",
+    "Navigation/Tests/Linux/finger.mjs": "2132fa881d37a6f8f3b02f370509c9f9003ba488",
+    "Navigation/Tests/Linux/module.js": "ca7f1e00596fb152307e8f729f79cf5c5055f8f1",
+    "Navigation/Tests/Linux/replay.mjs": "c36e4cc3e369f4d47684508a2d6c1a1df9a32c0e",
+    "Navigation/Tests/Linux/run.sh": "d8f113290063b3e18002048b046de73029d98502",
+    "tests/lasso/LinuxHost.swift": "795a97fa8fe09078e3866c2d30c62b8e4dc995df",
+    "tests/lasso/Marks.swift": "10aecefdd233bdd5b6827ab9b9169c8879c02f43"
+}
+PRODUCTION = [
+    "app.contract",
+    "lasso.contract",
+    "saved-library.contract",
+    "toolbar.contract",
+    "app.ts",
+    "lasso.ts",
+    "app.json",
+    "assets/folio-app-icon.png",
+    "Storage/Sources/FolioStorage/PageStore.swift",
+    "Navigation/NotebookRoutes.swift",
+    "Navigation/OriginalPageTurns.swift",
+    "Navigation/SavedShelf.swift",
+    "Navigation/WriterNavigation.swift",
+    "Viewport/PageSwipe.swift",
+    "Viewport/PaperViewport.swift",
+    "modules/apple/FolioInk.swift",
+    "modules/apple/InkLasso.swift",
+    "modules/apple/InkNotebook.swift",
+    "modules/apple/InkPages.swift",
+    "modules/apple/LassoGeometry.swift"
+]
+GAPS = ("post-paste cold-reopen reselect/move", "successful permitted Retry and cold reopen")
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args],
+                                   stderr=subprocess.STDOUT, timeout=30)
+
+
+def identity(root, allow_ignored=False):
+    args = ["status", "--porcelain", "--untracked-files=all"]
+    if not allow_ignored:
+        args.append("--ignored=matching")
+    if git(root, *args).strip():
+        raise ValueError("Checkout is not clean.")
+    return (git(root, "rev-parse", "HEAD").decode().strip(),
+            git(root, "rev-parse", "HEAD^{tree}").decode().strip())
+
+
+def source_bytes(root, sha, path, expected_blob=None):
+    record = git(root, "ls-tree", sha, "--", path).decode().strip()
+    if not record:
+        raise ValueError("Missing source: " + path)
+    meta, found = record.split("\t")
+    mode, kind, blob = meta.split()
+    if found != path or kind != "blob" or mode not in ("100644", "100755"):
+        raise ValueError("Non-regular source: " + path)
+    if expected_blob is not None and blob != expected_blob:
+        raise ValueError("Trusted harness blob changed: " + path)
+    return git(root, "show", sha + ":" + path)
+
+
+def stage_sources(candidate, sha, harness, stage):
+    # Read committed bytes only. Candidate harness files are never copied.
+    manifest = {}
+    for root, revision, paths in ((candidate, sha, {p: None for p in PRODUCTION}),
+                                  (harness, HARNESS_SHA, FIXTURES)):
+        for path, pin in paths.items():
+            data = source_bytes(root, revision, path, pin)
+            target = stage / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            manifest[path] = {"origin": "candidate" if pin is None else "harness",
+                              "sha256": hashlib.sha256(data).hexdigest()}
+    return manifest
+
+
+def completion(code, unchanged):
+    if not unchanged:
+        return "blocked", "Inputs changed during observation."
+    if code:
+        return "failed", "Trusted rehearsal failed."
+    return "blocked", "Fresh rehearsal completed; missing observers: " + ", ".join(GAPS)
+
+
+def run_rehearsal(candidate):
+    result = dict(command=[], environment={}, exit_code=None, artifacts=[],
+                  status="blocked", reason="Linux rehearsal prerequisites unavailable.")
+    if sys.platform != "linux":
+        return result, ""
+    output = None
+    try:
+        candidate = Path(candidate).resolve(strict=True)
+        before = identity(candidate)
+        harness_before = identity(HARNESS)
+        if harness_before[0] != HARNESS_SHA:
+            raise ValueError("Trusted harness checkout differs from pin.")
+        exact = Path(os.environ["EXACT_ROOT"]).resolve(strict=True)
+        if exact == candidate or candidate in exact.parents:
+            raise ValueError("Exact must be independent of candidate.")
+        exact_before = identity(exact, allow_ignored=True)
+        if exact_before[0] != EXACT_SHA:
+            raise ValueError("Exact pin mismatch.")
+        versions = {}
+        tool_hashes = {}
+        chrome = os.environ["CHROME"]
+        for name, command in (("Bun", ["bun", "--version"]), ("Swift", ["swiftc", "--version"]),
+                              ("Node", ["node", "--version"]), ("Chrome", [chrome, "--version"])):
+            executable = shutil.which(command[0])
+            if executable is None:
+                raise ValueError("Missing executable: " + command[0])
+            tool_hashes[name] = {"path": str(Path(executable).resolve()),
+                                 "sha256": hashlib.sha256(Path(executable).read_bytes()).hexdigest()}
+            versions[name] = subprocess.check_output(command, timeout=30, text=True).strip()
+        if versions["Bun"] != "1.4.2" or not versions["Node"].startswith("v24."):
+            raise ValueError("Bun or Node pin mismatch.")
+        output = Path(tempfile.mkdtemp(prefix="folio-primary-observer-"))
+        stage = output / "source"
+        stage.mkdir()
+        manifest = stage_sources(candidate, before[0], HARNESS, stage)
+        binding = dict(sha=before[0], tree=before[1], exact=exact_before,
+                       harness=harness_before, toolchain=versions, executables=tool_hashes,
+                       fixtures=manifest, nonce=secrets.token_hex(32))
+        (output / "binding.json").write_text(json.dumps(binding, indent=2))
+        # The unchanged trusted runner demands a clean committed stage.
+        # This private hybrid commit is identified separately, never as candidate SHA.
+        subprocess.run(["git", "init", "-q", str(stage)], check=True)
+        subprocess.run(["git", "-C", str(stage), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(stage), "-c", "user.name=Folio observer",
+                        "-c", "user.email=observer@invalid", "commit", "-qm",
+                        "Disposable candidate-source and pinned-harness stage"], check=True)
+        binding["stage"] = identity(stage)
+        (output / "binding.json").write_text(json.dumps(binding, indent=2))
+        env = {k:v for k,v in os.environ.items() if k in ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR")}
+        env.update(EXACT_ROOT=str(exact), CHROME=chrome, EXACT_NO_CACHE="1",
+                   EXACT_FEEDBACK="0", CARGO_NET_OFFLINE="true")
+        command = ["bash", "Navigation/Tests/Linux/run.sh", str(output)]
+        result.update(command=command, environment=binding)
+        with (output / "observer.log").open("wb") as log:
+            child = subprocess.Popen(command, cwd=stage, env=env, stdout=log,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code = child.wait(timeout=1800)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+                raise ValueError("Observer timed out; process group stopped.")
+        result["exit_code"] = code
+        unchanged = (identity(candidate) == before and identity(HARNESS) == harness_before
+                     and identity(exact, allow_ignored=True) == exact_before
+                     and identity(stage) == tuple(binding["stage"]))
+        result["status"], result["reason"] = completion(code, unchanged)
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+        result.update(status="blocked", reason=str(error))
+    if output is not None:
+        result["artifacts"] = [{"label":"Fresh observer directory", "location":str(output)}]
+        (output / "result.json").write_text(json.dumps(result, indent=2))
+    # Never accept candidate PASS strings or a preexisting manifest as readiness.
+    return result, ""
