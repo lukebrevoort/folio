@@ -114,6 +114,8 @@ final class FolioInkModule: ExactModule {
         state["fingerMode"] = surface?.fingerMode ?? ""
         let idle = !closed && !lassoBusy && inputLocks == 0 && savingPage == nil && !navigation.routes.busy
         state["fingerTicket"] = idle ? surface?.fingerTicket ?? "" : ""
+        state["undoTicket"] = idle ? surface?.historyTicket("undo") ?? "" : ""
+        state["redoTicket"] = idle ? surface?.historyTicket("redo") ?? "" : ""
         reply.send(state)
     }
 
@@ -214,13 +216,25 @@ final class FolioInkModule: ExactModule {
                 return
             }
             let tool = PenSettings(request: request["tool"])
-            let history = command.op == "undo" || command.op == "redo"
-            let pausesInk = history || ["newPage", "openPage", "returnToLibrary", "openNotebook"].contains(command.op)
-            navigation.routes.interrupt()
             let origin = surface
+            let history: (grant: HistoryGrant, receipt: [String: String])?
+            if command.op == "undo" || command.op == "redo" {
+                // Consume only the matching action, including on a busy refusal.
+                // A repeated button press must ask for a fresh ticket.
+                guard let packet = request as? [String: String], packet.count == 8,
+                      let grant = origin?.takeHistory(command.op, ticket: packet["ticket"]) else {
+                    reply.send(["ok": false, "error": "The drawing changed. Try again."])
+                    return
+                }
+                history = (grant, packet)
+            } else {
+                history = nil
+            }
+            let pausesInk = history != nil || ["newPage", "openPage", "returnToLibrary", "openNotebook"].contains(command.op)
+            navigation.routes.interrupt()
             if pausesInk {
                 guard surface?.allowsTransition != false,
-                      !history || surface?.drawingContactIdle == true else {
+                      history == nil || surface?.drawingContactIdle == true else {
                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
                     return
                 }
@@ -234,11 +248,18 @@ final class FolioInkModule: ExactModule {
                           !pausesInk || surface?.allowsTransition != false else {
                         throw WritingRefusal("The page changed. Try again.")
                     }
-                    guard !history || surface?.drawingContactIdle == true else {
-                        throw WritingRefusal("Finish the current stroke and try again.")
+                    if let history {
+                        guard origin?.ownsHistory(history.grant, for: command.op) == true else {
+                            throw WritingRefusal("The drawing changed. Try again.")
+                        }
+                        guard origin?.drawingContactIdle == true else {
+                            throw WritingRefusal("Finish the current stroke and try again.")
+                        }
                     }
                     try await perform(command, tool: tool, notebook: notebook, navigation: navigation)
-                    reply.send(["ok": true, "error": ""])
+                    var result: [String: Any] = ["ok": true, "error": ""]
+                    if let history { result["receipt"] = history.receipt }
+                    reply.send(result)
                 } catch {
                     let message = error is InkNotebookError
                         ? "Retry the unsaved ink before leaving this page."
@@ -294,9 +315,13 @@ final class FolioInkModule: ExactModule {
             changed()
         case "undo", "redo":
             let edit = op == "undo" ? notebook.pages.undo(on: pageID) : notebook.pages.redo(on: pageID)
-            if let edit, let page = notebook.pages.snapshot(for: pageID) {
-                surface?.replaceDrawing(try decodeDrawing(page.archive), pageID: pageID)
-                try await persist(edit, in: notebook)
+            guard let edit, let page = notebook.pages.snapshot(for: pageID) else {
+                throw WritingRefusal("The drawing changed. Try again.")
+            }
+            surface?.replaceDrawing(try decodeDrawing(page.archive), pageID: pageID)
+            try await persist(edit, in: notebook)
+            guard let saved = notebook.pages.snapshot(for: pageID), saved.latest == edit, !saved.pending else {
+                throw WritingRefusal("The drawing changed. Try again.")
             }
         case "retry":
             let pending = notebook.pages.pendingPageIDs
@@ -437,6 +462,14 @@ private final class InkCanvas: PKCanvasView {
     override var undoManager: UndoManager? { pageUndoManager }
 }
 
+// A restored erase can reuse a revision, but each staged edit has a new
+// identity. A grant is local to one drawing, action and mounted canvas.
+private struct HistoryGrant {
+    let ticket = UUID().uuidString
+    let edit: InkPages.Edit
+    weak var canvas: PKCanvasView?
+}
+
 @MainActor
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
@@ -448,6 +481,30 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             && canvas.bounds.width > 0 && canvas.bounds.height > 0
     }
     private var paperBounds = CGRect.zero
+    private var history = [String: HistoryGrant]()
+
+    private func historyEdit(_ op: String) -> InkPages.Edit? {
+        guard canvasMounted, let pageID, let page = module.selected(pageID), !page.pending,
+              op == "undo" ? page.canUndo : page.canRedo else { return nil }
+        return page.latest
+    }
+
+    func historyTicket(_ op: String) -> String {
+        guard let edit = historyEdit(op) else { return "" }
+        if let current = history[op], current.edit == edit, current.canvas === canvas { return current.ticket }
+        let grant = HistoryGrant(edit: edit, canvas: canvas)
+        history[op] = grant
+        return grant.ticket
+    }
+
+    func ownsHistory(_ grant: HistoryGrant, for op: String) -> Bool {
+        grant.canvas === canvas && grant.edit == historyEdit(op)
+    }
+
+    func takeHistory(_ op: String, ticket: String?) -> HistoryGrant? {
+        guard let grant = history[op], grant.ticket == ticket, ownsHistory(grant, for: op) else { return nil }
+        return history.removeValue(forKey: op)
+    }
 
     // Populated only by the Simulator branch of install(). This is a
     // property of one live canvas, never a persisted drawing preference.
@@ -819,6 +876,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private func disconnectCanvas() {
         module.interruptTurn(self)
         let old = canvas
+        history.removeAll()
         previewTurn = nil
         lastLassoRender = nil
         canvas = nil

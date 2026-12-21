@@ -36,6 +36,8 @@ shape WritingState
   failed: bool
   canUndo: bool
   canRedo: bool
+  undoTicket: string
+  redoTicket: string
 
 shape WriteReply
   ok: bool
@@ -75,6 +77,8 @@ component Folio
   derive visit = `${writing.book}/${writing.visit}/${writing.active}/${writing.revision}/${unsaved}`
   derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${selecting}/${writing.selection.ticket}/${writing.tool.color}/${writing.tool.width}`
 
+  derive historyScope = `${scope}/${writing.undoTicket}/${writing.redoTicket}`
+
   task invalidate when locked key=scopeKey
     change(retire)
 
@@ -89,10 +93,11 @@ component Folio
       erasing = next
       retire()
 
-  action history(op: string, ticket: string)
-    if ticket == scope and not locked and (op == "undo" ? writing.canUndo : writing.canRedo)
+  action history(op: string, held: string)
+    let ticket = op == "undo" ? writing.undoTicket : writing.redoTicket
+    if held == historyScope and not locked and ticket != "" and (op == "undo" ? writing.canUndo : writing.canRedo)
       retire()
-      run(op, writing.active)
+      send operation = stepHistory(op, writing.active, writing.book, writing.visit, writing.revision, ticket)
 
   action holdLasso(ticket: string, contact: number, device: string, down: bool)
     let owner = `${ticket}/${device}/${contact}`
@@ -219,7 +224,7 @@ component Folio
                 WriterKey(scope=scope, name="lasso", label="Lasso", disabled=(locked or (not selecting and not writing.canvasMounted)), selected=some(selecting), menu="", expanded=false, choose=toggleLasso)
                   svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
                     path d="M5 16C-4 6 14 1 20 7C27 16 7 21 5 16C2 10 13 11 9 18C8 20 6 21 4 21" fill="none" stroke=(selecting ? oxide() : lettering()) stroke-width=1.8 stroke-linecap="round"
-            WriterHistory(scope=scope, undoBlocked=(locked or not writing.canUndo), redoBlocked=(locked or not writing.canRedo), rtl=false, undo=history("undo"), redo=history("redo"))
+            WriterHistory(scope=historyScope, undoBlocked=(locked or not writing.canUndo or writing.undoTicket == ""), redoBlocked=(locked or not writing.canRedo or writing.redoTicket == ""), rtl=false, undo=history("undo"), redo=history("redo"))
           if writing.ready
             column testId="pen-toolbar" flex-shrink=0 background-color=chalk()
               if turning
