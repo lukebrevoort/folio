@@ -1,0 +1,961 @@
+#if os(iOS)
+import Foundation
+import PencilKit
+import UIKit
+
+final class FolioInkModule: ExactModule {
+    override class var views: [String: ExactNativeFactory] {
+        ["folio-ink": ExactNativeFactory(for: FolioInkModule.self) { module, props, events in
+            try FolioInk(module: module, props: props, events: events)
+        }]
+    }
+
+    @MainActor private var notebook: InkNotebook?
+    @MainActor private var navigation: WriterNavigation?
+    @MainActor private var tail: Task<Void, Never>?
+    @MainActor private var savingPage: UUID?
+    @MainActor private var closed = false
+    @MainActor private var inputLocks = 0
+    @MainActor private weak var surface: InkSurface?
+    @MainActor private var lasso: PencilLasso?
+    @MainActor private var lassoBusy = false
+    // Keep only the last issued Lasso edit identity per page, never a
+    // second archive or history. It also fences a retired Pen-only canvas.
+    @MainActor fileprivate var lassoEdits = [UUID: InkPages.Edit]()
+
+    @MainActor
+    fileprivate func attach(_ surface: InkSurface) {
+        guard self.surface !== surface else { return }
+        navigation?.routes.interrupt()
+        let captured = self.surface?.retire() == true
+        lasso?.retire()
+        self.surface = surface
+        // The replacement decoded its initial snapshot before the outgoing
+        // owner had a chance to flush a final sample or silent restoration.
+        if captured { surface.reloadSelectedDrawing() }
+    }
+
+    @MainActor
+    fileprivate func detach(_ surface: InkSurface) {
+        if self.surface === surface {
+            navigation?.routes.interrupt()
+            lasso?.retire()
+            self.surface = nil
+            canvasChanged()
+        }
+    }
+
+    @MainActor
+    fileprivate func selected(_ id: UUID) -> InkPages.Snapshot? {
+        guard navigation?.inLibrary == false, notebook?.active == id else { return nil }
+        return notebook?.pages.snapshot(for: id)
+    }
+
+    @MainActor
+    private func bound(book: UUID?, visit: UUID?) -> Bool {
+        guard let navigation, let notebook else { return false }
+        return !navigation.inLibrary && navigation.book == book && notebook.paperSession == visit
+    }
+
+    @MainActor
+    fileprivate func owns(book: UUID?, visit: UUID?) -> Bool {
+        !closed && navigation?.routes.needsRecovery == false && bound(book: book, visit: visit)
+    }
+
+    @MainActor
+    fileprivate func canCapture(_ sender: InkSurface, book: UUID?, visit: UUID?, page: UUID) -> Bool {
+        // A final sample is allowed at the input fence, but never from an
+        // earlier binding with the same page UUID or a replaced native view.
+        surface === sender && bound(book: book, visit: visit) && notebook?.active == page
+    }
+
+    @MainActor
+    fileprivate func acceptsInk(on id: UUID) -> Bool {
+        inputLocks == 0 && !lassoBusy && selected(id) != nil
+    }
+
+    @MainActor
+    private func enqueue(_ operation: @escaping @MainActor (Result<InkNotebook, Error>) async -> Void) {
+        let previous = tail
+        tail = Task { @MainActor in
+            await previous?.value
+            do {
+                if notebook == nil {
+                    let opened = try InkNotebook(directory: context.data)
+                    try await opened.resume(blank: PKDrawing().dataRepresentation())
+                    if let id = opened.active {
+                        let page = try await opened.pages.open(id)
+                        _ = try decodeDrawing(page.archive)
+                    }
+                    navigation = try WriterNavigation(writer: opened, settled: { [weak self] in
+                        guard let self else { return false }
+                        return !closed && !lassoBusy && savingPage == nil && surface?.allowsTransition != false
+                    }, decode: { _ = try decodeDrawing($0) })
+                    notebook = opened
+                    lasso = PencilLasso(notebook: opened)
+                }
+                if let notebook { await operation(.success(notebook)) }
+            } catch {
+                await operation(.failure(error))
+            }
+        }
+    }
+
+    @MainActor
+    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation) {
+        var state = navigation.state(saving: savingPage != nil, mounted: surface?.canvasMounted == true,
+                                     strokes: surface?.visibleStrokeCount ?? 0, swipe: surface?.supportsTurns == true)
+        var frame = PencilLasso.Frame.unavailable
+        if !closed, !lassoBusy, inputLocks == 0, let book = notebook,
+           case .page? = navigation.committedLocation, let target = surface?.lassoTarget {
+            frame = lasso?.frame(in: book, canvas: target.canvas, viewport: target.viewport) ?? .unavailable
+        }
+        state["selection"] = frame.reply
+        state["fingerMode"] = surface?.fingerMode ?? ""
+        let idle = !closed && !lassoBusy && inputLocks == 0 && savingPage == nil && !navigation.routes.busy
+        state["fingerTicket"] = idle ? surface?.fingerTicket ?? "" : ""
+        reply.send(state)
+    }
+
+    @MainActor
+    fileprivate func lassoChanged(_ sender: InkSurface) {
+        guard surface === sender else { return }
+        navigation?.routes.interrupt()
+        lasso?.retire()
+        canvasChanged()
+    }
+
+    @MainActor
+    private func dispatchLasso(_ request: [String: Any], reply: ExactReply) {
+        let refused = ["ok": false, "error": "Select the ink again on this page."] as [String: Any]
+        guard !closed, inputLocks == 0, savingPage == nil, let book = notebook, let lasso,
+              let command = WriterCommand(request), let navigation, navigation.accepts(command),
+              book.pages.pendingPageIDs.isEmpty, let owner = surface, let start = owner.lassoTarget,
+              let payload = request as? [String: String] else {
+            reply.send(refused)
+            return
+        }
+        // Keep ownership across the queue hop. No page or history action
+        // can capture the previous drawing while this edit is being saved.
+        navigation.routes.interrupt()
+        lassoBusy = true
+        enqueue { [self] session in
+            defer {
+                lassoBusy = false
+                surface?.updateInput()
+                changed()
+            }
+            guard !closed, (try? session.get()) === book, surface === owner, navigation.accepts(command),
+                  let live = owner.lassoTarget, live.canvas === start.canvas,
+                  live.viewport == start.viewport, inputLocks == 0, savingPage == nil else {
+                reply.send(refused)
+                return
+            }
+            do {
+                try await lasso.handle(payload, in: book, canvas: live.canvas, viewport: live.viewport) { edit, bytes in
+                    try owner.renderLasso(bytes, edit: edit, on: live.canvas)
+                    try await self.persist(edit, in: book)
+                }
+                reply.send(["ok": true, "error": ""])
+            } catch is LassoError {
+                reply.send(refused)
+            } catch {
+                reply.send(["ok": false, "error": "Folio couldn’t save that change."])
+            }
+        }
+    }
+
+    override func later(_ request: [String: Any], reply: ExactReply) {
+        MainActor.assumeIsolated {
+            if request["op"] as? String == "state" {
+                if let navigation {
+                    replyState(reply, navigation)
+                } else {
+                    enqueue { [self] _ in
+                        guard let navigation else { return reply.fail("Folio couldn’t open its local notebook.") }
+                        replyState(reply, navigation)
+                    }
+                }
+                return
+            }
+            if lassoBusy {
+                reply.send(["ok": false, "error": "Finish the selection change and try again."])
+                return
+            }
+            if request["op"] as? String == "fingerInput" {
+                // Main-actor only, no queue hop, no paint, capture or save.
+                guard !closed, inputLocks == 0, savingPage == nil, let navigation,
+                      let command = WriterCommand(request), navigation.accepts(command),
+                      case .page? = navigation.committedLocation, let surface,
+                      let mode = request["mode"] as? String, let ticket = request["ticket"] as? String,
+                      surface.switchFinger(to: mode, ticket: ticket) else {
+                    reply.send(["ok": false, "error": "Finger input could not be changed."])
+                    return
+                }
+                changed()
+                reply.send(["ok": true, "error": ""])
+                return
+            }
+            if surface?.fingerMode == "swipe",
+               let op = request["op"] as? String,
+               ["lasso", "openPage", "newPage", "returnToLibrary", "saveTool", "undo", "redo"].contains(op) {
+                reply.send(["ok": false, "error": "Tap Draw before using the writing tools."])
+                return
+            }
+            if request["op"] as? String == "lasso" {
+                dispatchLasso(request, reply: reply)
+                return
+            }
+            guard !closed, inputLocks == 0, let command = WriterCommand(request), let navigation,
+                  navigation.accepts(command), command.op != "newPage" ||
+                    (surface?.supportsTurns == false && surface?.fingerMode == ""),
+                  command.op == "openNotebook" || command.op == "retry" || surface?.canvasMounted == true else {
+                reply.send(["ok": false, "error": "That notebook or page is no longer available."])
+                return
+            }
+            let tool = PenSettings(request: request["tool"])
+            let pausesInk = ["newPage", "openPage", "returnToLibrary", "openNotebook", "undo", "redo"].contains(command.op)
+            navigation.routes.interrupt()
+            let origin = surface
+            if pausesInk {
+                if surface?.allowsTransition == false {
+                    reply.send(["ok": false, "error": "Finish the current stroke and try again."])
+                    return
+                }
+                lockInput()
+            }
+            enqueue { [self] session in
+                defer { if pausesInk { unlockInput() } }
+                do {
+                    let notebook = try session.get()
+                    guard !closed, navigation.accepts(command), surface === origin,
+                          !pausesInk || surface?.allowsTransition != false else {
+                        throw WritingRefusal("The page changed. Try again.")
+                    }
+                    try await perform(command, tool: tool, notebook: notebook, navigation: navigation)
+                    reply.send(["ok": true, "error": ""])
+                } catch {
+                    let message = error is InkNotebookError
+                        ? "Retry the unsaved ink before leaving this page."
+                        : (error as? WritingRefusal)?.message ?? "Folio couldn’t save that change."
+                    reply.send(["ok": false, "error": message])
+                }
+            }
+        }
+    }
+
+    override func destroy() {
+        MainActor.assumeIsolated {
+            closed = true
+            lasso?.retire()
+            lasso = nil
+            navigation?.routes.interrupt()
+        }
+    }
+
+    @MainActor
+    private func lockInput() {
+        surface?.capture()
+        inputLocks += 1
+        surface?.updateInput()
+    }
+
+    @MainActor
+    private func unlockInput() {
+        inputLocks -= 1
+        surface?.updateInput()
+    }
+
+    @MainActor
+    private func perform(_ command: WriterCommand, tool: PenSettings?, notebook: InkNotebook,
+                         navigation: WriterNavigation) async throws {
+        let pageID = command.page
+        let op = command.op
+        switch op {
+        case "openPage", "returnToLibrary", "openNotebook":
+            let result = await navigation.navigate(command)
+            guard result == .selected else {
+                if result == .reconcile { changed() }
+                throw WritingRefusal("Couldn’t open that saved page.")
+            }
+            if navigation.inLibrary {
+                surface?.retire()
+                lasso?.retire()
+                surface = nil
+            }
+            changed()
+        case "newPage":
+            try await notebook.create(blank: PKDrawing().dataRepresentation())
+            changed()
+        case "undo", "redo":
+            let edit = op == "undo" ? notebook.pages.undo(on: pageID) : notebook.pages.redo(on: pageID)
+            if let edit, let page = notebook.pages.snapshot(for: pageID) {
+                surface?.replaceDrawing(try decodeDrawing(page.archive), pageID: pageID)
+                try await persist(edit, in: notebook)
+            }
+        case "retry":
+            let pending = notebook.pages.pendingPageIDs
+            guard !pending.isEmpty else { throw WritingRefusal("There is no current unsaved edit to retry.") }
+            for id in pending {
+                try await saving(id) {
+                    guard try await notebook.pages.retry(id) else {
+                        throw WritingRefusal("A newer edit needs saving. Try again.")
+                    }
+                }
+            }
+        case "saveTool":
+            guard let tool else { throw WritingRefusal("Invalid pen settings.") }
+            try notebook.updateTool(tool)
+            changed()
+        default:
+            throw WritingRefusal("Unknown writing action.")
+        }
+    }
+
+    @MainActor
+    fileprivate func interruptTurn(_ sender: InkSurface) {
+        if surface === sender { navigation?.routes.interrupt() }
+    }
+
+    @MainActor
+    fileprivate func contact(_ sender: InkSurface) -> NotebookRoutes.Contact? {
+        guard !closed, !lassoBusy, inputLocks == 0, surface === sender, sender.canvasMounted, sender.allowsTransition,
+              let navigation, !navigation.routes.busy, case let .page(page)? = navigation.committedLocation,
+              let viewport = sender.fittedViewport(page.pageID) else { return nil }
+        return .init(displayed: page, viewport: viewport, horizontalPanRoom: 0,
+                     singleDirectFinger: true, pencilIdle: true)
+    }
+
+    @MainActor
+    fileprivate func beginTurn(_ sender: InkSurface, at point: CGPoint) -> NotebookRoutes.Swipe.Token? {
+        guard let contact = contact(sender) else { return nil }
+        return navigation?.routes.begin(at: point, contact: contact)
+    }
+
+    @MainActor
+    fileprivate func finishTurn(_ sender: InkSurface, _ token: NotebookRoutes.Swipe.Token, at point: CGPoint) {
+        guard let navigation, let contact = contact(sender) else { return interruptTurn(sender) }
+        lockInput()
+        enqueue { [self] _ in
+            defer { unlockInput() }
+            guard !closed, surface === sender, sender.canvasMounted, sender.allowsTransition,
+                  sender.fittedViewport(contact.displayed.pageID)?.frame == contact.viewport.frame else {
+                navigation.routes.interrupt()
+                return
+            }
+            let result = await navigation.routes.release(token, at: point, contact: contact)
+            if result == .selected || result == .reconcile { changed() }
+        }
+    }
+
+    @MainActor
+    fileprivate func beginErase(on id: UUID) -> InkPages.Erase? {
+        notebook?.pages.beginErase(on: id)
+    }
+
+    @MainActor
+    fileprivate func edited(_ archive: Data, pageID: UUID, erase: InkPages.Erase?) {
+        guard let notebook, let edit = notebook.pages.replace(archive, on: pageID, erase: erase) else { return }
+        navigation?.routes.interrupt()
+        // Stage callback bytes immediately, even if a prior operation is suspended on disk.
+        enqueue { [self] _ in
+            try? await persist(edit, in: notebook)
+        }
+    }
+
+    @MainActor
+    private func persist(_ edit: InkPages.Edit, in notebook: InkNotebook) async throws {
+        try await saving(edit.pageID) {
+            guard try await notebook.pages.persist(edit) else { throw WritingRefusal("That edit was superseded.") }
+        }
+    }
+
+    @MainActor
+    private func saving(_ pageID: UUID, _ write: () async throws -> Void) async throws {
+        savingPage = pageID
+        changed()
+        defer {
+            savingPage = nil
+            changed()
+        }
+        try await write()
+    }
+
+    @MainActor
+    fileprivate func canvasChanged() {
+        DispatchQueue.main.async { [weak self] in self?.changed() }
+    }
+
+    @MainActor
+    private func changed() {
+        if !closed { context.changed("writing") }
+    }
+}
+
+let exactModule: ExactModule.Type = FolioInkModule.self
+
+private struct WritingRefusal: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+private func decodeDrawing(_ data: Data) throws -> PKDrawing {
+    if data.isEmpty { return PKDrawing() }
+    return try PKDrawing(data: data)
+}
+
+private final class FolioInk: ExactNativeInstance {
+    private let surface: InkSurface
+
+    init(module: FolioInkModule, props: [String: String], events: ExactNativeEvents) throws {
+        surface = try MainActor.assumeIsolated {
+            let surface = InkSurface(module: module)
+            try surface.setProps(props)
+            return surface
+        }
+        super.init(events: events)
+    }
+
+    override var view: ExactNativeView { surface }
+
+    override func setProps(_ props: [String: String]) throws {
+        try MainActor.assumeIsolated { try surface.setProps(props) }
+    }
+
+    override func destroy() {
+        MainActor.assumeIsolated { surface.detach() }
+    }
+}
+
+private final class InkCanvas: PKCanvasView {
+    private let pageUndoManager = UndoManager()
+    override var undoManager: UndoManager? { pageUndoManager }
+}
+
+@MainActor
+private final class InkSurface: UIView, PKCanvasViewDelegate {
+    private let module: FolioInkModule
+    private var canvas: PKCanvasView?
+    var canvasMounted: Bool {
+        guard !retired, let canvas, let pageID, pageID == requestedID, module.owns(book: book, visit: visit),
+              module.selected(pageID) != nil else { return false }
+        return canvas.window != nil && !isHidden && !canvas.isHidden
+            && canvas.bounds.width > 0 && canvas.bounds.height > 0
+    }
+    private var paperBounds = CGRect.zero
+
+    // Populated only by the Simulator branch of install(). This is a
+    // property of one live canvas, never a persisted drawing preference.
+    private weak var previewTurn: DirectTurn?
+    private var fingerGeneration = UUID()
+    var fingerMode: String {
+        guard let turn = previewTurn, turn.view === canvas else { return "" }
+        return turn.isEnabled ? "swipe" : "draw"
+    }
+
+    var fingerTicket: String {
+        guard let turn = previewTurn, let canvas, turn.view === canvas, !turn.tracking,
+              canvasMounted, canvas.isUserInteractionEnabled, allowsTransition, !toolNeedsUpdate,
+              style["inkTool"] != "lasso", !(canvas.tool is PKLassoTool),
+              !canvas.isDragging, !canvas.isDecelerating, !canvas.isZooming, !canvas.isZoomBouncing,
+              turn.numberOfTouches == 0, canvas.drawingGestureRecognizer.numberOfTouches == 0,
+              canvas.drawingGestureRecognizer.isEnabled != turn.isEnabled,
+              canvas.drawingPolicy == (turn.isEnabled ? .pencilOnly : .anyInput),
+              let pageID, let page = module.selected(pageID), !page.pending else { return "" }
+        return fingerGeneration.uuidString
+    }
+
+    private func invalidateFinger() {
+        guard previewTurn != nil else { return }
+        fingerGeneration = UUID()
+        module.canvasChanged()
+    }
+
+    // Cancel the current turn and close admission to new touches until a
+    // matching projection arrives. Keep the actual drawing and its owner.
+    private func rejectPreviewBinding() {
+        guard let previewTurn else { return }
+        requestedID = nil
+        previewTurn.cancelIfTracking()
+        module.interruptTurn(self)
+        fingerGeneration = UUID()
+    }
+
+    func switchFinger(to mode: String, ticket: String) -> Bool {
+        guard !ticket.isEmpty, ticket == fingerTicket, let turn = previewTurn, let canvas,
+              mode == (turn.isEnabled ? "draw" : "swipe"),
+              let pageID, let page = module.selected(pageID),
+              let saved = try? decodeDrawing(page.archive), canvas.drawing == saved else { return false }
+        module.interruptTurn(self)
+        fingerGeneration = UUID()
+        if mode == "swipe" {
+            canvas.drawingPolicy = .pencilOnly
+            canvas.drawingGestureRecognizer.isEnabled = false
+            if canvas.drawingPolicy == .pencilOnly && !canvas.drawingGestureRecognizer.isEnabled {
+                turn.isEnabled = true
+                if turn.isEnabled { return true }
+            }
+        }
+        // A failed switch to Swipe also restores the original drawing policy.
+        turn.isEnabled = false
+        canvas.drawingPolicy = .anyInput
+        canvas.drawingGestureRecognizer.isEnabled = true
+        return mode == "draw" && canvas.drawingPolicy == .anyInput && canvas.drawingGestureRecognizer.isEnabled
+    }
+
+    // Never admit a page turn while the same finger can also draw.
+    var supportsTurns: Bool {
+        guard let canvas, canvas.drawingPolicy == .pencilOnly else { return false }
+        if previewTurn != nil && !canvasMounted { return false }
+        return canvas.gestureRecognizers?.contains { $0 is DirectTurn && $0.isEnabled } == true
+    }
+
+    func fittedViewport(_ id: UUID) -> PaperViewport? {
+        guard supportsTurns, canvasMounted, id == pageID, let canvas,
+              previewTurn == nil || (fingerMode == "swipe" && !canvas.drawingGestureRecognizer.isEnabled),
+              style["inkTool"] != "lasso", !(canvas.tool is PKLassoTool),
+              canvas.bounds.size == bounds.size, canvas.zoomScale == 1,
+              canvas.contentOffset == .zero, canvas.contentSize.width <= canvas.bounds.width,
+              canvas.contentSize.height <= canvas.bounds.height, canvas.adjustedContentInset == .zero,
+              !canvas.isZooming, !canvas.isZoomBouncing, !canvas.isDecelerating,
+              !canvas.isDragging else { return nil }
+        // The original unscaled writer has no separate document transform.
+        return PaperViewport(pageID: id, paper: canvas.bounds.size, size: bounds.size)
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        if scrollView === canvas {
+            module.interruptTurn(self)
+            reportMountIfChanged()
+        }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === canvas {
+            module.interruptTurn(self)
+            reportMountIfChanged()
+        }
+    }
+
+    // Observe rather than win recognition. Any lost sample, Pencil or
+    // additional finger invalidates the gesture for the entire contact.
+    private final class DirectTurn: UIGestureRecognizer {
+        private weak var owner: InkSurface?
+        private weak var finger: UITouch?
+        private var held: NotebookRoutes.Swipe.Token?
+        var tracking: Bool { held != nil || finger != nil }
+
+        init(owner: InkSurface) {
+            self.owner = owner
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            requiresExclusiveTouchType = false
+        }
+
+        override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+
+        private func cancelTurn() {
+            if let owner, view === owner.canvas {
+                owner.module.interruptTurn(owner)
+                if tracking { owner.invalidateFinger() }
+            }
+            finger = nil
+            held = nil
+            state = .failed
+        }
+
+        func cancelIfTracking() {
+            if tracking { cancelTurn() }
+        }
+
+        private func onlyFinger(_ touches: Set<UITouch>, _ event: UIEvent) -> UITouch? {
+            guard let owner, view === owner.canvas, touches.count == 1,
+                  let touch = touches.first, touch.type == .direct,
+                  let all = event.allTouches, all.count == 1, all.first === touch else { return nil }
+            return touch
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard held == nil, let owner, let touch = onlyFinger(touches, event),
+                  let token = owner.module.beginTurn(owner, at: touch.location(in: owner)) else {
+                return cancelTurn()
+            }
+            finger = touch
+            held = token
+            owner.invalidateFinger()
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let owner, let finger, onlyFinger(touches, event) === finger,
+                  owner.module.contact(owner) != nil else { return cancelTurn() }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            // A duplicate end cannot revoke a release already on the queue.
+            guard let token = held else { return }
+            guard let owner, let finger, onlyFinger(touches, event) === finger else { return cancelTurn() }
+            let point = finger.location(in: owner)
+            held = nil
+            self.finger = nil
+            state = .failed
+            owner.module.finishTurn(owner, token, at: point)
+            owner.invalidateFinger()
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { cancelTurn() }
+
+        override func reset() {
+            if held != nil, let owner, view === owner.canvas {
+                owner.module.interruptTurn(owner)
+                owner.invalidateFinger()
+            }
+            finger = nil
+            held = nil
+            super.reset()
+        }
+    }
+
+    var visibleStrokeCount: Int { canvasMounted ? canvas?.drawing.strokes.count ?? 0 : 0 }
+    private var reportedMountedPage: UUID?
+    private var reportedLassoViewport: LassoViewport?
+    private var lastLassoRender: PKDrawing?
+    private var lassoEdit: InkPages.Edit?
+    private var pageID: UUID?
+    private var requestedID: UUID?
+    private var book: UUID?
+    private var visit: UUID?
+    private var lastArchive: Data?
+    private var retired = false
+    private var usingTool = false
+    private var erasing: Bool { usingTool && canvas?.tool is PKEraserTool }
+    private var erase: InkPages.Erase?
+    private var eraseStart: PKDrawing?
+    private var settling = false
+    private var settleGeneration = 0
+    var allowsTransition: Bool { !usingTool && !settling }
+    private var style: [String: String] = [:]
+    private var toolNeedsUpdate = false
+    private var tool: any PKTool = PKInkingTool(.pen, color: .black, width: 3)
+
+    init(module: FolioInkModule) {
+        self.module = module
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        module.interruptTurn(self)
+        invalidateFinger()
+        reportMountIfChanged()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if paperBounds != bounds {
+            paperBounds = bounds
+            module.interruptTurn(self)
+        }
+        reportMountIfChanged()
+    }
+
+    private var lassoViewport: LassoViewport? {
+        guard !retired, canvasMounted, allowsTransition, !toolNeedsUpdate, style["inkTool"] == "lasso",
+              let canvas, canvas.tool is PKLassoTool, !canvas.isUserInteractionEnabled else { return nil }
+        let viewport = LassoViewport(offset: canvas.contentOffset, size: canvas.bounds.size, scale: canvas.zoomScale)
+        return viewport.valid ? viewport : nil
+    }
+
+    var lassoTarget: (canvas: PKCanvasView, viewport: LassoViewport)? {
+        guard let viewport = lassoViewport, let canvas, let pageID,
+              let snapshot = module.selected(pageID), !snapshot.pending,
+              let drawing = try? decodeDrawing(snapshot.archive), canvas.drawing == drawing else { return nil }
+        return (canvas, viewport)
+    }
+
+    func renderLasso(_ archive: Data, edit: InkPages.Edit, on owner: PKCanvasView) throws {
+        guard owner === canvas, edit.pageID == pageID else { throw LassoError.stale }
+        let drawing = try decodeDrawing(archive)
+        module.lassoEdits[edit.pageID] = edit
+        lassoEdit = edit
+        paintLasso(drawing, on: owner)
+    }
+
+    // An accepted Lasso edit supersedes earlier whole-drawing callbacks.
+    // Preserve it through Done, until an enabled drawing tool begins a new
+    // contact. Before that first edit the existing Pen may still finish.
+    func paintLasso(_ drawing: PKDrawing, on owner: PKCanvasView) {
+        owner.delegate = nil
+        owner.drawing = drawing
+        lastLassoRender = owner.drawing
+        lastArchive = owner.drawing.dataRepresentation()
+        owner.delegate = self
+    }
+
+    private func reportMountIfChanged() {
+        let viewport = lassoViewport
+        if viewport != reportedLassoViewport {
+            reportedLassoViewport = viewport
+            module.lassoChanged(self)
+        }
+        // The view can replace one attached canvas with another in a render pass.
+        // Publish the new page even when attachment stayed true across the swap.
+        let mountedPage = canvasMounted ? pageID : nil
+        guard mountedPage != reportedMountedPage else { return }
+        reportedMountedPage = mountedPage
+        module.canvasChanged()
+    }
+
+    func setProps(_ props: [String: String]) throws {
+        guard !retired else { return }
+        defer { reportMountIfChanged() }
+        let nextBook = props["bookId"].flatMap(UUID.init(uuidString:))
+        let nextVisit = props["visitId"].flatMap(UUID.init(uuidString:))
+        guard module.owns(book: nextBook, visit: nextVisit) else {
+            rejectPreviewBinding()
+            updateInput()
+            return
+        }
+        let reactivated = nextVisit != visit
+        requestedID = props["pageId"].flatMap(UUID.init(uuidString:))
+        guard let requestedID, let snapshot = module.selected(requestedID) else {
+            rejectPreviewBinding()
+            updateInput()
+            return
+        }
+
+        let nextStyle = props.filter { ["inkTool", "penColor", "penWidth"].contains($0.key) }
+        if style != nextStyle {
+            if !reactivated, requestedID == pageID, fingerMode == "swipe" {
+                rejectPreviewBinding()
+                updateInput()
+                return
+            }
+            invalidateFinger()
+            let replacement = try Self.makeTool(nextStyle)
+            module.interruptTurn(self)
+            tool = replacement
+            style = nextStyle
+            toolNeedsUpdate = true
+        }
+
+        if reactivated || requestedID != pageID || canvas == nil {
+            let drawing = try decodeDrawing(snapshot.archive)
+            capture()
+            book = nextBook
+            visit = nextVisit
+            install(drawing, pageID: requestedID)
+        }
+
+        module.attach(self)
+        applyTool()
+        updateInput()
+    }
+
+    func updateInput() {
+        let acceptsInput = !retired && module.owns(book: book, visit: visit) && pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
+        if !acceptsInput {
+            // Capture a late Pen sample before disconnecting. capture() rejects
+            // an unfinished erase, even during a deferred switch back to Pen.
+            capture()
+            // A temporary lock alone leaves an idle Eraser on its current page.
+            if let pageID, canvas?.tool is PKEraserTool || erase != nil,
+               erasing || module.selected(pageID) == nil {
+                disconnectCanvas()
+            }
+            canvas?.resignFirstResponder()
+        } else if canvas == nil, !retired, let pageID, let snapshot = module.selected(pageID),
+                  let drawing = try? decodeDrawing(snapshot.archive) {
+            // A → B → A can finish before the host sends any new props.
+            install(drawing, pageID: pageID)
+        }
+        canvas?.isUserInteractionEnabled = acceptsInput && !(canvas?.tool is PKLassoTool)
+        // History installs a fresh canvas without a setProps pass. Publish
+        // its final input owner too, so leaving Lasso retires that ticket.
+        reportMountIfChanged()
+    }
+
+    @discardableResult
+    func retire() -> Bool {
+        guard !retired else { return false }
+        let previous = lastArchive
+        // Only the current binding can submit a final drawing. A confirmed
+        // return to Library has already captured and verified its revision.
+        capture()
+        retired = true
+        disconnectCanvas()
+        return previous != lastArchive
+    }
+
+    func reloadSelectedDrawing() {
+        guard let pageID, let snapshot = module.selected(pageID),
+              let drawing = try? decodeDrawing(snapshot.archive) else { return }
+        replaceDrawing(drawing, pageID: pageID)
+    }
+
+    func detach() {
+        retire()
+        module.detach(self)
+    }
+
+    func replaceDrawing(_ drawing: PKDrawing, pageID: UUID) {
+        guard self.pageID == pageID else { return }
+        install(drawing, pageID: pageID)
+        updateInput()
+    }
+
+    private func disconnectCanvas() {
+        module.interruptTurn(self)
+        let old = canvas
+        previewTurn = nil
+        lastLassoRender = nil
+        canvas = nil
+        erase = nil
+        eraseStart = nil
+        usingTool = false
+        settling = false
+        settleGeneration += 1
+        old?.delegate = nil
+        old?.isUserInteractionEnabled = false
+        old?.removeFromSuperview()
+    }
+
+    private func install(_ drawing: PKDrawing, pageID: UUID) {
+        disconnectCanvas()
+        let next = InkCanvas(frame: bounds)
+        next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        next.backgroundColor = .clear
+        #if targetEnvironment(simulator)
+        next.drawingPolicy = .anyInput
+        let turn = DirectTurn(owner: self)
+        turn.isEnabled = false
+        next.addGestureRecognizer(turn)
+        previewTurn = turn
+        fingerGeneration = UUID()
+        #else
+        next.drawingPolicy = .pencilOnly
+        next.addGestureRecognizer(DirectTurn(owner: self))
+        #endif
+        next.tool = tool
+        next.drawing = drawing
+        // A canvas installed directly into Lasso has no prior Pen input.
+        lassoEdit = module.lassoEdits[pageID]
+        if tool is PKLassoTool { lastLassoRender = next.drawing }
+        lastArchive = next.drawing.dataRepresentation()
+        canvas = next
+        self.pageID = pageID
+        next.delegate = self
+        addSubview(next)
+        reportMountIfChanged()
+        toolNeedsUpdate = false
+    }
+
+    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+        guard canvasView === canvas, !usingTool, !(canvasView.tool is PKLassoTool), fingerMode != "swipe" else { return }
+        invalidateFinger()
+        if lastLassoRender != nil {
+            guard !retired, canvasMounted, canvasView.isUserInteractionEnabled,
+                  let pageID, module.acceptsInk(on: pageID) else { return }
+            lastLassoRender = nil
+        }
+        if erase != nil { capture() }
+        erase = nil
+        eraseStart = nil
+        module.interruptTurn(self)
+        usingTool = true
+        // Begin itself may arrive after replacement or while input is locked.
+        if erasing {
+            guard !retired, canvasView.isUserInteractionEnabled, let pageID else {
+                disconnectCanvas()
+                return
+            }
+            erase = module.beginErase(on: pageID)
+            if let erase { eraseStart = try? decodeDrawing(erase.original) }
+        }
+    }
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard canvasView === canvas, !usingTool else { return }
+        capture()
+        if lastLassoRender == nil { settleStroke() }
+    }
+
+    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        guard canvasView === canvas, lastLassoRender == nil else { return }
+        usingTool = false
+        // Read the erase on the existing queued pass. A later restoration
+        // can still retract it until a new contact or canvas takes over.
+        if erase == nil { capture() }
+        settleStroke()
+        applyTool()
+        if canvasView.tool is PKLassoTool { updateInput() }
+    }
+
+    private func settleStroke() {
+        settleGeneration += 1
+        let generation = settleGeneration
+        settling = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.settleGeneration == generation, !self.usingTool else { return }
+            self.capture()
+            self.settling = false
+            self.invalidateFinger()
+            self.reportMountIfChanged()
+        }
+    }
+
+    func capture() {
+        guard !retired, !erasing, let canvas, let pageID,
+              module.canCapture(self, book: book, visit: visit, page: pageID),
+              lassoEdit == module.lassoEdits[pageID] else { return }
+        let drawing = canvas.drawing
+        if let lastLassoRender {
+            if drawing != lastLassoRender { paintLasso(lastLassoRender, on: canvas) }
+            return
+        }
+        var archive = drawing.dataRepresentation()
+        #if canImport(UIKit)
+        // PencilKit can re-encode the same drawing. Preserve the page's
+        // original archive when the drawing itself has been restored.
+        if let erase, drawing == eraseStart { archive = erase.original }
+        #endif
+        guard archive != lastArchive else { return }
+        lastArchive = archive
+        module.edited(archive, pageID: pageID, erase: erase)
+    }
+
+    private func applyTool() {
+        guard !usingTool, toolNeedsUpdate, let canvas else { return }
+        canvas.tool = tool
+        toolNeedsUpdate = false
+    }
+
+    private static func makeTool(_ props: [String: String]) throws -> any PKTool {
+        let kind = props["inkTool"] ?? "pen"
+        switch kind {
+        case "eraser": return PKEraserTool(.vector)
+        case "lasso": return PKLassoTool()
+        case "pen", "marker":
+            guard let rgb = PenSettings.rgb(props["penColor"] ?? PenSettings.initial.color),
+                  let size = Double(props["penWidth"] ?? "2.5"), (0.5...12).contains(size) else {
+                throw ExactNativeRefusal("Invalid Folio ink color or width.")
+            }
+            let color = UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                                green: CGFloat((rgb >> 8) & 255) / 255,
+                                blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            let ink: PKInkingTool.InkType = kind == "pen" ? .pen : .marker
+            let allowed = ink.validWidthRange
+            let width = min(max(CGFloat(size), allowed.lowerBound), allowed.upperBound)
+            return PKInkingTool(ink, color: color, width: width)
+        default:
+            throw ExactNativeRefusal("Unknown Folio ink tool.")
+        }
+    }
+}
+#else
+let exactModule: ExactModule.Type = ExactModule.self
+#endif

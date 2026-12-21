@@ -1,0 +1,298 @@
+import Foundation
+
+// The writer owns the notebook, the mounted canvas, the save queue and both history
+// stacks. A lasso owns only the current selection and a private, notebook-local copy.
+protocol LassoArchive {
+    associatedtype Stroke
+    static func read(_ data: Data) throws -> [Stroke]
+    static func write(_ strokes: [Stroke]) throws -> Data
+    static func bounds(_ stroke: Stroke) -> CGRect
+    static func translated(_ stroke: Stroke, by delta: CGSize) -> Stroke
+}
+
+enum LassoError: Error { case stale, invalidPath, invalidArchive, unavailable }
+
+struct LassoViewport: Equatable {
+    // Position of the visible top-left corner in scaled drawing coordinates.
+    let offset: CGPoint
+    let size: CGSize
+    let scale: CGFloat
+
+    var valid: Bool {
+        guard scale.isFinite, scale > 0, size.width > 0, size.height > 0,
+              [offset.x, offset.y, size.width, size.height].allSatisfy({ $0.isFinite }) else { return false }
+        // The scaled world, including the offset, must still fit a finite Exact reply.
+        return (scale * 2_147_483_648 + max(abs(offset.x), abs(offset.y))).isFinite
+    }
+
+    func point(_ p: CGPoint) throws -> CGPoint {
+        guard valid, p.x >= 0, p.x <= size.width, p.y >= 0, p.y <= size.height else {
+            throw LassoError.invalidPath
+        }
+        let result = CGPoint(x: (p.x + offset.x) / scale, y: (p.y + offset.y) / scale)
+        guard LassoGeometry.valid(result) else { throw LassoError.invalidPath }
+        return result
+    }
+
+    func screen(_ r: CGRect) -> CGRect {
+        CGRect(x: r.minX * scale - offset.x, y: r.minY * scale - offset.y,
+               width: r.width * scale, height: r.height * scale)
+    }
+}
+
+@MainActor
+final class InkLasso<Archive: LassoArchive> {
+    struct Frame {
+        let ticket: String
+        let count: Int
+        let bounds: CGRect
+        let canPaste: Bool
+
+        static var unavailable: Frame { Frame(ticket: "", count: 0, bounds: .zero, canPaste: false) }
+
+        var reply: [String: Any] {
+            ["ticket": ticket, "count": count, "canPaste": canPaste,
+             "left": Double(bounds.minX), "top": Double(bounds.minY),
+             "right": Double(bounds.maxX), "bottom": Double(bounds.maxY)]
+        }
+    }
+
+    enum Action: String { case select, move, copy, cut, paste, cancel }
+
+    private struct Target {
+        let page: UUID
+        let visit: UUID
+        let revision: UInt64
+        let archive: Data
+        let viewport: LassoViewport
+        var ticket = UUID().uuidString
+    }
+
+    private weak var owner: InkNotebook?
+    private weak var surface: AnyObject?
+    private var target: Target?
+    private var indices = [Int]()
+    private var box = CGRect.null
+    private var clipboard = [Archive.Stroke]()
+    private var saving = false
+
+    init(notebook: InkNotebook) { owner = notebook }
+
+    // Call on loss of tool, paper, view or contact ownership. Release the entire
+    // instance on notebook close. Copy is private and survives a page change.
+    func retire() {
+        surface = nil
+        target = nil
+        indices = []
+        box = .null
+    }
+
+    private func current(_ book: InkNotebook, _ canvas: AnyObject, _ viewport: LassoViewport) -> Bool {
+        guard let t = target, owner === book, surface === canvas, t.viewport == viewport,
+              book.active == t.page, book.paperSession == t.visit, book.pages.pendingPageIDs.isEmpty,
+              let p = book.pages.snapshot(for: t.page) else { return false }
+        return p.revision == t.revision && p.archive == t.archive
+    }
+
+    // Only the current mounted writer may request a frame. Re-reading a frame
+    // during a gesture must not rotate its ticket.
+    func frame(in book: InkNotebook, canvas: AnyObject, viewport: LassoViewport) -> Frame? {
+        guard !saving, owner === book else { return nil }
+        if !current(book, canvas, viewport) {
+            retire()
+            guard viewport.valid, let id = book.active, book.contains(id),
+                  let p = book.pages.snapshot(for: id), book.pages.pendingPageIDs.isEmpty else { return nil }
+            surface = canvas
+            target = Target(page: id, visit: book.paperSession, revision: p.revision,
+                            archive: p.archive, viewport: viewport)
+        }
+        guard let t = target else { return nil }
+        return Frame(ticket: t.ticket, count: indices.count,
+                     bounds: indices.isEmpty ? .zero : viewport.screen(box).insetBy(dx: -8, dy: -8),
+                     canPaste: !clipboard.isEmpty)
+    }
+
+    // Decode the exact native.later envelope, including the originally captured
+    // page. A missing field must never fall back to the active selection.
+    func handle(_ request: [String: Any], in book: InkNotebook, canvas: AnyObject,
+                viewport: LassoViewport,
+                save: @MainActor (InkPages.Edit, Data) async throws -> Void) async throws {
+        guard request["op"] as? String == "lasso",
+              let name = request["action"] as? String, let action = Action(rawValue: name),
+              let id = request["page"] as? String, let page = UUID(uuidString: id),
+              let ticket = request["ticket"] as? String, !ticket.isEmpty,
+              let path = request["path"] as? String,
+              action == .select || action == .move || path.isEmpty else { throw LassoError.unavailable }
+        try await perform(action, path: path, ticket: ticket, page: page, in: book,
+                          canvas: canvas, viewport: viewport, save: save)
+    }
+
+    // The command is captured at pointer-down or button-down, never retargeted
+    // on delivery. The existing serialized writer renders and persists the one
+    // staged edit. It must throw on refusal and keep failed ink pending.
+    func perform(_ action: Action, path: String = "", ticket: String, page: UUID,
+                 in book: InkNotebook, canvas: AnyObject, viewport: LassoViewport,
+                 save: @MainActor (InkPages.Edit, Data) async throws -> Void) async throws {
+        guard !saving, let t = target, t.ticket == ticket, page == t.page,
+              current(book, canvas, viewport) else { throw LassoError.stale }
+        target?.ticket = UUID().uuidString
+        if action == .cancel { setSelection([], in: []); return }
+        var strokes = try Archive.read(t.archive)
+        try Self.validate(strokes)
+        guard indices.allSatisfy(strokes.indices.contains) else { throw LassoError.invalidArchive }
+        var selection = indices
+        var cutGroup: [Archive.Stroke]?
+
+        switch action {
+        case .select:
+            let polygon = try LassoGeometry.parse(path, viewport)
+            guard polygon.count >= 3, LassoGeometry.hasInterior(polygon) else { throw LassoError.invalidPath }
+            let hits = strokes.indices.filter { i in
+                let r = Archive.bounds(strokes[i])
+                return LassoGeometry.contains(CGPoint(x: r.midX, y: r.midY), polygon: polygon)
+            }
+            setSelection(hits, in: strokes)
+            return
+        case .copy:
+            guard path.isEmpty, !indices.isEmpty else { throw LassoError.unavailable }
+            clipboard = indices.map { strokes[$0] }
+            return
+        case .cut:
+            guard path.isEmpty, !indices.isEmpty else { throw LassoError.unavailable }
+            let screen = viewport.screen(box)
+            guard screen.width <= viewport.size.width, screen.height <= viewport.size.height else {
+                throw LassoError.invalidPath
+            }
+            let group = indices.map { strokes[$0] }
+            _ = try Self.roundTrip(group)
+            cutGroup = group
+            let removed = Set(indices)
+            strokes = strokes.indices.compactMap { removed.contains($0) ? nil : strokes[$0] }
+            selection = []
+        case .move:
+            let pair = try LassoGeometry.parse(path, viewport)
+            guard pair.count == 2, !indices.isEmpty,
+                  box.insetBy(dx: -8 / viewport.scale, dy: -8 / viewport.scale).contains(pair[0]) else {
+                throw LassoError.invalidPath
+            }
+            let delta = CGSize(width: pair[1].x - pair[0].x, height: pair[1].y - pair[0].y)
+            guard delta != .zero else { return }
+            for i in indices { strokes[i] = try Self.moved(strokes[i], delta, viewport) }
+        case .paste:
+            guard path.isEmpty, !clipboard.isEmpty else { throw LassoError.unavailable }
+            let delta = try pasteOffset(viewport)
+            let start = strokes.count
+            strokes += try clipboard.map { try Self.moved($0, delta, viewport) }
+            selection = Array(start..<strokes.count)
+        case .cancel: return
+        }
+
+        let (bytes, decoded) = try Self.roundTrip(strokes)
+        guard bytes != t.archive else { throw LassoError.invalidArchive }
+        // No await separates the live target check from staging the edit.
+        guard current(book, canvas, viewport),
+              let edit = book.pages.replace(bytes, on: page) else { throw LassoError.stale }
+        // A failed save leaves the staged removal pending. Keep the original
+        // strokes available for Paste even if the writer has to retry.
+        if let cutGroup { clipboard = cutGroup }
+        let generation = target?.ticket
+        saving = true
+        defer { saving = false }
+        do { try await save(edit, bytes) }
+        catch { retire(); throw error }
+
+        // A save can finish after the owner changes. Keep the committed edit
+        // but never re-establish a selection on another surface or visit.
+        guard let p = book.pages.snapshot(for: page), !p.pending, p.archive == bytes,
+              p.revision > t.revision else { retire(); throw LassoError.stale }
+        guard target?.ticket == generation, surface === canvas,
+              book.active == page, book.paperSession == t.visit else { retire(); return }
+        target = Target(page: page, visit: t.visit, revision: p.revision, archive: bytes, viewport: viewport)
+        setSelection(selection, in: decoded)
+    }
+
+    private func setSelection(_ selected: [Int], in strokes: [Archive.Stroke]) {
+        indices = selected
+        box = selected.reduce(.null) { $0.union(Archive.bounds(strokes[$1])) }
+    }
+
+    private func pasteOffset(_ viewport: LassoViewport) throws -> CGSize {
+        let source = clipboard.reduce(CGRect.null) { $0.union(Archive.bounds($1)) }
+        let anchor = box.isNull ? source : box
+        let screen = viewport.screen(source)
+        guard screen.width <= viewport.size.width, screen.height <= viewport.size.height else {
+            throw LassoError.invalidPath
+        }
+        // A second Paste steps away from the last copy within the paper.
+        let start = viewport.screen(anchor)
+        func place(_ x: CGFloat, _ maximum: CGFloat) -> CGFloat {
+            min(maximum, max(0, x + 20 <= maximum ? x + 20 : x - 20))
+        }
+        let x = place(start.minX, viewport.size.width - screen.width)
+        let y = place(start.minY, viewport.size.height - screen.height)
+        return CGSize(width: (x - screen.minX) / viewport.scale, height: (y - screen.minY) / viewport.scale)
+    }
+
+    private static func roundTrip(_ strokes: [Archive.Stroke]) throws -> (Data, [Archive.Stroke]) {
+        let bytes = try Archive.write(strokes)
+        let decoded = try Archive.read(bytes)
+        try validate(decoded)
+        guard decoded.count == strokes.count,
+              strokes.indices.allSatisfy({ Archive.bounds(strokes[$0]) == Archive.bounds(decoded[$0]) }) else {
+            throw LassoError.invalidArchive
+        }
+        return (bytes, decoded)
+    }
+
+    private static func validate(_ strokes: [Archive.Stroke]) throws {
+        for stroke in strokes where !LassoGeometry.valid(Archive.bounds(stroke)) {
+            throw LassoError.invalidArchive
+        }
+    }
+
+    private static func moved(_ stroke: Archive.Stroke, _ delta: CGSize,
+                              _ viewport: LassoViewport) throws -> Archive.Stroke {
+        let before = Archive.bounds(stroke)
+        guard LassoGeometry.valid(CGPoint(x: delta.width, y: delta.height)),
+              LassoGeometry.valid(before.offsetBy(dx: delta.width, dy: delta.height)) else {
+            throw LassoError.invalidPath
+        }
+        let result = Archive.translated(stroke, by: delta)
+        let after = Archive.bounds(result)
+        // Match #116. Reject the full group if any requested axis rounds away.
+        guard LassoGeometry.valid(after), delta.width == 0 || after.minX != before.minX,
+              delta.height == 0 || after.minY != before.minY,
+              CGRect(origin: .zero, size: viewport.size).contains(viewport.screen(after)) else {
+            throw LassoError.invalidPath
+        }
+        return result
+    }
+}
+
+#if canImport(PencilKit)
+import PencilKit
+
+// Preserve PencilKit's editable paths, styles, masks and ordering. Selection is
+// computed from rendered bounds, never a flattened image or a second canvas.
+enum PencilLassoArchive: LassoArchive {
+    static func read(_ data: Data) throws -> [PKStroke] {
+        if data.isEmpty { return [] }
+        return try PKDrawing(data: data).strokes
+    }
+
+    static func write(_ strokes: [PKStroke]) -> Data {
+        PKDrawing(strokes: strokes).dataRepresentation()
+    }
+
+    static func bounds(_ stroke: PKStroke) -> CGRect { stroke.renderBounds }
+
+    static func translated(_ stroke: PKStroke, by delta: CGSize) -> PKStroke {
+        var result = stroke
+        result.transform = stroke.transform.concatenating(
+            CGAffineTransform(translationX: delta.width, y: delta.height))
+        return result
+    }
+}
+
+typealias PencilLasso = InkLasso<PencilLassoArchive>
+#endif

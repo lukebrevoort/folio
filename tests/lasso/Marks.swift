@@ -1,0 +1,33 @@
+import Foundation
+
+// Synthetic strokes substitute only for PKDrawing. The selection, history,
+// writer, notebook index and files are the same ones used by the product.
+struct Mark: Codable, Equatable {
+    let ink: String
+    var box: CGRect
+
+    init(_ ink: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 4) {
+        self.ink = ink
+        box = CGRect(x: x, y: y, width: width, height: 4)
+    }
+}
+
+enum Marks: LassoArchive {
+    static func read(_ data: Data) throws -> [Mark] {
+        data.isEmpty ? [] : try JSONDecoder().decode([Mark].self, from: data)
+    }
+
+    static func write(_ strokes: [Mark]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(strokes)
+    }
+
+    static func bounds(_ stroke: Mark) -> CGRect { stroke.box }
+
+    static func translated(_ stroke: Mark, by delta: CGSize) -> Mark {
+        var result = stroke
+        result.box = stroke.box.offsetBy(dx: delta.width, dy: delta.height)
+        return result
+    }
+}
