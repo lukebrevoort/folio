@@ -1,0 +1,366 @@
+// Synthetic Linux test only. Drive the real built Contract/TS using Exact's
+// test platform override. Its normal module callbacks go to the real Swift
+// adapter under Linux doubles. Never draw a substitute canvas in the browser.
+import { exerciseChoice } from './finger.mjs';
+import { combined } from './combined.mjs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import assert from 'node:assert/strict';
+
+const [root, binary, output, mode] = process.argv.slice(2);
+const { chromium } = await import(process.env.EXACT_ROOT + '/node_modules/playwright-core/index.mjs');
+mkdirSync(output, { recursive: true });
+const store = mkdtempSync(join(output, 'temp-notebook-'));
+writeFileSync(join(store, '.synthetic-test'), '');
+const mime = { js: 'text/javascript', css: 'text/css', html: 'text/html', json: 'application/json', png: 'image/png' };
+const browser = await chromium.launch({ executablePath: process.env.CHROME });
+const recorded = [];
+const check = (passed, label) => { assert.ok(passed, label); console.log('PASS', label); };
+const file = id => readFileSync(join(store, 'folio-pages', id + '.folio-page'));
+let processID;
+async function start() {
+  const child = spawn(binary, [store], { stdio: ['pipe', 'pipe', 'inherit'] });
+  await once(child, 'spawn');
+  assert.notEqual(child.pid, processID);
+  processID = child.pid;
+  const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
+  // Each cold reopen starts a new writer. Keep its refresh limit local
+  // while retaining every request across visits in the evidence trace.
+  let queue = Promise.resolve(), notices = 0, requests = 0;
+  let refuse = null;
+  const send = request => queue = queue.then(async () => {
+    const sent = request;
+    if (request.op === refuse) {
+      request = {...request, visit: '00000000-0000-4000-8000-000000000031'};
+      refuse = null;
+    }
+    child.stdin.write(JSON.stringify(request) + '\n');
+    const response = await lines.next();
+    assert.equal(response.done, false, 'Swift test host exited');
+    const {response:reply, notices:count} = JSON.parse(response.value);
+    recorded.push({request, sent, reply});
+    if (notices !== count) {
+      notices = count;
+      if (!page.isClosed()) await page.evaluate(() => window.dispatchEvent(new Event('fixture-writing')));
+    }
+    if (++requests > 400) throw Error('Repeated refresh');
+    return reply;
+  });
+  const page = await browser.newPage({ viewport: {width:1032, height:1376}, colorScheme: 'light', deviceScaleFactor: 1 });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.exposeFunction('folioFixture', send);
+  await page.route('**/*', async route => {
+    const u = new URL(route.request().url());
+    if (u.origin !== 'https://folio.invalid') return route.abort();
+    const file = u.pathname === '/' ? '/index.html' : u.pathname;
+    const absolute = resolve(root, '.' + file);
+    if (!absolute.startsWith(resolve(root) + '/')) return route.abort();
+    try { await route.fulfill({ body: readFileSync(absolute), contentType: mime[file.split('.').at(-1)] || 'application/octet-stream' }); }
+    catch { await route.fulfill({ status: 404, body: 'missing' }); }
+  });
+  const get = id => page.getByTestId(id);
+  const state = () => send({op:'state'});
+  const wait = async (check, why) => {
+    const stop = Date.now() + 5000;
+    do {
+      const value = await state();
+      if (check(value)) return value;
+      await page.waitForTimeout(50);
+    } while (Date.now() < stop);
+    throw Error(why);
+  };
+  const image = async name => {
+    await page.evaluate(() => document.fonts.ready.then(() => null));
+    await page.screenshot({path:join(output, name + '.png')});
+  };
+  const stop = async () => {
+    await page.close();
+    await queue;
+    const exit = once(child, 'exit');
+    child.stdin.end();
+    assert.deepEqual(await exit, [0, null]);
+    assert.deepEqual(errors, []);
+  };
+  const show = async () => {
+    await page.goto('https://folio.invalid/?agent=1&platform=ios');
+    await get('pen-toolbar').waitFor();
+    await wait(s => s.canvasMounted && !s.dirty, 'writer props did not bind');
+  };
+  return {page, get, send, state, show, image, wait, stop, errors, stale: op => {refuse = op;}};
+}
+let c = await start();
+async function run() {
+  await c.show();
+  const first = await c.state();
+  if (mode !== 'before') await c.get('new-page').waitFor({state:'detached'});
+  await c.image('writer');
+  if (mode === 'before') {
+    assert.equal(await c.get('return-library').count(), 0);
+    console.log('BEFORE no Library command');
+  } else {
+    const custom = (fixture, values = {}) => c.send({fixture,...values});
+    const gesture = async mode => assert.equal((await custom('gesture', {mode})).ok, true);
+    const ink = async expected => assert.deepEqual(await custom('inspect'), {drawing: expected, input: true});
+    const mounted = (id, count) => c.wait(s => s.canvasMounted && s.active === id && !s.dirty && s.visibleStrokeCount === count, 'wrong mounted selection');
+    const onPage = async n => {
+      await c.page.waitForFunction(n => document.querySelector('[data-testid="pages"]')?.textContent.includes('Page '+n), n);
+      return c.wait(s => s.canvasMounted && s.active === s.pages[n-1]?.id && !s.dirty, 'wrong selected page');
+    };
+    const mark = async (value, immediate = false, box = {}) => {
+      const before = await c.state();
+      assert.equal((await custom('stroke', {value,immediate,...box})).ok, true);
+      const result = await mounted(before.active, before.visibleStrokeCount + 1);
+      assert.equal(BigInt(result.revision), BigInt(before.revision) + 1n);
+      assert.equal(result.pages.length, before.pages.length);
+      return result;
+    };
+    const resume = async (saved, cover) => {
+      await c.get('return-library').click();
+      await c.get('library').waitFor();
+      const shelf = await c.state();
+      assert.equal(await c.get('folio-ink').count(), 0);
+      assert.deepEqual(shelf.shelf.positions, [{notebookID: saved.book, pageID: saved.active, reachable:true}]);
+      assert.equal(shelf.shelf.recent, saved.book);
+      assert.equal(shelf.canvasMounted, false);
+      const open = {op:'openNotebook', book:saved.book, page:saved.active, source:'', revision:'', folder:'', visit:shelf.visit};
+      for (const wrong of [{book:crypto.randomUUID()}, {folder:crypto.randomUUID()}, {page:crypto.randomUUID()}, {visit:saved.visit}, {source:saved.active}]) {
+        assert.equal((await c.send({...open,...wrong})).ok, false);
+      }
+      if (!cover) {
+        await c.image('library');
+        assert.equal((await c.get('continue-target').innerText()).trim(),'My notebook · Page 2');
+      }
+      await c.get(cover ? 'library-open-' + saved.book : 'library-continue').click();
+      const reopened = await mounted(saved.active, saved.visibleStrokeCount);
+      assert.equal(reopened.book,saved.book);
+      assert.notEqual(reopened.visit,saved.visit);
+      assert.equal(reopened.revision,saved.revision);
+      assert.equal((await c.send(open)).ok, false);
+      const previous = recorded.findLast(r => r.sent.op === 'returnToLibrary' && r.reply.ok);
+      assert.equal((await c.send(previous.sent)).ok, false);
+      assert.equal((await c.state()).inLibrary,false);
+      check(reopened.active === saved.active, (cover?'cover':'Continue') + ' exact saved book/page, no canvas on shelf, stale and foreign requests refused');
+    };
+    if (mode === 'simulator-policy' || mode === 'combined') {
+      const current = () => c;
+      const chooseSwipe = mode === 'simulator-policy'
+        ? await exerciseChoice({current,first,custom,gesture,check,file,recorded}) : undefined;
+      const restart = async () => { await c.stop(); c = await start(); await c.show(); };
+      return combined({current, chooseSwipe, first, gesture, mark, resume, file, onPage, recorded, check, restart});
+    }
+    check(first.fingerMode === '' && first.fingerTicket === '' && !(await c.get('finger-mode').count()),
+      'device policy never offers Simulator controls');
+    assert.equal((await c.send({op:'fingerInput', ticket:crypto.randomUUID(), mode:'swipe',
+      book:first.book, visit:first.visit, source:first.active, page:first.active, revision:'0', folder:''})).ok,false);
+    const newSource = {op:'newPage', page:first.active, book:first.book, source:first.active, visit:first.visit, revision:'0', folder:''};
+    check(!(await c.send(newSource)).ok, 'a forged New page cannot bypass the fitted route');
+    check(first.pages.length===1 && first.swipeAvailable && first.active===first.pages[0].id, 'single original notebook and genuine surface props');
+    await mark(17, true);
+    await ink([17]);
+    check(!(await c.send({...newSource,op:'returnToLibrary'})).ok, 'stale displayed revision refused after the edit');
+    const neighbor = file(first.active);
+    check((await c.state()).pages.length === 1, 'stroke immediately followed by a swipe during settlement created no page');
+    for (const mode of ['pencil','cancel','zoomed','pan','tall','multi','transient','short','right']) {
+      await gesture(mode);
+      const current = await c.state();
+      check(current.active===first.active && current.pages.length===1, mode + ' creates no page');
+    }
+    await gesture('duplicate');
+    const second = await onPage(2);
+    check(second.pages.length===2 && second.revision==='0' && second.visibleStrokeCount===0, 'duplicate release produced exactly one blank');
+    await ink([]);
+    const saved = await mark(34);
+    await ink([34]);
+    await c.get('undo').click();
+    await mounted(saved.active, 0);
+    await ink([]);
+    await c.get('redo').click();
+    const redone = await mounted(saved.active, 1);
+    await ink([34]);
+    check(redone.visit===saved.visit && redone.revision==='3','Undo and Redo retained the original writer and visit');
+    const source = file(saved.active);
+    await resume(redone, false);
+    await ink([34]);
+    await c.get('pages').click();
+    await c.get('page-list').waitFor();
+    c.stale('openPage');
+    await c.get('open-page-' + first.active).click();
+    await c.get('operation-error').waitFor();
+    check(await c.get('page-list').isVisible() && (await c.state()).active===saved.active, 'refused page turn preserved list and selection');
+    await c.get('open-page-' + first.active).click();
+    await onPage(1);
+    await c.get('page-list').waitFor({state:'detached'});
+    await ink([17]);
+    await gesture('left');
+    const back = await onPage(2);
+    await ink([34]);
+    check(back.pages.length===2 && back.active===saved.active, 'ordinary fitted turn selects existing Page 2');
+    await resume(back, true);
+    await gesture('left');
+    const blank = await onPage(3);
+    check(blank.pages.length===3 && blank.revision==='0', 'new last-page contact appends one blank');
+    await ink([]);
+    await c.get('pages').click();
+    await c.get('open-page-'+saved.active).click();
+    await onPage(2);
+    assert.deepEqual(file(saved.active),source);
+    assert.deepEqual(file(first.active),neighbor);
+    for (let i=0;i<2;i++) {
+      await c.stop();
+      c=await start();
+      await c.show();
+      const cold=await onPage(2);
+      assert.equal(cold.active, saved.active);
+      assert.equal(cold.book, saved.book);
+      assert.deepEqual(cold.pages,blank.pages);
+      assert.deepEqual(file(first.active),neighbor);
+      await ink(i===0 ? [34] : [34,51]);
+      if (i===0) {
+        assert.deepEqual(file(saved.active),source);
+        await mark(51);
+        await ink([34,51]);
+      }
+      check(cold.revision === String(i+3), 'cold process ' + (i+1) + ' restored source revision and marks, original neighbor file unchanged');
+    }
+    // A current drawing missing its last delegate callback must be captured
+    // at the input fence. The old command cannot leave on its stale revision.
+    const liveBefore = await c.state();
+    assert.equal((await custom('unreported')).ok, true);
+    await c.get('return-library').click();
+    const captured = await mounted(saved.active, 3);
+    await c.get('operation-error').waitFor();
+    await ink([34,51,69]);
+    check(captured.visit===liveBefore.visit && captured.revision==='5' && !captured.inLibrary,
+      'unreported last Pen sample saved before leaving, stale navigation refused');
+    assert.equal((await custom('holdCanvas')).ok, true);
+    const onDisk = file(saved.active);
+    await c.get('return-library').click();
+    await c.get('library').waitFor();
+    await c.get('folio-ink').waitFor({state:'detached'});
+    assert.equal((await custom('late')).ok,true);
+    const shelf = await c.state();
+    check(shelf.inLibrary && shelf.revision===captured.revision && file(saved.active).equals(onDisk),
+      'retired delegate cannot change saved ink or invalidate the shelf');
+    await c.get('library-continue').click();
+    const resumed = await onPage(2);
+    assert.notEqual(resumed.visit,captured.visit);
+    await ink([34,51,69]);
+    const fresh = await mark(70);
+    const freshBytes = file(saved.active);
+    for (const destroy of [false,true]) {
+      assert.equal((await custom('late',{destroy})).ok,true);
+      const observed = await c.state();
+      await ink([34,51,69,70]);
+      assert.deepEqual(file(first.active),neighbor);
+      check(observed.visit===fresh.visit && observed.revision===fresh.revision && file(saved.active).equals(freshBytes),
+        'late old ' + (destroy ? 'destroy' : 'callback') + ' cannot replace newer same-page ink');
+    }
+    // A second valid factory can also arrive before the old view's destroy
+    // within the same visit. Preserve a final unreported sample exactly once.
+    assert.equal((await custom('holdCanvas')).ok,true);
+    assert.equal((await custom('unreported')).ok,true);
+    assert.equal((await custom('replace')).ok,true);
+    const replaced = await c.state();
+    check(replaced.visit===fresh.visit && replaced.revision==='7' && replaced.visibleStrokeCount===5,
+      'same-visit replacement captured the departing Pen sample exactly once');
+    await ink([34,51,69,70,69]);
+    const next = await mark(71);
+    const nextBytes = file(saved.active);
+    for (const destroy of [false,true]) {
+      assert.equal((await custom('late',{destroy})).ok,true);
+      const observed = await c.state();
+      await ink([34,51,69,70,69,71]);
+      assert.deepEqual(file(first.active),neighbor);
+      check(observed.visit===next.visit && observed.revision===next.revision && file(saved.active).equals(nextBytes),
+        'late replaced view ' + (destroy ? 'destroy' : 'callback') + ' cannot overwrite the current owner');
+    }
+    await custom('drawingPolicy');
+    const current=await c.state();
+    check(!current.swipeAvailable, 'finger ink host does not advertise swipe');
+    await gesture('left');
+    assert.equal((await c.state()).active,saved.active);
+    await c.get('new-page').click();
+    const manual = await onPage(4);
+    check(manual.pages.length===4 && manual.revision==='0', 'existing New page works only where direct touches draw');
+    await c.stop();
+    c=await start();
+    await c.show();
+    const clean = await onPage(4);
+    // Obstruct only this test’s own disposable page directory. The page store
+    // must actually refuse the save. No live data or recovery command is used.
+    const live = join(store, 'folio-pages'), away = join(store, 'offline');
+    const index = join(store, 'folio-notebook.plist');
+    const oldIndex = readFileSync(index);
+    const archives = () => readdirSync(live).filter(n=>n.endsWith('.folio-page')).sort()
+      .map(name => [name, readFileSync(join(live, name))]);
+    const beforeFailure = archives();
+    renameSync(live,away);
+    try {
+      writeFileSync(live, 'synthetic refusal', {flag:'wx'});
+      assert.equal((await custom('stroke', {value:68})).ok,true);
+      await c.get('retry-save').waitFor();
+      const failed = await c.state();
+      check(failed.failed && failed.dirty && failed.revision===clean.revision,'actual synthetic file write refused, no revision advance');
+      await gesture('left');
+      const blocked = await c.state();
+      assert.equal(blocked.active,clean.active);
+      assert.deepEqual(blocked.pages,clean.pages);
+      assert.deepEqual(readFileSync(index),oldIndex);
+      assert.equal(await c.get('return-library').isDisabled(),true);
+      await ink([68]);
+    } finally {
+      renameSync(live, join(store,'obstruction.txt'));
+      renameSync(away,live);
+    }
+    assert.deepEqual(archives(),beforeFailure);
+    assert.deepEqual(file(first.active),neighbor);
+    check(readdirSync(live).filter(n=>n.endsWith('.folio-page')).length===4,'failed save blocks turns and Library, preserves pending input and all files');
+    // Use the existing public Retry control after restoring only this fixture's
+    // disposable directory. No replacement recovery implementation is injected.
+    await c.get('retry-save').click();
+    const recovered = await c.wait(s => !s.failed && !s.dirty &&
+      s.active === clean.active && s.revision === String(BigInt(clean.revision)+1n),
+      'ordinary Retry did not commit pending input');
+    assert.deepEqual(recovered.pages,clean.pages);
+    await ink([68]);
+    const recoveredBytes = file(clean.active);
+    for (const [name,bytes] of beforeFailure) {
+      if (name !== clean.active+'.folio-page')
+        assert.deepEqual(readFileSync(join(live,name)),bytes);
+    }
+    await c.image('retry-committed');
+    await c.stop();
+    c=await start();
+    await c.show();
+    const recoveredCold = await onPage(4);
+    assert.equal(recoveredCold.active,clean.active);
+    assert.equal(recoveredCold.book,clean.book);
+    assert.equal(recoveredCold.revision,recovered.revision);
+    assert.equal(recoveredCold.failed,false);
+    assert.equal(recoveredCold.dirty,false);
+    await ink([68]);
+    assert.deepEqual(file(clean.active),recoveredBytes);
+    for (const [name,bytes] of beforeFailure) {
+      if (name !== clean.active+'.folio-page')
+        assert.deepEqual(readFileSync(join(live,name)),bytes);
+    }
+    await c.image('retry-cold-reopened');
+    check(true,'ordinary public Retry commits pending ink once; cold reopen preserves it and every neighboring archive');
+
+  }
+}
+try {
+  await run();
+} catch (error) {
+  console.error(c.errors, await c.page.locator('body').innerText(), recorded.slice(-2));
+  throw error;
+} finally {
+  writeFileSync(join(output, 'synthetic.json'), JSON.stringify(recorded, null, 2));
+  await c.stop();
+  await browser.close();
+}
