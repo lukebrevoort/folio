@@ -172,5 +172,57 @@ class WorkspaceDependencyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observer.validate_workspace_files(tracked,observed)
 
+
+class ComposedWorkspaceTests(unittest.TestCase):
+    def dependency(self, failure=None):
+        root=observer.Path("/exact/node_modules")
+        link=root/"@exact/actions"
+        target=observer.Path("/exact/packages/actions")
+        tracked=target/"package.json"
+        extra=target/".untracked"
+        def resolve(path, **kwargs):
+            if path==link:
+                return observer.Path("/outside") if failure=="outside" else target
+            return path
+        def glob(path, pattern):
+            if path==root:
+                return [link]
+            if path==target:
+                return [tracked,extra] if failure=="untracked" else [tracked]
+            raise AssertionError("unexpected directory traversal: "+str(path))
+        def git(path,*args):
+            self.assertEqual(path,observer.Path("/exact"))
+            if args==("rev-parse","HEAD"):
+                return observer.EXACT_SHA.encode()
+            if args==("rev-parse",observer.EXACT_SHA+"^{tree}"):
+                return b"b"*40
+            if args==("ls-tree","-r","-z",observer.EXACT_SHA,"--","packages/actions"):
+                return b"100644 blob "+b"a"*40+b"\tpackages/actions/package.json\0"
+            if args==("show",observer.EXACT_SHA+":packages/actions/package.json"):
+                return b"pinned"
+            raise AssertionError(args)
+        def symlink(path):
+            return path==link or (failure=="alias" and path==target)
+        literal="../../packages/other" if failure=="retarget" else "../../packages/actions"
+        with patch.object(observer.Path,"resolve",resolve), \
+             patch.object(observer.Path,"rglob",glob), \
+             patch.object(observer.Path,"is_symlink",symlink), \
+             patch.object(observer.Path,"is_dir",lambda path:path in (root,target,target.parent)), \
+             patch.object(observer.Path,"is_file",lambda path:path in (tracked,extra)), \
+             patch.object(observer.Path,"read_bytes",lambda path:b"changed" if failure=="mutation" else b"pinned"), \
+             patch.object(observer.Path,"stat",return_value=MagicMock(st_mode=0o100755 if failure=="mode" else 0o100644)), \
+             patch.object(observer.os,"readlink",return_value=literal), \
+             patch.object(observer,"git",git):
+            return observer.dependency_identity(root)
+
+    def test_composed_known_link_and_repeat(self):
+        self.assertEqual(self.dependency(),self.dependency())
+        self.assertEqual(len(self.dependency()),64)
+
+    def test_composed_rejects_outside_alias_untracked_mode_and_drift(self):
+        for failure in ("outside","alias","untracked","mode","retarget","mutation"):
+            with self.subTest(failure=failure), self.assertRaises(ValueError):
+                self.dependency(failure)
+
 if __name__ == "__main__":
     unittest.main()
