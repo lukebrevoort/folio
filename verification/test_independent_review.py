@@ -8,8 +8,8 @@ class ReviewTests(unittest.TestCase):
         digest="f"*64
         review=dict(binding=binding,builder="builder",reviewer="reviewer",designation="Luke decision record",
             mode="actively-observed",workspace="approved Linux",
-            tools={"Exact":"26396c4acb2ac22328b0f72f84af28f460e73c75","Bun":"1.4.2","Node":"24.22.3","Swift":"6.1.2 fixture pinned","Chrome":"observed version/hash"},
-            fixtures={"Point":"pinned digest"},case_notes={"case":"expected/actual matching"},
+            tools={"Exact":"26396c4acb2ac22328b0f72f84af28f460e73c75",**{k:dict(version=v,sha256=digest) for k,v in {"Bun":"1.4.2","Node":"24.22.3","Swift":"6.2.3","Chrome":"151"}.items()}},
+            fixtures={k:digest for k in ("harness","seed","adapter")},case_notes={"case":{"expected":"matching","actual":"matching"}},
             retention=[dict(uri="https://private.invalid/evidence",version="v1",sha256=digest,readback_sha256=digest,private=True,readback_by="reviewer")])
         return dict(review=review,assertions={"case":"passed"},artifacts=[{"sha256":digest}]),binding
     def test_complete_human_attestation(self):
@@ -27,7 +27,11 @@ class ReviewTests(unittest.TestCase):
             lambda r:r["retention"][0].update(readback_sha256="0"*64),
             lambda r:r["retention"][0].update(private=False),
             lambda r:r.update(designation="other"),
-            lambda r:r.update(mode="watched-video")):
+            lambda r:r.update(mode="watched-video"),
+            lambda r:r["tools"]["Bun"].update(version="wrong"),
+            lambda r:r["fixtures"].update(seed="pinned digest"),
+            lambda r:r["retention"][0].update(uri="https://"),
+            lambda r:r["retention"][0].update(uri="https://user:pass@private.invalid")):
             entry,binding=self.sample();mutation(entry["review"])
             with self.assertRaises(ValueError):
                 validate_review(entry,binding,"builder","reviewer","Luke decision record")

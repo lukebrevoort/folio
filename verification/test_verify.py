@@ -30,7 +30,7 @@ class VerificationCLI(unittest.TestCase):
         self.sha = self.git("rev-parse", "HEAD")
         self.runner = self.root / "harness" / "verification"
         self.runner.mkdir(parents=True)
-        for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py"):
+        for name in ("verify.py", "manual_evidence.py", "ci_evidence.py", "suite_results.py", "independent_review.py"):
             shutil.copyfile(HERE / name, self.runner / name)
         self.plan = {
             "name": "Gate fixture",
@@ -213,6 +213,58 @@ else:
         decision = report["decision"]
         self.assertEqual(decision["exit_code"], 2)
         self.assertFalse(decision["ready_for_owner_decision"])
+
+
+    def linux_fixture(self):
+        base=self.sha
+        self.script.write_text("print('verified fixture')\n# candidate\n")
+        self.commit()
+        self.sha=self.git("rev-parse","HEAD")
+        self.git("update-ref","refs/remotes/origin/main",base)
+        tree=self.git("rev-parse","HEAD^{tree}")
+        preview=self.git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
+                         "commit-tree",tree,"-p",base,"-p",self.sha,"-m","Preview")
+        self.plan["lanes"]=["Portable","iPad Simulator","Real Pencil/iPad","TestFlight signing/install","Linux primary app"]
+        self.plan["checks"].append(dict(id="linux-primary-app",lane="Linux primary app",required="merge",
+            expected="Linux check",evidence=dict(environment="linux-independent",assertions=["case"])))
+        self.write_plan()
+        data=b"independent capture"
+        (self.root/"linux.log").write_bytes(data)
+        digest=hashlib.sha256(data).hexdigest()
+        review=dict(binding=dict(candidate_sha=self.sha,candidate_tree=tree,main_sha=base,merge_sha=preview,merge_tree=tree),
+            builder="Fixture Builder",reviewer="Fixture Reviewer",designation="Luke record",
+            mode="personally-ran",workspace="Approved Linux",
+            tools={"Exact":"26396c4acb2ac22328b0f72f84af28f460e73c75",**{k:dict(version=v,sha256=digest) for k,v in {"Bun":"1.4.2","Node":"24.22.3","Swift":"6.2.3","Chrome":"151"}.items()}},
+            fixtures={k:digest for k in ("harness","seed","adapter")},
+            case_notes={"case":dict(expected="edited",actual="edited")},
+            retention=[dict(uri="https://private.invalid/capture",version="v1",sha256=digest,readback_sha256=digest,private=True,readback_by="Fixture Reviewer")])
+        entry=dict(sha=self.sha,status="passed",reason="",environment=dict(kind="linux-independent",platform="linux",distribution="fixture",browser="151"),
+            assertions={"case":"passed"},steps=["Personally execute fixture"],
+            artifacts=[dict(label="capture",location="linux.log",covers=["case"])],review=review)
+        return entry,("--merge-preview",preview,"--reviewer-designation","Luke record")
+
+    def test_linux_manual_composed_acceptance_and_conflicts(self):
+        linux,flags=self.linux_fixture()
+        evidence={"sim":self.native_entry("sim"),"linux-primary-app":linux}
+        report,rows=self.entry("linux-positive",evidence=evidence,flags=flags)
+        self.assertTrue(report["decision"]["ready_for_owner_decision"])
+        self.assertTrue(rows["sim"]["ci_verified"])
+        for key in ("candidate_sha","candidate_tree","main_sha","merge_sha","merge_tree"):
+            stale=copy.deepcopy(evidence)
+            stale["linux-primary-app"]["review"]["binding"][key]="0"*40
+            report,_=self.entry("linux-stale-"+key,evidence=stale,flags=flags)
+            self.assert_incomplete(report)
+        bad=copy.deepcopy(evidence)
+        bad["linux-primary-app"]["review"]["retention"][0]["readback_sha256"]="0"*64
+        report,_=self.entry("linux-bad-readback",evidence=bad,flags=flags)
+        self.assert_incomplete(report)
+        report,_=self.entry("linux-portable-skipped",evidence=evidence,flags=flags+("--skip-portable",))
+        self.assert_incomplete(report)
+        report,_=self.entry("linux-no-reviewer",evidence=evidence,flags=flags,review=False)
+        self.assert_incomplete(report)
+        self.git("update-ref","refs/remotes/origin/main",self.sha)
+        report,_=self.entry("linux-main-changed",evidence=evidence,flags=flags)
+        self.assert_incomplete(report)
 
     def test_exact_complete_evidence_reaches_owner_decision(self):
         report, rows = self.entry("complete")
