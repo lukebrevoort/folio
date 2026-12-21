@@ -24,12 +24,37 @@ const offline = (error: string): Result<'writingState'> => ({
   failed: false,
   canUndo: false,
   canRedo: false,
+  undoTicket: '',
+  redoTicket: '',
 });
 
-const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openPage', 'undo', 'redo', 'retry', 'saveTool']);
+const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openPage', 'retry', 'saveTool']);
 
 export const sources: Sources = {
   lasso,
+  async stepHistory(args, _store, _storage, native) {
+    const [op, page, book, visit, revision, ticket] = args;
+    const denied = { ok: false, error: 'The drawing changed. Try again.' };
+    if (!native?.available || args.length !== 6 || (op !== 'undo' && op !== 'redo') ||
+        !uuid(page) || !uuid(book) || !uuid(visit) || !version(revision) || !uuid(ticket)) return denied;
+
+    // Capture once. A later state refresh must never retarget this press.
+    const expected = { op, page, book, visit, revision, ticket, source: page, folder: '' };
+    try {
+      const result = await native.later({ ...expected });
+      if (result.ok === false && typeof result.error === 'string' && result.error) {
+        return { ok: false, error: result.error };
+      }
+      const receipt = result.receipt;
+      if (result.ok !== true || result.error !== '' || !receipt || typeof receipt !== 'object' ||
+          Array.isArray(receipt) || Object.keys(receipt).length !== Object.keys(expected).length ||
+          !Object.entries(expected).every(([key, value]) =>
+            (receipt as Record<string, unknown>)[key] === value)) return denied;
+      return { ok: true, error: '' };
+    } catch {
+      return denied;
+    }
+  },
   async fingerInput(args, _store, _storage, native) {
     const [mode, ticket, page, book, visit, revision] = args;
     const denied = { ok: false, error: 'Finish the current gesture before switching input.' };

@@ -9,6 +9,7 @@ final class InkPages {
         let pending: Bool
         let canUndo: Bool
         let canRedo: Bool
+        let latest: Edit?
     }
 
     struct Edit: Equatable {
@@ -56,7 +57,8 @@ final class InkPages {
         }
 
         var snapshot: Snapshot {
-            Snapshot(archive: archive, revision: revision, pending: pending != nil, canUndo: !undo.isEmpty, canRedo: !redo.isEmpty)
+            Snapshot(archive: archive, revision: revision, pending: pending != nil,
+                     canUndo: !undo.isEmpty, canRedo: !redo.isEmpty, latest: latest)
         }
 
         mutating func stage(_ archive: Data, for pageID: UUID) -> Edit {
