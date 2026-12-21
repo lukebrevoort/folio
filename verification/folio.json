@@ -92,10 +92,6 @@
         "minimum": 3
       },
       "exact_no_cache": true
-    },
-    "primary-app": {
-      "kind": "linux-primary-app",
-      "command": []
     }
   },
   "checks": [
@@ -305,9 +301,22 @@
       "id": "linux-primary-app",
       "lane": "Linux primary app",
       "required": "merge",
-      "suite": "primary-app",
       "expected": "Fresh independent primary-app execution verifies Library selection, real writer mount/edit, last-page swipe, neighboring ink, page-owned history, editable cold reopen, failed-save refusal and the existing permitted Retry path.",
-      "observed": "All primary-app assertions and independently captured results passed for the exact source, tree, Exact/toolchain and fixture bindings."
+      "observed": "All primary-app assertions and independently captured results passed for the exact source, tree, Exact/toolchain and fixture bindings.",
+      "evidence": {
+        "environment": "linux-independent",
+        "assertions": [
+          "library-selection",
+          "primary-mount",
+          "writer-edit",
+          "final-page-swipe",
+          "neighbor-ink-preserved",
+          "page-owned-history",
+          "editable-cold-reopen",
+          "failed-save-refusal",
+          "permitted-retry"
+        ]
+      }
     }
   ],
   "build_groups": {

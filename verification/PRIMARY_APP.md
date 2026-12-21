@@ -1,29 +1,15 @@
-# Linux Exact primary-app policy draft
+# Independent Exact review
 
-This draft preserves all existing portable checks. Simulator-specific assertions and native provenance remain required for internal release. MAIN instead requires fresh Linux Exact primary-app evidence. The draft is not active policy and cannot approve its own bootstrap.
+The mandatory Linux gate uses schema-2 manual evidence, profile linux-independent, with every planned Linux assertion. The nine portable checks remain mandatory; native/device/release gates remain separate. The custom observer is optional archival assistance and is not a readiness requirement.
 
-## Executable adapter and honest scope
+A human-designated independent worker personally runs or actively observes the complete exact candidate in the approved Linux workspace. Different worker identities are required; no distinct GitHub-account claim is made for shared connectors. The reviewer records actual expected/observed case notes, tool versions/identities, fixture identities, workspace and designation record in the entry's review object. This is an accountable human attestation, not machine authentication of a supplied name or boolean. Video alone is insufficient.
 
-The supervisor stages 20 explicit candidate production files beside 12 blob-pinned harness files from public commit `1f15291ecdb444b0ed6ebc890c6217e7de2329a8`. Candidate scripts and preexisting receipts are not producers. Provision the separate `folio-primary-harness` checkout beside the verifier checkout; the fixed source pin is a proposed reviewed trust anchor, not proof of an executed run.
+Use --builder, --independent-reviewer, --reviewer-designation and --merge-preview with the existing run command and manual evidence file. review.binding must match candidate_sha/candidate_tree and current fetched origin/main plus merge_sha/merge_tree. The merge-preview commit must have ordered parents [main,candidate]. Refresh remote refs and independently check live PR head/base before the owner decision; local refs alone do not establish remote freshness.
 
-The adapter observes source/tree identities, installed tool versions and executable hashes, generates a fresh nonce, executes the fixed rehearsal in a disposable committed stage, and retains logs/captures. The hybrid stage identity is separate from the candidate identity. Exact's iOS test-platform setting and Linux view/contact/geometry doubles are explicit: this can establish Linux UI/writer integration, never native handwriting rendering, PencilKit fidelity or physical interaction.
+Each ordinary artifact must be a local readback file hashed by the existing evidence validator. review.retention supplies its private immutable/versioned HTTPS location, version, sha256, readback_sha256, private:true, and readback_by reviewer. The reviewer personally verifies permissions, version retention and downloaded readback bytes. No storage API claim is inferred from this JSON. Missing, stale, incomplete or conflicting attestation blocks readiness.
 
-The successful partial rehearsal remains BLOCKED. Two behavior observers are still missing: selecting and moving the transferred ink after cross-page cold reopen, and successful ordinary Retry followed by editable cold reopen. Authentication of the full executed dependency/cache closure and post-run tool bytes also remains unfinished. No trust-anchor approval can substitute for this code or its actual execution.
+The original automated supervisor files are retained only as optional historical aids. A successful helper run is not independent reviewer acceptance.
 
-The internal `validate_result` checks reply shape only. It is not authentication, and is not a receipt-import path. The provisional #146 compatibility-mode manifest and previously delivered video cannot be promoted retrospectively.
+## First policy-only bootstrap
 
-## Verification
-
-Run the boundary and orchestration tests from the exact reviewed verifier commit. Inert tests replace Git/files/processes; they prove supervisor control flow only, not app behavior, real process-group cleanup or installed toolchain compatibility. A live run requires a writable isolated Linux workspace with the pinned public Exact checkout, Bun 1.4.2, Swift 6.2.3, Node 24, Chromium, and qualified build dependencies. The current review workspace is read-only and lacks Bun, Swift and Cargo; no live rehearsal ran here.
-
-Required primary-app assertions remain Library selection, primary mount, writer edit, fitted final-page swipe, neighboring ink preservation, page-owned history, editable cold reopen, failed-save navigation refusal and Retry through an existing permitted path. Stopped work is excluded.
-
-## One-time verifier-only transition
-
-Unchanged main has no policy-only exemption. Do not evaluate this PR under its replacement plan and call that old-policy approval.
-
-Two explicit review options remain:
-1. Satisfy unchanged main's applicable checks before merging this verifier-only PR.
-2. Have the owner explicitly approve one exact reviewed verifier-only transition commit after independent verifier regression and negative-control evidence. Record the old checks not performed and the new policy activation separately; do not claim a green old-policy run.
-
-Option 2 is a single policy-transition decision, not a general bypass, a product waiver, or authority to merge #146. It permits no device/install/release work. A subsequent product candidate needs all new mandatory portable and trusted Linux primary-app checks, independent exact-head review and current-main verification. A changed candidate head requires fresh evidence.
+This draft cannot authorize itself. An independent reviewer must inspect this exact policy candidate, test its validators and safeguards, and record findings. Luke must then give a separate recorded approval of the exact verifier-only candidate and current merge preview before the first policy-only merge. This is a human approval process; this runner grants no bootstrap exemption and never merges. Product changes, including #146, receive no retrospective exemption. Any changed head/base requires renewed review and approval.
