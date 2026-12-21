@@ -349,6 +349,31 @@ async function run() {
       if (name !== clean.active+'.folio-page')
         assert.deepEqual(readFileSync(join(live,name)),bytes);
     }
+    // Recovery must leave an editable page, not just display saved input.
+    const editedRecovery = await mark(85);
+    assert.equal(editedRecovery.revision,String(BigInt(recoveredCold.revision)+1n));
+    await ink([68,85]);
+    await c.get('undo').click();
+    const undoneRecovery = await mounted(clean.active,1);
+    assert.equal(undoneRecovery.revision,String(BigInt(recoveredCold.revision)+2n));
+    await ink([68]);
+    await c.get('redo').click();
+    const redoneRecovery = await mounted(clean.active,2);
+    assert.equal(redoneRecovery.revision,String(BigInt(recoveredCold.revision)+3n));
+    await ink([68,85]);
+    const editedRecoveryBytes = file(clean.active);
+    await c.stop();
+    c=await start();
+    await c.show();
+    const editableCold = await onPage(4);
+    assert.equal(editableCold.revision,redoneRecovery.revision);
+    assert.equal(editableCold.book,clean.book);
+    await ink([68,85]);
+    assert.deepEqual(file(clean.active),editedRecoveryBytes);
+    for (const [name,bytes] of beforeFailure) {
+      if (name !== clean.active+'.folio-page')
+        assert.deepEqual(readFileSync(join(live,name)),bytes);
+    }
     await c.image('retry-cold-reopened');
     check(true,'ordinary public Retry commits pending ink once; cold reopen preserves it and every neighboring archive');
 
