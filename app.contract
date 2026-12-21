@@ -239,11 +239,32 @@ component Folio
               else
                 WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
             if showingPages
-              scroll max-height=180 testId="page-list" background-color=board()
-                column
-                  for page in writing.pages key=page.id
-                    button class=WriterAction press=navigate("openPage", page.id, visit) disabled=(locked or page.id == writing.active) testId=`open-page-${page.id}`
-                      text page.title
+              column width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)"
+                // The position stays visible while only the cards scroll. Open on the current
+                // row using the same column count as the grid and its 80pt cards + 8pt gap.
+                for columns in [max(1, min(writing.pages.length, min(6, floor((viewport.width - 18) / 100))))] key=`${columns}/${viewport.height < 640}`
+                  column role="group" aria-label="Pages" width="calc(100% - 16px)" max-width=max(240, columns * 122 + 18) align-self="center" margin-bottom=10 flex-shrink=0
+                    box-sizing="border-box" border="1px solid light-dark(#D9D2C6, #625A51)" border-radius=16 background-color=board() box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
+                    row align-items="center" justify-content="space-between" padding="10px 16px 2px" gap=8
+                      text "Pages" font-family="Georgia, serif" font-size="min(1.25rem, 23px)" font-weight=600 color=lettering()
+                      text `${activeTitle} of ${writing.pages.length}` testId="page-position" font-size="min(0.875rem, 17px)" font-weight=600 font-variant-numeric="tabular-nums" color=oxide()
+                    scroll testId="page-list" max-height=(viewport.height < 640 ? 100 : 188) scrollTop=(max(0, floor(writing.pages.map(p => p.id).indexOf(writing.active) / columns)) * 88) overscroll-behavior="contain"
+                      view display="grid" grid-template-columns=`repeat(${columns}, minmax(0, 1fr))` gap=8 padding="8px 12px 12px" box-sizing="border-box" width="100%"
+                        for page in writing.pages key=page.id
+                          button class=WriterAction press=navigate("openPage", page.id, visit) disabled=(locked or page.id == writing.active) testId=`open-page-${page.id}`
+                            aria-current=(page.id == writing.active ? "page" : "false") aria-label=(page.id == writing.active ? page.title : `Open ${page.title}`)
+                            position="relative" height=80 flex-direction="column" gap=4 padding="0 3px"
+                            border-style="solid" border-width=(page.id == writing.active ? 2 : 1) border-color=(page.id == writing.active ? oxide() : "light-dark(#D9D2C6, #625A51)")
+                            background-color=(page.id == writing.active ? "light-dark(#EEE6D7, #3D352C)" : chalk())
+                            :disabled
+                              opacity=(page.id == writing.active ? 1 : 0.6)
+                            svg viewBox="0 0 30 36" width=30 height=36 aria-hidden=true flex-shrink=0
+                              path d="M5 2H18L27 11V32Q27 34 25 34H5Q3 34 3 32V4Q3 2 5 2ZM18 2V9Q18 11 20 11H27" fill=board() stroke=(page.id == writing.active ? oxide() : "light-dark(#83786B, #C3B7A8)") stroke-width=1.6 stroke-linejoin="round"
+                            text page.title font-size="min(0.9375rem, 16px)" font-weight=600 color=(page.id == writing.active ? oxide() : lettering()) text-align="center"
+                            if page.id == writing.active
+                              row testId="current-page-mark" aria-hidden=true position="absolute" top=5 right=5 width=18 height=18 border-radius=9 align-items="center" justify-content="center" background-color=oxide()
+                                svg viewBox="0 0 16 16" width=14 height=14
+                                  path d="M3 8L6.5 11.5L13 4.5" fill="none" stroke=onOxide() stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
           else if pending(writing)
             text "Opening notebook…" testId="opening"
           else
