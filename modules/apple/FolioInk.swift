@@ -214,11 +214,13 @@ final class FolioInkModule: ExactModule {
                 return
             }
             let tool = PenSettings(request: request["tool"])
-            let pausesInk = ["newPage", "openPage", "returnToLibrary", "openNotebook", "undo", "redo"].contains(command.op)
+            let history = command.op == "undo" || command.op == "redo"
+            let pausesInk = history || ["newPage", "openPage", "returnToLibrary", "openNotebook"].contains(command.op)
             navigation.routes.interrupt()
             let origin = surface
             if pausesInk {
-                if surface?.allowsTransition == false {
+                guard surface?.allowsTransition != false,
+                      !history || surface?.drawingContactIdle == true else {
                     reply.send(["ok": false, "error": "Finish the current stroke and try again."])
                     return
                 }
@@ -231,6 +233,9 @@ final class FolioInkModule: ExactModule {
                     guard !closed, navigation.accepts(command), surface === origin,
                           !pausesInk || surface?.allowsTransition != false else {
                         throw WritingRefusal("The page changed. Try again.")
+                    }
+                    guard !history || surface?.drawingContactIdle == true else {
+                        throw WritingRefusal("Finish the current stroke and try again.")
                     }
                     try await perform(command, tool: tool, notebook: notebook, navigation: navigation)
                     reply.send(["ok": true, "error": ""])
@@ -636,6 +641,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var settling = false
     private var settleGeneration = 0
     var allowsTransition: Bool { !usingTool && !settling }
+    // A touch can reach the canvas before the tool delegate begins. History
+    // replaces the canvas, so check the recognizer before locking and on dequeue.
+    var drawingContactIdle: Bool { canvas?.drawingGestureRecognizer.numberOfTouches == 0 }
     private var style: [String: String] = [:]
     private var toolNeedsUpdate = false
     private var tool: any PKTool = PKInkingTool(.pen, color: .black, width: 3)
