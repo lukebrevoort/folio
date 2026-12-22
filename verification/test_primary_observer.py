@@ -37,6 +37,24 @@ class ObserverTests(unittest.TestCase):
                 self.assertEqual(pin,observer.FIXTURES[path])
         self.assertEqual(manifest["Navigation/Tests/Linux/run.sh"]["origin"],"harness")
 
+    def test_library_sources_come_from_the_candidate(self):
+        expected = {"Library/fileNotebook.ts", "Library/NotebookOrganization.swift",
+                    "Library/FilingVisit.swift"}
+        self.assertEqual({p for p in observer.PRODUCTION if p.startswith("Library/")}, expected)
+        self.assertTrue(expected.isdisjoint(observer.FIXTURES))
+
+    def test_pinned_staging_scripts_consume_the_library_inputs(self):
+        # Inspect committed inputs at the harness pin, without running either script.
+        root = observer.Path(__file__).resolve().parents[1]
+        for script, fragment in (
+            ("run.sh", b'cp Library/fileNotebook.ts "$EXACT_APP_DIR/Library/"'),
+            ("compile.sh", b"Library/{NotebookOrganization,FilingVisit}.swift"),
+        ):
+            path = "Navigation/Tests/Linux/" + script
+            with self.subTest(script=script):
+                data = observer.source_bytes(root, observer.HARNESS_SHA, path, observer.FIXTURES[path])
+                self.assertIn(fragment, data)
+
     def test_zero_cannot_grant_missing_observers(self):
         self.assertEqual(observer.completion(0,True)[0],"blocked")
         for gap in observer.GAPS:
