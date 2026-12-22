@@ -44,6 +44,10 @@ cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift,InkLasso.swift,LassoGeometry.swift} "$stage/modules/apple/"
 cp "$root/Navigation/"{NotebookRoutes,OriginalPageTurns,SavedShelf,WriterNavigation}.swift "$stage/modules/apple/"
 cp "$root/Viewport/"{PageSwipe,PaperViewport}.swift "$stage/modules/apple/"
+cp "$root/PDF/"{Geometry,Import,PageTurns,Quartz}.swift "$stage/modules/apple/"
+cp "$root/PDF/Library/PDFLibrary.swift" "$stage/modules/apple/"
+cp "$root/PDF/Rendering/"{Underlay,PDFKitRenderer}.swift "$stage/modules/apple/"
+cp "$root/PDF/Apple/"{PDFPicker,PDFPaper}.swift "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"
 
 if [[ $mode == --ipad ]]; then

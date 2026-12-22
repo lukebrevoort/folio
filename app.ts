@@ -8,6 +8,8 @@ const offline = (error: string): Result<'writingState'> => ({
   selection: unavailableSelection,
   inLibrary: false,
   swipeAvailable: false,
+  fixedPages: false,
+  paperArea: {left: 0, top: 0, width: 0, height: 0},
   fingerMode: '',
   fingerTicket: '',
   shelf: { visit: '', items: [], positions: [], recent: null },
@@ -32,6 +34,19 @@ const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openP
 
 export const sources: Sources = {
   lasso,
+  async importPDF(args, _store, _storage, native) {
+    const [visit] = args;
+    const refused = { ok: false, error: 'Couldn’t import this PDF. Choose an unlocked PDF up to 16 MB and 100 pages.' };
+    if (!native?.available || args.length !== 1 || !uuid(visit)) return refused;
+    // Only the Library visit crosses the bridge. Files and the source stay native.
+    try {
+      const reply = await native.later({ op: 'importPDF', visit });
+      if (reply.ok === true && reply.error === '') return { ok: true, error: '' };
+    } catch {
+      // Never expose a picker path, title or provider diagnostic in an error.
+    }
+    return refused;
+  },
   async stepHistory(args, _store, _storage, native) {
     const [op, page, book, visit, revision, ticket] = args;
     const denied = { ok: false, error: 'The drawing changed. Try again.' };

@@ -10,6 +10,10 @@ final class FolioInkModule: ExactModule {
         }]
     }
 
+    #if canImport(PDFKit)
+    @MainActor fileprivate var library: PDFLibrary<PDFPicker.Background>?
+    @MainActor private var picker: PDFPicker?
+    #endif
     @MainActor private var notebook: InkNotebook?
     @MainActor private var navigation: WriterNavigation?
     @MainActor private var tail: Task<Void, Never>?
@@ -81,18 +85,31 @@ final class FolioInkModule: ExactModule {
             await previous?.value
             do {
                 if notebook == nil {
+                    let catalog: (any NotebookCatalog)?
+                    #if canImport(PDFKit)
+                    let books = try await PDFLibrary(root: context.data, blank: PKDrawing().dataRepresentation(),
+                                                     reader: PDFPicker.reader, decode: { _ = try decodeDrawing($0) },
+                                                     prepare: { try PDFPicker.prepare($0) })
+                    let opened = books.ordinary.writer
+                    catalog = books
+                    #else
                     let opened = try InkNotebook(directory: context.data)
                     try await opened.resume(blank: PKDrawing().dataRepresentation())
                     if let id = opened.active {
                         let page = try await opened.pages.open(id)
                         _ = try decodeDrawing(page.archive)
                     }
-                    navigation = try WriterNavigation(writer: opened, settled: { [weak self] in
+                    catalog = nil
+                    #endif
+                    let owner = try WriterNavigation(writer: opened, catalog: catalog, settled: { [weak self] in
                         guard let self else { return false }
                         return !closed && !lassoBusy && savingPage == nil && surface?.allowsTransition != false
                     }, decode: { _ = try decodeDrawing($0) })
-                    notebook = opened
-                    lasso = PencilLasso(notebook: opened)
+                    #if canImport(PDFKit)
+                    library = books
+                    #endif
+                    navigation = owner
+                    activate(owner.writer)
                 }
                 if let notebook { await operation(.success(notebook)) }
             } catch {
@@ -102,14 +119,60 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
+    private func activate(_ book: InkNotebook) {
+        guard notebook !== book else { return }
+        lasso?.retire()
+        lassoEdits.removeAll()
+        notebook = book
+        lasso = PencilLasso(notebook: book)
+    }
+
+    #if canImport(PDFKit)
+    @MainActor
+    private func importPDF(_ request: [String: Any], reply: ExactReply) {
+        let refusal: [String: Any] = ["ok": false, "error": "Couldn’t open this PDF."]
+        guard !closed, inputLocks == 0, savingPage == nil, surface == nil,
+              request.count == 2, let raw = request["visit"] as? String,
+              let visit = UUID(uuidString: raw), let navigation, navigation.canImport(visit: visit),
+              let book = notebook else { return reply.send(refusal) }
+        lockInput()
+        enqueue { [self] session in
+            defer { unlockInput() }
+            guard !closed, (try? session.get()) === book, surface == nil,
+                  navigation.canImport(visit: visit) else { return reply.send(refusal) }
+            let picker = PDFPicker()
+            self.picker = picker
+            defer { self.picker = nil }
+            let result = await navigation.importPDF(visit: visit, retainsOrigin: { picker.attached }) {
+                try await picker.choose(in: self.context)
+            }
+            switch result {
+            case .refused: return reply.send(refusal)
+            case .cancelled: break
+            case .selected:
+                activate(navigation.writer)
+                changed()
+            }
+            reply.send(["ok": true, "error": ""])
+        }
+    }
+    #endif
+
+    @MainActor
     private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation) {
         var state = navigation.state(saving: savingPage != nil, mounted: surface?.canvasMounted == true,
                                      strokes: surface?.visibleStrokeCount ?? 0, swipe: surface?.supportsTurns == true)
+        if surface?.paperFailed == true && !navigation.inLibrary {
+            state["error"] = "The PDF page couldn’t be displayed. Return to Library and reopen it."
+        }
         var frame = PencilLasso.Frame.unavailable
         if !closed, !lassoBusy, inputLocks == 0, let book = notebook,
            case .page? = navigation.committedLocation, let target = surface?.lassoTarget {
             frame = lasso?.frame(in: book, canvas: target.canvas, viewport: target.viewport) ?? .unavailable
         }
+        let area = surface?.paperArea ?? .zero
+        state["paperArea"] = ["left": Double(area.minX), "top": Double(area.minY),
+                              "width": Double(area.width), "height": Double(area.height)]
         state["selection"] = frame.reply
         state["fingerMode"] = surface?.fingerMode ?? ""
         let idle = !closed && !lassoBusy && inputLocks == 0 && savingPage == nil && !navigation.routes.busy
@@ -192,6 +255,12 @@ final class FolioInkModule: ExactModule {
                 reply.send(["ok": false, "error": "Finish the selection change and try again."])
                 return
             }
+            #if canImport(PDFKit)
+            if request["op"] as? String == "importPDF" {
+                importPDF(request, reply: reply)
+                return
+            }
+            #endif
             if request["op"] as? String == "fingerInput" {
                 // Main-actor only, no queue hop, no paint, capture or save.
                 guard !closed, inputLocks == 0, savingPage == nil, let navigation,
@@ -219,7 +288,8 @@ final class FolioInkModule: ExactModule {
             guard !closed, inputLocks == 0, let command = WriterCommand(request), let navigation,
                   navigation.accepts(command), command.op != "newPage" ||
                     (surface?.supportsTurns == false && surface?.fingerMode == ""),
-                  command.op == "openNotebook" || command.op == "retry" || surface?.canvasMounted == true else {
+                  command.op == "openNotebook" || command.op == "retry" || surface?.canvasMounted == true ||
+                    (command.op == "returnToLibrary" && surface?.paperFailed == true) else {
                 reply.send(["ok": false, "error": "That notebook or page is no longer available."])
                 return
             }
@@ -281,6 +351,9 @@ final class FolioInkModule: ExactModule {
     override func destroy() {
         MainActor.assumeIsolated {
             closed = true
+            #if canImport(PDFKit)
+            picker?.cancel()
+            #endif
             lasso?.retire()
             lasso = nil
             navigation?.routes.interrupt()
@@ -316,6 +389,8 @@ final class FolioInkModule: ExactModule {
                 surface?.retire()
                 lasso?.retire()
                 surface = nil
+            } else {
+                activate(navigation.writer)
             }
             changed()
         case "newPage":
@@ -466,6 +541,13 @@ private final class FolioInk: ExactNativeInstance {
 }
 
 private final class InkCanvas: PKCanvasView {
+    #if canImport(UIKit) && canImport(PDFKit)
+    weak var pdfPaper: PDFPaper?
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        return pdfPaper?.containsCanvasPoint(point) ?? true
+    }
+    #endif
     private let pageUndoManager = UndoManager()
     override var undoManager: UndoManager? { pageUndoManager }
 }
@@ -483,7 +565,8 @@ private final class LassoPreview {
     private let originalAlpha: CGFloat
     #endif
 
-    init?(_ drag: PencilLasso.Drag, viewport: LassoViewport, canvas: PKCanvasView, surface: UIView) {
+    init?(_ drag: PencilLasso.Drag, viewport: LassoViewport, origin paperOrigin: CGPoint,
+          canvas: PKCanvasView, surface: UIView) {
         let strokes = canvas.drawing.strokes
         guard drag.indices.allSatisfy(strokes.indices.contains) else { return nil }
         ticket = drag.ticket
@@ -499,7 +582,7 @@ private final class LassoPreview {
         let visibleRect = CGRect(x: viewport.offset.x / zoom, y: viewport.offset.y / zoom,
                                  width: viewport.size.width / zoom, height: viewport.size.height / zoom)
         let scale = zoom * max(1, surface.traitCollection.displayScale)
-        paper.frame = CGRect(origin: .zero, size: viewport.size)
+        paper.frame = CGRect(origin: paperOrigin, size: viewport.size)
         paper.clipsToBounds = true
         paper.isUserInteractionEnabled = false
         surface.traitCollection.performAsCurrent {
@@ -538,7 +621,30 @@ private struct HistoryGrant {
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
     private var canvas: PKCanvasView?
+    #if canImport(UIKit) && canImport(PDFKit)
+    private var paper: PDFPaper?
+    #endif
+    var paperArea: CGRect {
+        #if canImport(UIKit) && canImport(PDFKit)
+        return paper?.area ?? .zero
+        #else
+        return .zero
+        #endif
+    }
+
+    var paperFailed: Bool {
+        #if canImport(UIKit) && canImport(PDFKit)
+        if module.library?.fixedPages == true, pageID != nil, module.owns(book: book, visit: visit) {
+            return paper?.failed ?? true
+        }
+        #endif
+        return false
+    }
+
     var canvasMounted: Bool {
+        #if canImport(UIKit) && canImport(PDFKit)
+        if module.library?.fixedPages == true && paper?.visible != true { return false }
+        #endif
         guard !retired, let canvas, let pageID, pageID == requestedID, module.owns(book: book, visit: visit),
               module.selected(pageID) != nil else { return false }
         return canvas.window != nil && !isHidden && !canvas.isHidden
@@ -575,7 +681,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private weak var previewTurn: DirectTurn?
     private var fingerGeneration = UUID()
     var fingerMode: String {
-        guard let turn = previewTurn, turn.view === canvas else { return "" }
+        // A failed PDF has no live Draw action. Let the normal Library
+        // recovery request through while keeping page and ink actions shut.
+        guard !paperFailed, let turn = previewTurn, turn.view === canvas else { return "" }
         return turn.isEnabled ? "swipe" : "draw"
     }
 
@@ -640,17 +748,23 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         guard supportsTurns, canvasMounted, id == pageID, let canvas,
               previewTurn == nil || (fingerMode == "swipe" && !canvas.drawingGestureRecognizer.isEnabled),
               style["inkTool"] != "lasso", !(canvas.tool is PKLassoTool),
-              canvas.bounds.size == bounds.size, canvas.zoomScale == 1,
-              canvas.contentOffset == .zero, canvas.contentSize.width <= canvas.bounds.width,
-              canvas.contentSize.height <= canvas.bounds.height, canvas.adjustedContentInset == .zero,
-              !canvas.isZooming, !canvas.isZoomBouncing, !canvas.isDecelerating,
-              !canvas.isDragging else { return nil }
+              canvas.bounds.size == bounds.size, !canvas.isZooming, !canvas.isZoomBouncing,
+              !canvas.isDecelerating, !canvas.isDragging else { return nil }
+        #if canImport(UIKit) && canImport(PDFKit)
+        if module.library?.fixedPages == true { return paper?.fitted }
+        #endif
+        guard canvas.zoomScale == 1, canvas.contentOffset == .zero,
+              canvas.contentSize.width <= canvas.bounds.width, canvas.contentSize.height <= canvas.bounds.height,
+              canvas.adjustedContentInset == .zero else { return nil }
         // The original unscaled writer has no separate document transform.
         return PaperViewport(pageID: id, paper: canvas.bounds.size, size: bounds.size)
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         if scrollView === canvas {
+            #if canImport(UIKit) && canImport(PDFKit)
+            paper?.moved()
+            #endif
             module.interruptTurn(self)
             reportMountIfChanged()
         }
@@ -658,6 +772,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if scrollView === canvas {
+            #if canImport(UIKit) && canImport(PDFKit)
+            paper?.moved()
+            #endif
             module.interruptTurn(self)
             reportMountIfChanged()
         }
@@ -747,6 +864,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     var visibleStrokeCount: Int { canvasMounted ? canvas?.drawing.strokes.count ?? 0 : 0 }
     private var reportedMountedPage: UUID?
     private var reportedLassoViewport: LassoViewport?
+    private var reportedPaperOrigin: CGPoint?
     private var preview: LassoPreview?
     private var lastLassoRender: PKDrawing?
     private var lassoEdit: InkPages.Edit?
@@ -779,6 +897,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        #if canImport(UIKit) && canImport(PDFKit)
+        paper?.setNeedsDisplay()
+        #endif
         module.interruptTurn(self)
         invalidateFinger()
         reportMountIfChanged()
@@ -786,6 +907,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        #if canImport(UIKit) && canImport(PDFKit)
+        paper?.resize(to: bounds)
+        #endif
         if paperBounds != bounds {
             paperBounds = bounds
             module.interruptTurn(self)
@@ -796,7 +920,17 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var lassoViewport: LassoViewport? {
         guard !retired, canvasMounted, allowsTransition, !toolNeedsUpdate, style["inkTool"] == "lasso",
               let canvas, canvas.tool is PKLassoTool, !canvas.isUserInteractionEnabled else { return nil }
-        let viewport = LassoViewport(offset: canvas.contentOffset, size: canvas.bounds.size, scale: canvas.zoomScale)
+        var offset = canvas.contentOffset
+        var size = canvas.bounds.size
+        #if canImport(UIKit) && canImport(PDFKit)
+        if module.library?.fixedPages == true {
+            guard let rect = paper?.area, !rect.isEmpty else { return nil }
+            offset.x += rect.minX
+            offset.y += rect.minY
+            size = rect.size
+        }
+        #endif
+        let viewport = LassoViewport(offset: offset, size: size, scale: canvas.zoomScale)
         return viewport.valid ? viewport : nil
     }
 
@@ -816,7 +950,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if preview?.ticket != drag.ticket {
             endDrag()
             guard lassoTarget != nil else { return }
-            preview = LassoPreview(drag, viewport: viewport, canvas: canvas, surface: self)
+            preview = LassoPreview(drag, viewport: viewport, origin: paperArea.origin, canvas: canvas, surface: self)
         }
         preview?.move(drag.offset)
     }
@@ -848,9 +982,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     private func reportMountIfChanged() {
         let viewport = lassoViewport
-        if viewport != reportedLassoViewport {
+        let origin = viewport == nil ? nil : paperArea.origin
+        if viewport != reportedLassoViewport || origin != reportedPaperOrigin {
             endDrag()
             reportedLassoViewport = viewport
+            reportedPaperOrigin = origin
             module.lassoChanged(self)
         }
         // The view can replace one attached canvas with another in a render pass.
@@ -930,7 +1066,13 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             // A → B → A can finish before the host sends any new props.
             install(drawing, pageID: pageID)
         }
-        canvas?.isUserInteractionEnabled = acceptsInput && !(canvas?.tool is PKLassoTool)
+        #if canImport(UIKit) && canImport(PDFKit)
+        if paper != nil && !module.owns(book: book, visit: visit) { disconnectCanvas() }
+        #endif
+        canvas?.isUserInteractionEnabled = acceptsInput && !paperFailed && !(canvas?.tool is PKLassoTool)
+        #if canImport(UIKit) && canImport(PDFKit)
+        if let paper, !paper.visible, canvas?.isHidden == true { canvas?.isUserInteractionEnabled = false }
+        #endif
         // History installs a fresh canvas without a setProps pass. Publish
         // its final input owner too, so leaving Lasso retires that ticket.
         reportMountIfChanged()
@@ -969,6 +1111,10 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         endDrag()
         module.interruptTurn(self)
         let old = canvas
+        #if canImport(UIKit) && canImport(PDFKit)
+        paper?.detach()
+        paper = nil
+        #endif
         history.removeAll()
         previewTurn = nil
         lastLassoRender = nil
@@ -984,6 +1130,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func install(_ drawing: PKDrawing, pageID: UUID) {
+        #if canImport(UIKit) && canImport(PDFKit)
+        let previous = paper?.preserved(page: pageID, visit: visit)
+        #endif
         disconnectCanvas()
         let next = InkCanvas(frame: bounds)
         next.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1007,6 +1156,27 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         lastArchive = next.drawing.dataRepresentation()
         canvas = next
         self.pageID = pageID
+        #if canImport(UIKit) && canImport(PDFKit)
+        if module.library?.fixedPages == true {
+            next.isHidden = true
+            next.isUserInteractionEnabled = false
+            if let renderer = module.library?.background, let book, let visit,
+               let view = PDFPaper(renderer: renderer, book: book, page: pageID, visit: visit,
+                                   canvas: next, previous: previous) {
+                paper = view
+                next.pdfPaper = view
+                view.onChange = { [weak self, weak view] in
+                    guard let self, let view, self.paper === view, !self.retired else { return }
+                    self.updateInput()
+                    self.module.canvasChanged()
+                }
+                addSubview(view)
+                view.resize(to: bounds)
+            } else {
+                module.canvasChanged()
+            }
+        }
+        #endif
         next.delegate = self
         addSubview(next)
         reportMountIfChanged()

@@ -1,6 +1,6 @@
 # PDF underlay and primary-app handoff
 
-This child of [the fixed-page foundation](../README.md) adds a PDFKit reader for the background and a portable layout model. It has no route from the current app. The existing writer, ink records, Library and packaging are unchanged.
+This child of [the fixed-page foundation](../README.md) adds a PDFKit reader for the background and a portable layout model. The [primary app](../Integration/README.md) attaches it to the ordinary writer and registers the imported notebook in Library.
 
 ## What the renderer owns
 
@@ -12,16 +12,6 @@ Create `PDFKitRenderer` once for the `PDFNotebook` returned by `PDFImports.reope
 4. The host must hide a superseded surface immediately and reject delayed completions. On a layout mismatch, request a new placement from the live canvas without clearing a newer valid surface. On a current draw error, keep input closed and show a recoverable failure. Only an attached, visible matching background and decoded canvas may count as ready. A successful draw call alone does not establish visibility.
 
 This draws static source page content. No PDF view, extra gesture recognizer, annotation flattening or full-document bitmap cache is required. Decoding and drawing costs still need measurement on Apple hardware.
-
-## Wiring order for one integration owner
-
-These are follow-on changes for the primary-app owner. None are included here.
-
-1. **Durable Library entry.** The owner of `Navigation/WriterNavigation.swift` currently projects just the original notebook. Add a durable lookup for the import receipt keyed by its package UUID. Preserve the ordinary notebook key and append path. Map a PDF to `SavedShelf.Item` using its ordered page UUIDs. Build `Position` from the last confirmed active UUID of that same package. Keep one authority for page selection. A missing or inconsistent receipt, document or position must make the entry unavailable. Never choose by title or substitute Page 1.
-2. **Files transaction.** Add a separate import action to `saved-library.contract`, `app.contract` and the typed bridge in `app.ts`. Present the single-selection PDF picker from a settled Library visit. Cancellation ends the request without calling `publish`, changing the shelf, advancing Continue or selecting a notebook. Ignore a callback after dismissal, replacement or a changed visit. For a selection, coordinate local read access while capturing the file. Release provider access once the snapshot is owned. Never forward a provider URL to Exact or persist it.
-3. **Registration and activation.** Serialize on the existing `FolioInkModule.enqueue` owner. Fence input, finish prior capture and require a confirmed save before a switch. Call `publish` once, reopen via the returned receipt, verify the package and active page, decode its real ink and prepare the background. Recheck the request before a single durable registration. An unregistered package must stay unreachable after interruption. Define owner recovery before enabling import. Change Continue only after a confirmed activation. Never move it on refusal.
-4. **Page navigation.** `SavedLibrary.enter` and Continue already send shelf visit, folder, book and page to `openNotebook`. Resolve the receipt only after `SavedShelf.allows` succeeds and recheck those identities after opening. Reuse the active writer or transfer ownership once. Never call `resume(blank:)` on an imported package. Use `PDFPageTurns` only for its fixed pages, with the host settlement and decoding callbacks. Keep one active navigation queue. A final PDF swipe must refuse while a final ordinary swipe can append.
-5. **Canvas and packaging.** The integration owner must explicitly stage production PDF files in `scripts/run-ios.sh`. In `InkSurface.install`, place the noninteractive underlay below the transparent `PKCanvasView` and any transient Lasso preview. Use the same effective frame for Lasso, stroke hit testing and paper. Update `layoutSubviews`, `scrollViewDidZoom` and `scrollViewDidScroll` together. The existing `fittedViewport` assumes a unit-scale ordinary canvas. A PDF needs its own actual fit scale and no remaining pan, with all existing contact and save guards intact. Disconnect both layers on retirement. Save only `PKDrawing.dataRepresentation()` through the existing writer.
 
 ## Verification
 

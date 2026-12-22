@@ -13,6 +13,17 @@ final class PDFKitRenderer {
     init(_ notebook: PDFNotebook) throws {
         guard let source = PDFDocument(data: notebook.source), !source.isLocked, !source.isEncrypted,
               source.pageCount == notebook.pages.count else { throw PDFImportError.unsupported }
+        // Reject an unsupported source page before the Library transaction
+        // advances Continue. No bitmap allocation or second page rotation.
+        for page in notebook.pages {
+            guard let ref = source.page(at: page.sourceIndex)?.pageRef else { throw PDFImportError.unsupported }
+            let size = page.geometry.paperSize
+            let map = ref.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size),
+                                              rotate: 0, preserveAspectRatio: true)
+            guard page.geometry.matchesBackground(size: size, map: { $0.applying(map) }) else {
+                throw PDFImportError.mismatch
+            }
+        }
         document = source
         underlay = PDFUnderlay(notebook)
     }

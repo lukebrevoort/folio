@@ -65,6 +65,22 @@ private struct RenderCheck {
                                     paper: plan.paperRect, visible: plan.visibleRect, point: view, hit: hit != nil))
                 return plan
             }
+            // A subpixel offset is different for painting. It is only
+            // normalized once the idle canvas is known to be fitted.
+            let real = viewport.frame
+            let extent = CGSize(width: real.scale * real.paper.width, height: real.scale * real.paper.height)
+            let rounded = CGPoint(x: real.offset.x + 0.25, y: real.offset.y)
+            let observed = viewport.measured(size: size, scale: real.scale, offset: rounded)!
+            check(observed.frame.offset == rounded)
+            check(observed.fittedForTurn(minimum: real.scale, content: extent)?.frame == real)
+            check(observed.fittedForTurn(minimum: real.scale, content: .zero) == nil)
+            check(observed.fittedForTurn(minimum: real.scale * 0.95, content: extent) == nil)
+            check(viewport.measured(size: .zero, scale: real.scale, offset: .zero) == nil)
+            check(viewport.measured(size: size, scale: real.scale, offset: CGPoint(x: 9000, y: 9000)) == nil)
+            check(viewport.measured(size: size, scale: .infinity, offset: .zero) == nil)
+            let actual = model.place(binding, in: observed)!
+            check(!model.accepts(actual, live: viewport))
+            check(model.accepts(actual, live: observed))
             let fit = record("fit")
             let zoom = 2 * viewport.fitScale
             let offset = CGPoint(x: mark.x * zoom - size.width / 2, y: mark.y * zoom - size.height / 2)
@@ -91,7 +107,7 @@ private struct RenderCheck {
             viewport.resize(to: size)
             viewport.reset()
             let fresh = model.place(binding, in: viewport)!
-            check(fresh.frame == fit.frame && !model.accepts(fit, live: viewport) && model.accepts(fresh, live: viewport))
+            check(fresh != fit && fresh.frame == fit.frame && !model.accepts(fit, live: viewport) && model.accepts(fresh, live: viewport))
         }
         return probes
     }

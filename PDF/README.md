@@ -1,12 +1,12 @@
 # Offline PDF notebook foundation
 
-This is an unmounted source and storage layer for one fixed, ordered PDF per new notebook. The existing app still opens its ordinary notebook. There is no picker, Library registration, renderer or native input change in this slice.
+One fixed, ordered PDF belongs to each imported notebook. The [primary app integration](Integration/README.md) owns Files, Library registration, the PDF background and the active ink writer.
 
 ## Ownership
 
 - Pass an existing private local directory dedicated to new PDF notebooks to `PDFImports(root:reader:)`. The Apple reader is `.quartz`. The picker owner must coordinate read access to the selected local file, serialize publication with Library changes, and keep the original untouched.
 - `publish(from:)` takes one bounded snapshot. It builds an isolated notebook in a hidden sibling directory with a private copy, a versioned source manifest and ordinary empty Folio ink archives. It closes and reopens the staged writer, checks every blank, and checks cancellation before the single same-directory rename.
-- Persist the returned `PDFReceipt` in the future Library entry. Only a receipt makes a package reachable. A failed call cleans up its own stage where possible. Termination can leave an unreferenced stage or completed package. Library journaling, orphan cleanup and power-loss durability remain separate work.
+- Persist the returned `PDFReceipt` in the Library entry. Only a receipt makes a package reachable. A failed call cleans up its own stage where possible. Termination can leave an unreferenced stage or completed package. Library journaling, orphan cleanup and power-loss durability remain separate work.
 - `reopen(_:)` verifies the manifest and copy digests, source geometry, page ID set and order, and opens the selected page with the existing writer. Other ink records load on demand. Checksums detect changes relative to a trusted receipt. A missing page must never trigger blank initialization.
 - Keep that single writer alive. Resolve the background by `background(for:)` using the page UUID. The source index is zero based. Draw the unrotated PDF crop with the recorded clockwise rotation exactly once. Ink and the viewport use top-left displayed paper points. Use `PDFPageTurns` for this fixed order. It refuses append requests. Ordinary notebooks keep their existing Continue and append behavior.
 
