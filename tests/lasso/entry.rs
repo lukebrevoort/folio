@@ -243,7 +243,19 @@ fn bind(app: &mut App, tool: &str) -> Frame {
     assert_eq!(fields["bookId"], app.data().book);
     assert_eq!(fields["visitId"], app.data().visit);
     let args = [Value::str(&props), Value::Number(paper.width.into()), Value::Number(paper.height.into())];
-    assert_eq!(app.data().ask("bind", &args)["ok"], true);
+    let result = app.data().ask("bind", &args);
+    assert_eq!(result["ok"], true);
+    if fields["lassoDrag"].as_str().is_some_and(|s| !s.is_empty()) {
+        assert_eq!(result["fixed"], json!([[18,40],[270,150]]));
+        let path = fields["lassoDrag"].as_str().unwrap().split_once('/').unwrap().1;
+        let expected = match path {
+            "30,32 60,40" => json!([[56,36],[80,56]]),
+            "30,32 65,48" => json!([[61,44],[85,64]]),
+            _ => panic!("unexpected held path"),
+        };
+        assert_eq!(result["lifted"], expected);
+        println!("Held ink {result}, original revision and history unchanged");
+    }
     app.changed(ResourceChange::Source("writingState")).unwrap();
     assert_eq!(app.data().ticket.is_empty(), tool != "lasso");
     println!("Bound {tool} on one paper, {paper:?}");
@@ -280,10 +292,27 @@ fn production_plan_pointer_arguments() {
 
     lasso(app, "down", 30, 32);
     lasso(app, "move", 60, 40);
+    let held = app.data().ticket.clone();
+    let revision = app.data().revision.clone();
+    let drag = |app: &App| {
+        let key = app.kernel().find_by_test_id("folio-ink")[0];
+        let props = app.kernel().node_by_key(key).unwrap().props.str(PropId::NativeViewProps).unwrap();
+        serde_json::from_str::<Json>(props).unwrap()["lassoDrag"].clone()
+    };
+    assert_eq!(drag(app), format!("{held}/30,32 60,40"), "the outline moved without an ink preview");
+    bind(app, "lasso");
+    sample(app, "lasso-input", "move", (50, 55), "pen", 7, 1);
+    assert_eq!(drag(app), format!("{held}/30,32 60,40"), "another device moved the ink");
+    lasso(app, "move", 65, 48);
+    assert_eq!(drag(app), format!("{held}/30,32 65,48"));
+    bind(app, "lasso");
+    assert_eq!(app.data().ticket, held);
+    assert_eq!(app.data().revision, revision);
     click(app, "lasso-copy");
     click(app, "lasso-cut");
     assert_eq!(app.data().events.len(), 1, "clipboard action during drag");
     lasso(app, "up", 70, 52);
+    assert_eq!(drag(app), "", "release left a preview");
     assert_eq!(app.data().events.last().unwrap(), &("move".into(), "30,32 70,52".into()));
 
     // Deliver delayed presses directly to disabled handlers. A platform

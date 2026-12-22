@@ -17,7 +17,7 @@ final class Mounted {
     let module: FolioInkModule
     let root: URL
     var instance: ExactNativeInstance!
-    var canvas: PKCanvasView { instance.view.subviews.only as! PKCanvasView }
+    var canvas: PKCanvasView { instance.view.subviews.compactMap { $0 as? PKCanvasView }.only }
     var bookID = "", visit = ""
     var page = ""
     var other = ""
@@ -104,6 +104,25 @@ final class Mounted {
         try instance.setProps(["pageId": id ?? page, "bookId": bookID, "visitId": visit, "inkTool": tool])
     }
 
+    func preview(_ ticket: String, _ path: String? = nil) throws {
+        try instance.setProps(["pageId": page, "bookId": bookID, "visitId": visit, "inkTool": "lasso",
+                               "lassoDrag": "\(ticket)/\(path ?? Self.drag)"])
+    }
+
+    func restored() throws {
+        try require(canvas.alpha == 1 && instance.view.subviews.count == 1, "hidden canvas or leftover preview")
+    }
+
+    func layers() throws -> (UIImageView, UIImageView) {
+        guard canvas.alpha == 0, instance.view.subviews.count == 2, instance.view.subviews.last === canvas,
+              let paper = instance.view.subviews.first as? UIImageView, paper.clipsToBounds,
+              !paper.isUserInteractionEnabled,
+              paper.subviews.count == 1, let ink = paper.subviews.first as? UIImageView else {
+            throw Mismatch(message: "expected fixed and lifted ink in place of the original")
+        }
+        return (paper, ink)
+    }
+
     func verify(_ marks: [Mark], revision: UInt64) throws {
         let bytes = try file(page)
         let record = try PropertyListDecoder().decode(StoredPage.self, from: bytes)
@@ -155,7 +174,18 @@ final class Mounted {
                 try require(canvas === previousCanvas && target == (canvas.tool is PKLassoTool), "wrong tool or remount")
                 try require(canvas.isUserInteractionEnabled != target, "input owner mismatch")
                 try require(target == previousTool || module.context.changes > before, "no writing refresh")
-                response = ["ok": true]
+                if let drag = props["lassoDrag"], !drag.isEmpty {
+                    let (paper, ink) = try layers()
+                    try verify(Self.original, revision: 0)
+                    let noHistory = await state()
+                    try require(noHistory["canUndo"] as? Bool == false && noHistory["dirty"] as? Bool == false,
+                                "drag staged an edit before release")
+                    response = ["ok": true, "lifted": ink.marks.map { [Double($0.box.minX), Double($0.box.minY)] },
+                                "fixed": paper.marks.map { [Double($0.box.minX), Double($0.box.minY)] }]
+                } else {
+                    try restored()
+                    response = ["ok": true]
+                }
             case "check":
                 try verify(Self.pasted, revision: 6)
                 response = ["ok": true]
@@ -297,11 +327,14 @@ final class Mounted {
 
         try await command("select", path: Self.loop)
         let stale = await ticket()
+        try preview(stale)
+        _ = try layers()
         for id in [other, page] {
             let opened = await call(scoped(["op": "openPage", "page": id]))
             try require(opened["ok"] as? Bool == true, "legitimate page transition refused")
             visit = await state()["visit"] as! String
             try set("lasso", page: id)
+            try restored()
             try require(await state()["active"] as? String == id, "page selection drift")
             try await command("move", path: Self.drag, captured: stale, expect: false)
             try require(await selection()["count"] as? Int == 0, "selection survived a page visit")
@@ -309,7 +342,12 @@ final class Mounted {
 
         try await command("select", path: Self.loop)
         let detached = await ticket()
+        let oldCanvas = canvas
+        try preview(detached)
+        _ = try layers()
         try mount("lasso")
+        try require(oldCanvas.alpha == 1, "retired canvas retained a hidden drawing")
+        try restored()
         try await command("move", path: Self.drag, captured: detached, expect: false)
         try await command("select", path: Self.loop)
         try await command("cancel")
@@ -324,11 +362,16 @@ final class Mounted {
     func rejectFailedWrite(_ action: String) async throws {
         try set("lasso")
         try await command("select", path: Self.loop)
+        if action == "move" {
+            try preview(await ticket())
+            _ = try layers()
+        }
         let initial = try file(page)
         let folder = root.appendingPathComponent("folio-pages")
         let parked = root.appendingPathComponent("parked")
         try FileManager.default.moveItem(at: folder, to: parked)
         try await command(action, path: action == "move" ? Self.drag : "", expect: false)
+        try restored()
         let unsaved = await state()
         try require(unsaved["dirty"] as? Bool == true && unsaved["failed"] as? Bool == true,
                     "failed store was reported saved")
@@ -553,6 +596,70 @@ final class Mounted {
         print("PASS Cut selected 2/4, Undo/Redo on source, paste across page visits, destination Undo/Redo and exact neighbor")
     }
 
+    func checkDrag() async throws {
+        try set("lasso")
+        try await command("select", path: Self.loop)
+        let selected = await ticket()
+        let before = try file(page)
+        let live = canvas
+        try preview(selected, "30,32 60,40")
+        let (paper, ink) = try layers()
+        try require(paper.image?.strokes == [Self.original[1], Self.original[3]] &&
+                    ink.image?.strokes == [Self.original[0], Self.original[2]], "wrong partition or style")
+        try require(paper.image?.scale == 4 && ink.image?.scale == 4, "wrong zoom times pixel scale")
+        try require(paper.marks.map(\.box.origin) == [CGPoint(x: 18, y: 40), CGPoint(x: 270, y: 150)],
+                    "crossing or outside stroke moved")
+        try require(ink.marks.map(\.box.origin) == [CGPoint(x: 56, y: 36), CGPoint(x: 80, y: 56)],
+                    "ink did not follow the held offset")
+        for step in 1...64 {
+            try preview(selected, "30,32 \(30 + step),\(32 + step)")
+            let (samePaper, sameInk) = try layers()
+            try require(samePaper === paper && sameInk === ink && canvas === live, "rebuilt on pointer move")
+            try require(ink.marks[0].box.minX == CGFloat(26 + step), "drag accumulated stale translations")
+        }
+        try require(try file(page) == before, "wrote before release")
+        try verify(Self.original, revision: 0)
+        try require(await ticket() == selected, "preview consumed the ticket")
+        try require(await state()["canUndo"] as? Bool == false, "preview entered history")
+        for invalid in ["30,32 30,32", "30,32 401,55", "140,100 155,105", "30,32 nan,10"] {
+            try preview(selected, invalid)
+            try restored()
+            try preview(selected)
+        }
+        try await command("move", path: "30,32 399,299", expect: false)
+        try restored()
+        try preview(selected)
+        try restored()
+        try preview(await ticket())
+        _ = try layers()
+        try await command("cancel")
+        try restored()
+        try await command("select", path: Self.loop)
+        let obsolete = await ticket()
+        try preview(obsolete)
+        canvas.zoomScale = 1
+        instance.view.layoutSubviews()
+        try restored()
+        try preview(obsolete)
+        try restored()
+        canvas.zoomScale = 1.5
+        canvas.contentOffset = CGPoint(x: -3, y: 6)
+        instance.view.layoutSubviews()
+        try await command("select", path: Self.loop)
+        try preview(await ticket(), "30,32 45,41")
+        let (fixed, lifted) = try layers()
+        try require(fixed.marks[0].box.origin == CGPoint(x: 24, y: 39) &&
+                    lifted.marks[0].box.origin == CGPoint(x: 45, y: 39), "fractional zoom or negative inset drift")
+        try set("pen")
+        canvas.zoomScale = 2
+        canvas.contentOffset = CGPoint(x: 10, y: 20)
+        instance.view.layoutSubviews()
+        try restored()
+        try require(try file(page) == before, "refusal or cancellation wrote the page")
+        try verify(Self.original, revision: 0)
+        print("PASS held 2x drag, 64 samples, partition, origin, cache, rejected drop, cancellation and zoom restored")
+    }
+
     func write() async throws {
         let pen = canvas
         try set("lasso")
@@ -566,7 +673,10 @@ final class Mounted {
         try await command("move", path: Self.drag, captured: first, expect: false)
         try await command("move", path: Self.drag, id: other, expect: false)
         try verify(Self.original, revision: 0)
+        try preview(await ticket())
+        _ = try layers()
         try await command("move", path: Self.drag)
+        try restored()
         try verify(Self.moved, revision: 1)
         try await command("copy")
         try verify(Self.moved, revision: 1)
@@ -615,6 +725,7 @@ private enum MountCheck {
             if mode == "entry" { return try await m.serve() }
             if seed {
                 try await Mounted.latePenCases(m.root.appendingPathComponent("handoff"))
+                try await m.checkDrag()
                 try await m.guardOwnership()
                 try await m.write()
                 let cut = Mounted(m.root.appendingPathComponent("cut"))

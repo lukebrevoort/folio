@@ -128,7 +128,15 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
+    fileprivate func drag(_ sample: String, on owner: InkSurface, canvas: PKCanvasView,
+                          viewport: LassoViewport) -> PencilLasso.Drag? {
+        guard surface === owner, inputLocks == 0, !lassoBusy, savingPage == nil, let notebook else { return nil }
+        return lasso?.drag(sample, in: notebook, canvas: canvas, viewport: viewport)
+    }
+
+    @MainActor
     private func dispatchLasso(_ request: [String: Any], reply: ExactReply) {
+        if let ticket = request["ticket"] as? String { surface?.endDrag(matching: ticket) }
         let refused = ["ok": false, "error": "Select the ink again on this page."] as [String: Any]
         guard !closed, inputLocks == 0, savingPage == nil, let book = notebook, let lasso,
               let command = WriterCommand(request), let navigation, navigation.accepts(command),
@@ -462,6 +470,62 @@ private final class InkCanvas: PKCanvasView {
     override var undoManager: UndoManager? { pageUndoManager }
 }
 
+// One pair of presentation layers per held selection. Split the original
+// PencilKit strokes (including their ink, masks and transforms) just once.
+// Neither the editable drawing nor its delegate changes during the drag.
+@MainActor
+private final class LassoPreview {
+    let ticket: String
+    private let origin: CGRect
+    #if canImport(UIKit)
+    private let paper = UIImageView()
+    private let ink = UIImageView()
+    private let originalAlpha: CGFloat
+    #endif
+
+    init?(_ drag: PencilLasso.Drag, viewport: LassoViewport, canvas: PKCanvasView, surface: UIView) {
+        let strokes = canvas.drawing.strokes
+        guard drag.indices.allSatisfy(strokes.indices.contains) else { return nil }
+        ticket = drag.ticket
+        let zoom = viewport.scale
+        // Let antialiased edges occupy the same fringe at every zoom.
+        let liftedRect = drag.bounds.insetBy(dx: -2 / zoom, dy: -2 / zoom)
+        origin = viewport.screen(liftedRect)
+        #if canImport(UIKit)
+        originalAlpha = canvas.alpha
+        let selected = Set(drag.indices)
+        let fixed = PKDrawing(strokes: strokes.indices.compactMap { selected.contains($0) ? nil : strokes[$0] })
+        let lifted = PKDrawing(strokes: drag.indices.map { strokes[$0] })
+        let visibleRect = CGRect(x: viewport.offset.x / zoom, y: viewport.offset.y / zoom,
+                                 width: viewport.size.width / zoom, height: viewport.size.height / zoom)
+        let scale = zoom * max(1, surface.traitCollection.displayScale)
+        paper.frame = CGRect(origin: .zero, size: viewport.size)
+        paper.clipsToBounds = true
+        paper.isUserInteractionEnabled = false
+        surface.traitCollection.performAsCurrent {
+            if !fixed.strokes.isEmpty { paper.image = fixed.image(from: visibleRect, scale: scale) }
+            ink.image = lifted.image(from: liftedRect, scale: scale)
+        }
+        paper.addSubview(ink)
+        surface.insertSubview(paper, belowSubview: canvas)
+        canvas.alpha = 0
+        #endif
+    }
+
+    func move(_ offset: CGSize) {
+        #if canImport(UIKit)
+        ink.frame = origin.offsetBy(dx: offset.width, dy: offset.height)
+        #endif
+    }
+
+    func remove(from canvas: PKCanvasView?) {
+        #if canImport(UIKit)
+        paper.removeFromSuperview()
+        canvas?.alpha = originalAlpha
+        #endif
+    }
+}
+
 // A restored erase can reuse a revision, but each staged edit has a new
 // identity. A grant is local to one drawing, action and mounted canvas.
 private struct HistoryGrant {
@@ -683,6 +747,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     var visibleStrokeCount: Int { canvasMounted ? canvas?.drawing.strokes.count ?? 0 : 0 }
     private var reportedMountedPage: UUID?
     private var reportedLassoViewport: LassoViewport?
+    private var preview: LassoPreview?
     private var lastLassoRender: PKDrawing?
     private var lassoEdit: InkPages.Edit?
     private var pageID: UUID?
@@ -742,6 +807,26 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         return (canvas, viewport)
     }
 
+    private func showDrag(_ sample: String?) {
+        guard let sample, !sample.isEmpty, let canvas, let viewport = lassoViewport,
+              let drag = module.drag(sample, on: self, canvas: canvas, viewport: viewport) else {
+            endDrag()
+            return
+        }
+        if preview?.ticket != drag.ticket {
+            endDrag()
+            guard lassoTarget != nil else { return }
+            preview = LassoPreview(drag, viewport: viewport, canvas: canvas, surface: self)
+        }
+        preview?.move(drag.offset)
+    }
+
+    func endDrag(matching ticket: String? = nil) {
+        guard let preview, ticket == nil || ticket == preview.ticket else { return }
+        preview.remove(from: canvas)
+        self.preview = nil
+    }
+
     func renderLasso(_ archive: Data, edit: InkPages.Edit, on owner: PKCanvasView) throws {
         guard owner === canvas, edit.pageID == pageID else { throw LassoError.stale }
         let drawing = try decodeDrawing(archive)
@@ -764,6 +849,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private func reportMountIfChanged() {
         let viewport = lassoViewport
         if viewport != reportedLassoViewport {
+            endDrag()
             reportedLassoViewport = viewport
             module.lassoChanged(self)
         }
@@ -777,7 +863,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func setProps(_ props: [String: String]) throws {
         guard !retired else { return }
-        defer { reportMountIfChanged() }
+        var sample: String?
+        defer {
+            reportMountIfChanged()
+            showDrag(sample)
+        }
         let nextBook = props["bookId"].flatMap(UUID.init(uuidString:))
         let nextVisit = props["visitId"].flatMap(UUID.init(uuidString:))
         guard module.owns(book: nextBook, visit: nextVisit) else {
@@ -819,11 +909,13 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         module.attach(self)
         applyTool()
         updateInput()
+        sample = props["lassoDrag"]
     }
 
     func updateInput() {
         let acceptsInput = !retired && module.owns(book: book, visit: visit) && pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
+            endDrag()
             // Capture a late Pen sample before disconnecting. capture() rejects
             // an unfinished erase, even during a deferred switch back to Pen.
             capture()
@@ -874,6 +966,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func disconnectCanvas() {
+        endDrag()
         module.interruptTurn(self)
         let old = canvas
         history.removeAll()
@@ -946,6 +1039,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard canvasView === canvas, !usingTool else { return }
+        endDrag()
         capture()
         if lastLassoRender == nil { settleStroke() }
     }

@@ -52,6 +52,7 @@ style WriterAction
 component Folio
   state lassoVisit = ""
   state lassoOwner = ""
+  state lassoDrag = ""
   state erasing = false
   state revision = 0
   state pageListVisit = ""
@@ -104,8 +105,15 @@ component Folio
     if down
       if selecting and not locked and ticket != "" and ticket == writing.selection.ticket
         lassoOwner = owner
+        lassoDrag = ""
     else if lassoOwner == owner
       lassoOwner = ""
+      lassoDrag = ""
+
+  // View-only samples. Only pointer-up can submit a move to the writer.
+  action previewLasso(ticket: string, contact: number, device: string, path: string)
+    if lassoHeld and not inputBlocked and lassoOwner == `${ticket}/${device}/${contact}`
+      lassoDrag = `${ticket}/${path}`
 
   action toggleLasso(ticket: string)
     if ticket == scope and not locked and (selecting or writing.canvasMounted)
@@ -273,9 +281,9 @@ component Folio
               text "Try again"
           if writing.ready
             column flex=1 min-height=0 width="100%" position="relative"
-              folio-ink bookId=writing.book visitId=writing.visit pageId=writing.active inkTool=(selecting ? "lasso" : erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+              folio-ink bookId=writing.book visitId=writing.visit pageId=writing.active inkTool=(selecting ? "lasso" : erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
               if selecting
-                WriterLasso(selection=writing.selection, disabled=inputBlocked, submit=submitLasso, contactChanged=holdLasso)
+                WriterLasso(selection=writing.selection, disabled=inputBlocked, submit=submitLasso, contactChanged=holdLasso, preview=previewLasso)
         if failed(operation) or error != ""
           text (error == "" ? "Couldn’t complete that change." : error) testId="operation-error"
       else
