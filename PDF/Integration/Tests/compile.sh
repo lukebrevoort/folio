@@ -40,7 +40,7 @@ esac
 } > "$out/Writer.swift"
 swiftc -swift-version 5 -D NAVIGATION_TEST -j 1 -warnings-as-errors "$mode" -module-cache-path "$out/cache" \
   "$out/PageStore.swift" modules/apple/{InkPages,InkNotebook,InkLasso,LassoGeometry}.swift \
-  Viewport/{PageSwipe,PaperViewport}.swift Navigation/*.swift PDF/*.swift PDF/Library/*.swift \
+  Viewport/{PageSwipe,PaperViewport}.swift Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift PDF/*.swift PDF/Library/*.swift \
   PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Integration/Tests/{LinuxPicker,LinuxPaper}.swift \
   tests/lasso/Marks.swift "$out/LinuxHost.swift" "$out/PDFPaper.swift" Navigation/Tests/Linux/Host.swift \
   "$out/Writer.swift" -o "$out/connected"

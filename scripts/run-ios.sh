@@ -38,7 +38,9 @@ if [[ $mode == --ipad ]]; then
 else
   stage="$root/.exact/folio-ios"
 fi
-mkdir -p "$stage/modules/apple" "$stage/assets"
+mkdir -p "$stage/modules/apple" "$stage/assets" "$stage/Library"
+cp "$root/Library/fileNotebook.ts" "$stage/Library/"
+cp "$root/Library/"{NotebookOrganization,FilingVisit}.swift "$stage/modules/apple/"
 cp "$root/"{app.contract,toolbar.contract,saved-library.contract,lasso.contract,app.json,app.ts,lasso.ts} "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift,InkLasso.swift,LassoGeometry.swift} "$stage/modules/apple/"

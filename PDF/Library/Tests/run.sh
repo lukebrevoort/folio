@@ -15,7 +15,7 @@ for mode in -Onone -O; do
   echo "PDF Library $mode"
   swiftc -j 1 -swift-version 5 -warnings-as-errors "$mode" -module-cache-path "$d/cache" "${extra[@]}" \
     "$store" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
-    Navigation/*.swift PDF/*.swift PDF/Tests/TestReader.swift PDF/Rendering/*.swift \
+    Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift PDF/*.swift PDF/Tests/TestReader.swift PDF/Rendering/*.swift \
     PDF/Library/*.swift PDF/Library/Tests/*.swift -o "$d/check"
   python3 -B PDF/Library/Tests/check.py "$d/check" "$d/$mode"
 done

@@ -15,7 +15,7 @@ for mode in -Onone -O; do
   echo "Navigation $mode"
   swiftc -j 1 -swift-version 5 -warnings-as-errors "$mode" -module-cache-path "$d/cache" "${extra[@]}" \
     "$store" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
-    Navigation/*.swift Navigation/Tests/RoutesCheck.swift -o "$d/check"
+    Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift Navigation/Tests/RoutesCheck.swift -o "$d/check"
   "$d/check" seed "$d/$mode"
   "$d/check" reopen "$d/$mode"
 done

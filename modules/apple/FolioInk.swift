@@ -129,6 +129,34 @@ final class FolioInkModule: ExactModule {
 
     #if canImport(PDFKit)
     @MainActor
+    private func filingIdle(_ owner: WriterNavigation, _ book: InkNotebook, locks: Int) -> Bool {
+        !closed && !Task.isCancelled && inputLocks == locks && !lassoBusy && savingPage == nil &&
+            surface == nil && picker == nil && navigation === owner && notebook === book &&
+            library?.current.writer === book && owner.writer === book && book.pages.pendingPageIDs.isEmpty
+    }
+
+    @MainActor
+    private func fileNotebook(_ packet: [String: Any], reply: ExactReply) {
+        let refusal: [String: Any] = ["ok": false, "error": "Couldn’t file this notebook."]
+        guard let request = FilingVisit.Request(packet), let receipt = packet as? [String: String],
+              let owner = navigation, let book = notebook, filingIdle(owner, book, locks: 0),
+              owner.canFile(visit: request.edit.visit) else { return reply.send(refusal) }
+        owner.routes.interrupt()
+        lockInput()
+        enqueue { [self] session in
+            defer {
+                unlockInput()
+                changed()
+            }
+            guard (try? session.get()) === book, filingIdle(owner, book, locks: 1),
+                  let next = owner.fileNotebook(request, admitted: {
+                      self.filingIdle(owner, book, locks: 1)
+                  }) else { return reply.send(refusal) }
+            reply.send(["ok": true, "error": "", "receipt": receipt, "nextVisit": next.uuidString])
+        }
+    }
+
+    @MainActor
     private func importPDF(_ request: [String: Any], reply: ExactReply) {
         let refusal: [String: Any] = ["ok": false, "error": "Couldn’t open this PDF."]
         guard !closed, inputLocks == 0, savingPage == nil, surface == nil,
@@ -174,6 +202,12 @@ final class FolioInkModule: ExactModule {
         state["paperArea"] = ["left": Double(area.minX), "top": Double(area.minY),
                               "width": Double(area.width), "height": Double(area.height)]
         state["selection"] = frame.reply
+        state["canFile"] = false
+        #if canImport(PDFKit)
+        if let visit = navigation.filingVisit, let book = notebook, filingIdle(navigation, book, locks: 0) {
+            state["canFile"] = navigation.canFile(visit: visit)
+        }
+        #endif
         state["fingerMode"] = surface?.fingerMode ?? ""
         let idle = !closed && !lassoBusy && inputLocks == 0 && savingPage == nil && !navigation.routes.busy
         state["fingerTicket"] = idle ? surface?.fingerTicket ?? "" : ""
@@ -256,6 +290,10 @@ final class FolioInkModule: ExactModule {
                 return
             }
             #if canImport(PDFKit)
+            if request["op"] as? String == "fileNotebook" {
+                fileNotebook(request, reply: reply)
+                return
+            }
             if request["op"] as? String == "importPDF" {
                 importPDF(request, reply: reply)
                 return

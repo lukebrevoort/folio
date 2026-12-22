@@ -1,19 +1,19 @@
-# Library filing handoff
+# Library filing contract
 
-The six-file presentation draft remains separate. This follow-up prepares
-the editor, transport, owner checks and primary-app tests. Nothing registers
-the new operation. Today the main Library remains flat, and the current
-writer refuses requests carrying a folder.
+The primary app exposes Edit only when the current writer can file a
+reachable notebook. It retains the flat catalog as the authority for
+open, Continue, page order and ink. The rules below apply to both
+the mounted writer and future staging changes.
 
-## Owner changes required after coordination
+## Owner requirements
 
 1. **Stage the sources.** Include `Library/NotebookOrganization.swift` and
    `Library/FilingVisit.swift` beside the navigation sources in the Linux
    and app staging lists. Include `Library/fileNotebook.ts` at its relative
    path beside the existing TypeScript bridge. Register the existing
    `PDFLibrary` as a `FilingCatalog` in the PDF-capable composition target
-   (the isolated test currently supplies this conformance). Create one
-   `FilingVisit.Binding(books)` at catalog construction. It derives storage
+   and create one `FilingVisit.Binding(books)` during navigation setup.
+   It derives storage
    exclusively from `books.ordinary.writer.paperDirectory` and retains the
    same catalog. Never pass the active PDF or an arbitrary directory.
 2. **Bind a visit.** In `WriterNavigation`, retain an optional `FilingVisit`
@@ -76,19 +76,16 @@ paths. Only an authoritative shelf refresh can change the display.
 
 ## Acceptance
 
-Run `bash Library/Tests/run.sh --filing` from a clean Linux checkout. The
-current expected result is exit 2 after verifying the missing control and
-the supplemental cases. The primary Linux app imports two copies, marks
-both second pages differently and closes. A separate Swift check on the
-same disposable store exercises one direct filing call with the actual
-navigation and catalog. It refuses an unpublished visit. Additional moves
-exercise the model alone. The raw cold app and projected shelf run in
-separate fresh processes. No command or receipt is rewritten.
+Run the [Linux checks](README.md#linux-checks) on temporary notes. In
+the primary entry, cancel a held Save, reject an invalid name without
+losing the draft, file two PDFs with the same title in different folders
+and move the ordinary notebook between those folders and back to root.
+Restart the writer and open both second pages using the actual child
+controls and Continue. Check the marks, book and page IDs, source copies
+and archives. The second store must stay unchanged.
 
-After integration require exit 0 through the live path. It must cancel,
-rename, move between two folders and root, reject collisions and stale
-replays, and restart. Both same-title second pages must open with their
-own marks and become the proper Continue target. Run the existing
-navigation and PDF regression checks and recheck held input across
-refusal and visit replacement. All tests use temporary synthetic notes.
-No native or touch-device result is implied.
+On the second store exercise owner loss, picker collision, stale requests,
+a folder change during PDF loading and an unreadable layout. The latter
+must preserve the damaged bytes and still allow original root access.
+Run the existing navigation and PDF regressions as well. These checks
+cannot qualify native Files, touch, keyboard or PencilKit rendering.

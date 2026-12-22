@@ -58,7 +58,14 @@ final class WriterNavigation: NotebookRouteOwner {
     private var picking = false
     private let decode: @MainActor (Data) throws -> Void
     private let settled: @MainActor () -> Bool
-    private var library: (shelf: SavedShelf, source: NotebookRoutes.Page)?
+    private struct Library {
+        let shelf: SavedShelf
+        let source: NotebookRoutes.Page
+        let filing: FilingVisit?
+    }
+
+    private let binding: FilingVisit.Binding?
+    private var library: Library?
     private(set) lazy var routes = NotebookRoutes(owner: self)
 
     static func originalID(_ writer: InkNotebook) throws -> UUID {
@@ -75,14 +82,68 @@ final class WriterNavigation: NotebookRouteOwner {
          decode: @escaping @MainActor (Data) throws -> Void) throws {
         original = OriginalPageTurns(originalID: try Self.originalID(writer), writer: writer)
         self.catalog = catalog
+        if let books = catalog as? any FilingCatalog {
+            guard books.ordinary.writer === writer else { throw CocoaError(.fileReadCorruptFile) }
+            binding = FilingVisit.Binding(books)
+        } else {
+            binding = nil
+        }
         self.decode = decode
         self.settled = settled
         guard let page = original.savedPage, page.valid, current.savedPage?.valid == true else {
             throw CocoaError(.fileReadCorruptFile)
         }
         if let catalog, catalog.needsLibrary {
-            library = (catalog.shelf(visit: UUID()), page)
+            library = makeLibrary(from: page)
         }
+    }
+
+    private func makeLibrary(from source: NotebookRoutes.Page) -> Library {
+        let visit = UUID()
+        if let binding, let filing = try? FilingVisit(binding, owner: self, source: source, visit: visit) {
+            return Library(shelf: filing.shelf, source: source, filing: filing)
+        }
+        // A damaged layout must never be reset or used to authorize a folder.
+        let raw = catalog?.shelf(visit: visit) ?? SavedShelf(visit: visit, items: [
+            .init(id: book, parentID: nil, title: "My notebook", kind: .notebook, pageIDs: source.order)
+        ], positions: [.init(notebookID: book, pageID: source.pageID, reachable: true)], recent: book)
+        return Library(shelf: raw, source: source, filing: nil)
+    }
+
+    var filingVisit: UUID? { library?.filing?.shelf.visit }
+
+    func canFile(visit: UUID) -> Bool {
+        guard let held = library, let filing = held.filing, canImport(visit: visit),
+              catalog?.needsLibrary == false else { return false }
+        // The source must still be the raw catalog's confirmed Continue position.
+        return filing.permitsOpen(visit: visit, folder: nil, book: held.source.book, page: held.source.pageID)
+    }
+
+    /// No suspension between publication of metadata and its replacement visit.
+    func fileNotebook(_ request: FilingVisit.Request, admitted: @MainActor () -> Bool) -> UUID? {
+        guard let held = library, let filing = held.filing, canFile(visit: request.edit.visit) else { return nil }
+        do {
+            let next = try filing.filing(request, admitted: admitted)
+            library = Library(shelf: next.shelf, source: held.source, filing: next)
+            return next.shelf.visit
+        } catch is NotebookOrganization.Failure {
+            return nil
+        } catch {
+            // An atomic write can fail with an uncertain outcome. Re-read the
+            // locked catalog on a fresh visit, never resubmit the operation.
+            library = makeLibrary(from: held.source)
+            return nil
+        }
+    }
+
+    private func permitsOpen(_ held: Library, folder: UUID?, book: UUID, page: UUID) -> Bool {
+        guard held.source == current.savedPage, committedLocation == .library(held.shelf),
+              held.shelf.allows(folder: folder, book: book, page: page) else { return false }
+        if let filing = held.filing {
+            return filing.permitsOpen(visit: held.shelf.visit, folder: folder, book: book, page: page)
+        }
+        guard folder == nil else { return false }
+        return catalog.map { $0.shelf(visit: held.shelf.visit) == held.shelf } ?? true
     }
 
     var inLibrary: Bool { library != nil }
@@ -110,6 +171,9 @@ final class WriterNavigation: NotebookRouteOwner {
         if catalog?.needsLibrary == true {
             state["error"] = "The last PDF couldn’t be opened. Choose another notebook."
         }
+        if let library, binding != nil, library.filing == nil {
+            state["error"] = "Folder information couldn’t be read. Showing original notebook names. Editing is unavailable."
+        }
         if routes.needsRecovery {
             state["ready"] = false
             state["error"] = "Page change could not be confirmed. Reopen Folio before continuing."
@@ -123,7 +187,7 @@ final class WriterNavigation: NotebookRouteOwner {
         if let library {
             guard command.op == "openNotebook", command.visit == library.shelf.visit,
                   library.source == current.savedPage else { return false }
-            return library.shelf.allows(folder: UUID(uuidString: command.folder), book: command.book, page: command.page)
+            return permitsOpen(library, folder: UUID(uuidString: command.folder), book: command.book, page: command.page)
         }
         guard command.op != "openNotebook", command.book == book,
               command.op != "newPage" || catalog?.fixedPages != true,
@@ -178,18 +242,19 @@ final class WriterNavigation: NotebookRouteOwner {
         guard !picking, admitted() else { return .refused }
         switch request {
         case .returnToLibrary(let page):
-            let shelf = catalog?.shelf(visit: UUID()) ?? SavedShelf(visit: UUID(), items: [
-                .init(id: book, parentID: nil, title: "My notebook", kind: .notebook, pageIDs: page.order)
-            ], positions: [.init(notebookID: book, pageID: page.pageID, reachable: true)], recent: book)
-            guard shelf.isValid, admitted() else { return .refused }
-            library = (shelf, page)
+            let next = makeLibrary(from: page)
+            guard next.shelf.isValid, admitted() else { return .refused }
+            library = next
             return .selected
         case let .openNotebook(shelf, folder, target, page):
-            guard let held = library, held.shelf == shelf, folder == nil,
-                  shelf.allows(folder: folder, book: target, page: page) else { return .refused }
+            guard let held = library, held.shelf == shelf else { return .refused }
+            func stillAdmitted() -> Bool {
+                admitted() && permitsOpen(held, folder: folder, book: target, page: page)
+            }
+            guard stillAdmitted() else { return .refused }
             if target != book || catalog?.needsLibrary == true {
                 guard let catalog else { return .refused }
-                do { try await catalog.open(book: target, page: page, admitted: admitted) }
+                do { try await catalog.open(book: target, page: page, admitted: stillAdmitted) }
                 catch { return .refused }
                 library = nil
                 return .selected
@@ -198,7 +263,7 @@ final class WriterNavigation: NotebookRouteOwner {
                   let snapshot = writer.pages.snapshot(for: page), snapshot.revision == held.source.revision,
                   !snapshot.pending else { return .refused }
             do { try decode(snapshot.archive) } catch { return .refused }
-            guard admitted() else { return .refused }
+            guard stillAdmitted() else { return .refused }
             writer.renewPaperSession()
             library = nil
             return .selected
