@@ -5,6 +5,8 @@ import Foundation
 struct Mark: Codable, Equatable {
     let ink: String
     var box: CGRect
+    // A synthetic interior hole in stroke-local coordinates.
+    var notch: CGRect?
 
     init(_ ink: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 4) {
         self.ink = ink
@@ -24,6 +26,7 @@ enum Marks: LassoArchive {
     }
 
     static func bounds(_ stroke: Mark) -> CGRect { stroke.box }
+    static func sameMask(_ lhs: Mark, _ rhs: Mark) -> Bool { lhs.notch == rhs.notch }
 
     static func translated(_ stroke: Mark, by delta: CGSize) -> Mark {
         var result = stroke

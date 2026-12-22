@@ -7,6 +7,7 @@ protocol LassoArchive {
     static func read(_ data: Data) throws -> [Stroke]
     static func write(_ strokes: [Stroke]) throws -> Data
     static func bounds(_ stroke: Stroke) -> CGRect
+    static func sameMask(_ lhs: Stroke, _ rhs: Stroke) -> Bool
     static func translated(_ stroke: Stroke, by delta: CGSize) -> Stroke
 }
 
@@ -262,7 +263,10 @@ final class InkLasso<Archive: LassoArchive> {
         let decoded = try Archive.read(bytes)
         try validate(decoded)
         guard decoded.count == strokes.count,
-              strokes.indices.allSatisfy({ Archive.bounds(strokes[$0]) == Archive.bounds(decoded[$0]) }) else {
+              strokes.indices.allSatisfy({
+                  Archive.bounds(strokes[$0]) == Archive.bounds(decoded[$0]) &&
+                  Archive.sameMask(strokes[$0], decoded[$0])
+              }) else {
             throw LassoError.invalidArchive
         }
         return (bytes, decoded)
@@ -282,6 +286,7 @@ final class InkLasso<Archive: LassoArchive> {
             throw LassoError.invalidPath
         }
         let result = Archive.translated(stroke, by: delta)
+        guard Archive.sameMask(stroke, result) else { throw LassoError.invalidArchive }
         let after = Archive.bounds(result)
         // Match #116. Reject the full group if any requested axis rounds away.
         guard LassoGeometry.valid(after), delta.width == 0 || after.minX != before.minX,
@@ -295,6 +300,9 @@ final class InkLasso<Archive: LassoArchive> {
 
 #if canImport(PencilKit)
 import PencilKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // Preserve PencilKit's editable paths, styles, masks and ordering. Selection is
 // computed from rendered bounds, never a flattened image or a second canvas.
@@ -309,6 +317,18 @@ enum PencilLassoArchive: LassoArchive {
     }
 
     static func bounds(_ stroke: PKStroke) -> CGRect { stroke.renderBounds }
+
+    // A Pixel pass can leave the outer bounds unchanged. PencilKit's mask
+    // is in pre-transform coordinates, so moving ink must not move the mask
+    // within its stroke or fill an interior hole on archive round-trip.
+    static func sameMask(_ lhs: PKStroke, _ rhs: PKStroke) -> Bool {
+        guard let a = lhs.mask else { return rhs.mask == nil }
+        guard let b = rhs.mask else { return false }
+        #if canImport(UIKit)
+        guard a.usesEvenOddFillRule == b.usesEvenOddFillRule else { return false }
+        #endif
+        return a.cgPath == b.cgPath
+    }
 
     static func translated(_ stroke: PKStroke, by delta: CGSize) -> PKStroke {
         var result = stroke
