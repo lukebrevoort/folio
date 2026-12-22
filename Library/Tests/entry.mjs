@@ -238,7 +238,9 @@ connect(writer);
 try {
   if (filingCase) {
     const {exercise} = filingCase.startsWith('organizer')
-      ? await import('../../Thumbnails/Tests/primary.mjs') : await import('./filing-entry.mjs');
+      ? await import('../../Thumbnails/Tests/primary.mjs')
+      : filingCase.startsWith('paper') ? await import('../../Paper/Tests/primary.mjs')
+      : await import('./filing-entry.mjs');
     await launch(site);
     await exercise(filingCase, {page, get, send, state, mounted, shelf, requests, inventory, capture, out});
     assert.deepEqual(errors,[]);

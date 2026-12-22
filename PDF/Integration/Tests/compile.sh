@@ -21,6 +21,9 @@ sed -e '/^#if os(iOS)$/d' -e '/^import UIKit$/d' -e '/^import PencilKit$/d' -e '
   sed -n '/^@MainActor$/,/^#endif$/{ /^#endif$/!p; }' Thumbnails/ThumbnailImage.swift
   cat Thumbnails/Tests/LinuxTiles.swift
 } > "$out/Thumbnails.swift"
+# Record the original Core Graphics calls against a Linux display double.
+sed -e '/^#if canImport(CoreGraphics)$/d' -e '/^import CoreGraphics$/d' -e '$d' \
+    Paper/PaperPattern.swift > "$out/PaperPattern.swift"
 # Select the existing finger policy as in Navigation/Tests/Linux/compile.sh.
 source=modules/apple/FolioInk.swift
 grep -qx '#if os(iOS)' <(head -1 "$source")
@@ -40,7 +43,8 @@ esac
   cat Navigation/Tests/Linux/Drain.swift
   # Draw before reporting state. The standard synthetic gesture resets a
   # unit-sized sheet, so restore the actual PDF canvas dimensions afterward.
-  sed -e '/^        switch request\["fixture"\]/i\        if let response = try await TestTiles.update(module, request) { return response }' \
+  sed -e '/^        switch request\["fixture"\]/i\        if let response = TestPattern.update(instance?.view, request) { await module.drainFixtureQueue(); return response }' \
+      -e '/^        switch request\["fixture"\]/i\        if let response = try await TestTiles.update(module, request) { return response }' \
       -e '/^        switch request\["fixture"\]/i\        if let response = await TestDisplay.update(instance?.view, request) { return response }' \
       -e '/^            swipe(canvas, request\["mode"\]/i\            let size = canvas.contentSize, scale = canvas.zoomScale' \
       -e '/^            swipe(canvas, request\["mode"\]/a\            canvas.contentSize = size; canvas.zoomScale = scale' \
@@ -51,4 +55,5 @@ swiftc -swift-version 5 -D NAVIGATION_TEST -j 1 -warnings-as-errors "$mode" -mod
   Viewport/{PageSwipe,PaperViewport}.swift Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift PDF/*.swift PDF/Library/*.swift \
   PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Integration/Tests/{LinuxPicker,LinuxPaper}.swift \
   tests/lasso/Marks.swift "$out/LinuxHost.swift" "$out/PDFPaper.swift" Navigation/Tests/Linux/Host.swift \
+  Paper/NotebookPaper.swift "$out/PaperPattern.swift" Paper/{Apple/WriterPaper,Tests/Display}.swift \
   Thumbnails/Apple/OrganizerPreview.swift "$out/Thumbnails.swift" "$out/Writer.swift" -o "$out/connected"

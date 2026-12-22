@@ -20,7 +20,7 @@ struct WriterCommand {
         if op == "openNotebook" {
             guard source.isEmpty, version.isEmpty, folder.isEmpty || UUID(uuidString: folder) != nil else { return nil }
         } else {
-            guard ["returnToLibrary", "openPage", "newPage", "saveTool", "undo", "redo", "retry", "lasso", "fingerInput"].contains(op),
+            guard ["returnToLibrary", "openPage", "newPage", "saveTool", "undo", "redo", "retry", "lasso", "fingerInput", "paper"].contains(op),
                   let id = UUID(uuidString: source), folder.isEmpty, op == "openPage" || id == page,
                   let value = UInt64(version), String(value) == version else { return nil }
         }
@@ -190,7 +190,7 @@ final class WriterNavigation: NotebookRouteOwner {
             return permitsOpen(library, folder: UUID(uuidString: command.folder), book: command.book, page: command.page)
         }
         guard command.op != "openNotebook", command.book == book,
-              command.op != "newPage" || catalog?.fixedPages != true,
+              (command.op != "newPage" && command.op != "paper") || catalog?.fixedPages != true,
               command.visit == writer.paperSession,
               let source = writer.active, command.source == source,
               let live = writer.pages.snapshot(for: source), live.revision == command.revision else { return false }

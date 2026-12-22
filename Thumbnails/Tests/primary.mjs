@@ -4,6 +4,40 @@ import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {readFileSync, writeFileSync} from 'node:fs';
 
+// The tray changes the actual writing height. An already-decoded image
+// from the pre-layout presentation is insufficient after that resize.
+export async function currentThumbnails(page,state,count) {
+  await page.waitForFunction(()=>{
+    const view=document.querySelector('folio-ink');
+    const c=view?.shadowRoot?.querySelector('canvas');
+    return c && c.width===view.clientWidth && c.height===view.clientHeight;
+  });
+  const {thumbnailSession}=await state();
+  assert(thumbnailSession,'No committed thumbnail presentation');
+  await page.waitForFunction(({count,stamp})=>{
+    const images=[...document.querySelectorAll('folio-thumbnail')].map(el=>el.shadowRoot?.querySelector('img'));
+    return images.length===count && images.every(img=>img?.complete && img.naturalWidth>0 &&
+      img.dataset.presentation===stamp);
+  },{count,stamp:thumbnailSession});
+}
+
+export const readThumbnail=img=>img.evaluate(el=>{
+  const canvas=document.createElement('canvas');
+  canvas.width=el.naturalWidth;
+  canvas.height=el.naturalHeight;
+  const ctx=canvas.getContext('2d');
+  ctx.drawImage(el,0,0);
+  const {data,width,height}=ctx.getImageData(0,0,canvas.width,canvas.height);
+  const colors=new Set();
+  for(let i=0;i<data.length;i+=4){
+    const rgb=data[i]*65536+data[i+1]*256+data[i+2];
+    if(rgb===0xffffff) continue;
+    const x=i/4%width,y=Math.floor(i/4/width);
+    colors.add(rgb+' '+(x<width/2?'left':'right')+' '+(y<height/2?'high':'low'));
+  }
+  return {colors:[...colors].sort(),png:el.src.split(',')[1]};
+});
+
 export async function exercise(mode, host) {
   const {page,get,send,state,mounted,shelf,requests,inventory,out} = host;
   const blue=0x1e52ad, red=0xb12828;
@@ -25,22 +59,7 @@ export async function exercise(mode, host) {
     return expectInk(id,color);
   };
   const capture=async label=>page.screenshot({path:join(out,'organizer-'+label+'.png')});
-  const pixels=async id=>img(id).evaluate(el=>{
-    const canvas=document.createElement('canvas');
-    canvas.width=el.naturalWidth;
-    canvas.height=el.naturalHeight;
-    const ctx=canvas.getContext('2d');
-    ctx.drawImage(el,0,0);
-    const {data,width,height}=ctx.getImageData(0,0,canvas.width,canvas.height);
-    const colors=new Set();
-    for(let i=0;i<data.length;i+=4){
-      const rgb=data[i]*65536+data[i+1]*256+data[i+2];
-      if(rgb===0xffffff) continue;
-      const x=i/4%width,y=Math.floor(i/4/width);
-      colors.add(rgb+' '+(x<width/2?'left':'right')+' '+(y<height/2?'high':'low'));
-    }
-    return {colors:[...colors].sort(),png:el.src.split(',')[1]};
-  });
+  const pixels=id=>readThumbnail(img(id));
   // Read the composited screenshot as well as the underlying PNG. A hidden,
   // occluded or accidentally transparent preview must not pass this check.
   const visible=async (shot,pages)=>{
@@ -74,10 +93,7 @@ export async function exercise(mode, host) {
     if(label==='initial') await capture('initial-opened');
     assert.equal(await get('page-list').locator('folio-thumbnail').count(),prior.pages.length,
       'Pages mounted only generic icons, not committed thumbnail views');
-    await page.waitForFunction(n=>{
-      const imgs=[...document.querySelectorAll('folio-thumbnail')].map(el=>el.shadowRoot?.querySelector('img'));
-      return imgs.length===n && imgs.every(i=>i?.complete && i.naturalWidth>0);
-    },prior.pages.length);
+    await currentThumbnails(page,state,prior.pages.length);
     assert.equal(await get('current-page-mark').count(),1);
     assert.equal(await card(prior.active).getAttribute('aria-current'),'page');
     assert(await card(prior.active).isDisabled());
@@ -116,7 +132,8 @@ export async function exercise(mode, host) {
     assert.equal(first.pages.length,1);
     await mark(blue,68,108);
     const second=await turn(2);
-    await mark(red,510,714);
+    // Right of center in the measured 1024pt landscape writer as well as portrait.
+    await mark(red,560,714);
     const third=await turn(3);
     const ids=[first.active,second.active,third.active], files=originals();
     assert.equal(Object.keys(files).length,3);
