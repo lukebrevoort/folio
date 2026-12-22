@@ -15,7 +15,10 @@ grep -qx '#if os(iOS)' <(head -1 "$source")
 grep -qx 'let exactModule: ExactModule.Type = ExactModule.self' "$source"
 {
     echo 'import Foundation'
-    sed -n '/^final class FolioInkModule:/,/^#else$/ { /^#else$/!p; }' "$source"
+    # Include the actual LassoPreview image calls against DragHost records.
+    # Leave all other platform branches alone, including PencilKit capture.
+    sed -n '/^final class FolioInkModule:/,/^#else$/ { /^#else$/!p; }' "$source" |
+      sed '/^private final class LassoPreview {$/,/^}$/ s/#if canImport(UIKit)$/#if true/'
     cat Navigation/Tests/Linux/Drain.swift
 } > "$scratch/Writer.swift"
 modes=(-Onone -O)
@@ -24,7 +27,7 @@ for mode in "${modes[@]}"; do
     "${SWIFTC:-swiftc}" -swift-version 5 -warnings-as-errors "$mode" -module-cache-path "$scratch/modules" \
       "$scratch/PageStore.swift" modules/apple/{InkPages,InkNotebook,InkLasso,LassoGeometry}.swift \
       Navigation/*.swift Viewport/{PageSwipe,PaperViewport}.swift Navigation/Tests/Linux/Host.swift \
-      tests/lasso/{Marks,LinuxHost,Mount}.swift "$scratch/Writer.swift" -o "$scratch/source"
+      tests/lasso/{Marks,LinuxHost,DragHost,Mount}.swift "$scratch/Writer.swift" -o "$scratch/source"
     if [[ ${1:-} == --entry ]]; then
         bash tests/lasso/entry.sh "$scratch"
         exit

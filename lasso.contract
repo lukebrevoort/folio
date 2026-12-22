@@ -17,6 +17,7 @@ component WriterLasso
     disabled: bool
     submit: action
     contactChanged: action
+    preview: action
 
   state contact = -1
   state device = ""
@@ -76,6 +77,7 @@ component WriterLasso
       else if moving
         dx = e.offsetX - startX
         dy = e.offsetY - startY
+        preview(ticket, contact, device, `${startX},${startY} ${e.offsetX},${e.offsetY}`)
       else if samples < 1023
         path = `${path} ${e.offsetX},${e.offsetY}`
         samples = samples + 1
