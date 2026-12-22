@@ -32,26 +32,33 @@ The oracle must reject an erased arrow, a changed neighbor and image-only text.
 The suite also parses conditional Apple source. SDK type checking and rendering
 on Apple remain open.
 
-## Primary app handoff
+## Primary app
 
-This directory is unmounted. The shared writer owner can wire it in this order.
+Open an imported document in Folio, tap its page number, then **Export PDF**.
+Files offers a copy of the whole annotated document. The original PDF and
+editable page archives remain in the notebook. Ordinary notebooks have no
+Export PDF command. Finish a stroke, leave selection or turn mode, and let
+pending changes save before exporting.
 
-1. Include the three production Swift files from this directory in
-   `scripts/run-ios.sh`. Expose `document?.book` read-only from `PDFLibrary`.
-2. Add one **Export PDF** command for an open imported notebook in the primary
-   Exact app. Forward only the operation and expected writer identities.
-3. Own one coordinator in `FolioInkModule`. Serialize admission on its existing
-   queue. Require the bound writer and canvas, current package/page/visit, a
-   confirmed revision and settled input. Refuse during recovery, routing, a live
-   gesture, unsaved ink or a pending or failed save. Recheck these conditions in
-   the synchronous `admitted` closure. Keep the writer serialized through capture.
-4. Await `sendToFiles(_:from:in:admitted:)` with that request and Exact context.
-   Cancel a retired job before presentation. After presentation, Files owns the
-   decision. Report success only on `true`. A picker cancellation returns `false`.
-   No destination URL crosses the bridge.
+The writer gives the mounted view a single-use ticket for its saved page,
+visit, edit and canvas. It confirms that the visible drawing still matches the
+saved page before suspending input. The same writer queue stays reserved
+through snapshot, rendering and Files. Retiring the view before presentation
+cancels the job. Once presented, only the picker can confirm a copy or cancel.
+The Exact bridge checks the returned request and outcome, without receiving a
+file path or PDF data.
 
-In the integrated app confirm native cancel and refusal leave no copy. Export a
-two-page offset/rotated lecture after removing the provider original. Check
-selectable text, page order, unmarked neighbor and the Page 2 arrow in a separate
-viewer at fit and after zoom/pan. Reopen the notebook, edit those strokes, switch
-appearance and export again. Check both copies and the ordinary notebook.
+Run `bash Library/Tests/run.sh --export` on Linux with the pinned Exact checkout,
+Bun, Chromium and the dependencies above. Set `FOLIO_LIBRARY_SWIFT_MODE=-O`
+for the optimized writer. This uses the primary app entry and two synthetic
+PDFs with the same displayed title, different text and different marks in
+separate folders. It restarts the writer, opens Continue, exports at 2×,
+challenges stale input, cancellation and save failures, and reopens after
+another edit. It checks the local copy independently with Poppler and PyMuPDF.
+Each run prints the disposable directory holding its frames and checksums.
+
+The Linux host substitutes for the native canvas, PDF renderer and Files.
+It uses rectangular marks and a local copy destination. On iPad, separately
+check the Files picker, dismissal, provider refusal and a real PencilKit mark
+on the rotated second sheet. Inspect the saved copy in a separate viewer at
+fit and zoom, then reopen and edit the original. The copy must stay unchanged.

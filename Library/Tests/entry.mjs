@@ -239,6 +239,7 @@ try {
   if (filingCase) {
     const {exercise} = filingCase.startsWith('organizer')
       ? await import('../../Thumbnails/Tests/primary.mjs')
+      : filingCase.startsWith('export') ? await import('../../PDF/Export/Tests/primary.mjs')
       : filingCase.startsWith('paper') ? await import('../../Paper/Tests/primary.mjs')
       : await import('./filing-entry.mjs');
     await launch(site);

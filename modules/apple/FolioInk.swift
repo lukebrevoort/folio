@@ -39,6 +39,88 @@ final class FolioInkModule: ExactModule {
     @MainActor private var previews: OrganizerPresentation?
     @MainActor private var sheets: PaperChoices?
 
+    // A single use belongs to this saved sheet and mounted canvas. A revision
+    // alone can be reused after an interrupted edit.
+    private struct ExportGrant {
+        let ticket = UUID().uuidString
+        let page: NotebookRoutes.Page
+        let edit: InkPages.Edit?
+        weak var canvas: PKCanvasView?
+    }
+
+    @MainActor private lazy var copies = PDFExport()
+    @MainActor private var exportGrant: ExportGrant?
+    @MainActor private var exporting: PDFExport.Request?
+
+    @MainActor
+    private func exportTicket(_ navigation: WriterNavigation) -> String {
+        guard !closed, inputLocks == 0, !lassoBusy, !navigation.routes.busy,
+              !navigation.routes.needsRecovery, let pdf = library?.openedPDF,
+              pdf.writer === notebook, navigation.writer === pdf.writer,
+              case .page(let page)? = navigation.committedLocation, page.book == pdf.package,
+              let saved = selected(page.pageID), let canvas = surface?.pdfCanvas else {
+            exportGrant = nil
+            return ""
+        }
+        if let grant = exportGrant, grant.page == page, grant.edit == saved.latest,
+           grant.canvas === canvas { return grant.ticket }
+        let grant = ExportGrant(page: page, edit: saved.latest, canvas: canvas)
+        exportGrant = grant
+        return grant.ticket
+    }
+
+    @MainActor
+    fileprivate func retireExport(_ sender: InkSurface?) {
+        guard surface === sender else { return }
+        exportGrant = nil
+        if let exporting { copies.cancel(exporting) }
+    }
+
+    @MainActor
+    private func exportPDF(_ packet: [String: Any], reply: ExactReply) {
+        let refused: [String: Any] = ["ok": false, "error": "Couldn’t export this PDF."]
+        guard let fields = packet as? [String: String], fields.count == 8,
+              let grant = exportGrant, fields["ticket"] == grant.ticket else { return reply.send(refused) }
+        exportGrant = nil
+        guard let command = WriterCommand(packet), let navigation, let pdf = library?.openedPDF,
+              let owner = surface, let canvas = grant.canvas, let saved = selected(grant.page.pageID),
+              let drawing = try? decodeDrawing(saved.archive) else {
+            changed()
+            return reply.send(refused)
+        }
+        func admitted(_ locks: Int) -> Bool {
+            !closed && !Task.isCancelled && !lassoBusy && inputLocks == locks && savingPage == nil &&
+                self.navigation === navigation && navigation.accepts(command) &&
+                navigation.committedLocation == .page(grant.page) && grant.page.book == pdf.package &&
+                library?.openedPDF?.writer === pdf.writer && notebook === pdf.writer &&
+                navigation.writer === pdf.writer && selected(grant.page.pageID)?.latest == grant.edit &&
+                surface === owner && owner.pdfCanvas === canvas && owner.idleForPageAction &&
+                canvas.drawing == drawing
+        }
+        guard admitted(0), canvas.isUserInteractionEnabled else {
+            changed()
+            return reply.send(refused)
+        }
+        let job = PDFExport.Request(package: pdf.package, page: grant.page.pageID,
+                                    visit: grant.page.session, revision: grant.page.revision)
+        exporting = job
+        navigation.routes.interrupt()
+        // Unlike departure, an export must never flush a canvas into storage.
+        // The drawing above already matched the saved page.
+        inputLocks += 1
+        canvas.isUserInteractionEnabled = false
+        enqueue { [self] session in
+            defer { exporting = nil; unlockInput(); changed() }
+            guard (try? session.get()) === pdf.writer, admitted(1) else { return reply.send(refused) }
+            do {
+                let copied = try await copies.sendToFiles(job, from: pdf, in: context) { admitted(1) }
+                reply.send(["ok": true, "error": "", "copied": copied, "receipt": fields])
+            } catch {
+                reply.send(refused)
+            }
+        }
+    }
+
     @MainActor
     fileprivate func dismissPaper(_ sender: InkSurface, departing: Bool = false) {
         guard surface === sender, let sheets else { return }
@@ -57,7 +139,7 @@ final class FolioInkModule: ExactModule {
         func admitted(_ locks: Int) -> Bool {
             guard !closed, inputLocks == locks, savingPage == nil, !lassoBusy,
                   self.navigation === navigation, navigation.accepts(command),
-                  self.surface === owner, owner.underlay === view, owner.canChoosePaper,
+                  self.surface === owner, owner.underlay === view, owner.idleForPageAction,
                   case .page(let page)? = navigation.committedLocation else { return false }
             return sheets.accepts(token, action: action, view: view, page: page)
         }
@@ -134,6 +216,9 @@ final class FolioInkModule: ExactModule {
     @MainActor
     fileprivate func detach(_ surface: InkSurface) {
         if self.surface === surface {
+            #if canImport(UIKit) && canImport(PDFKit)
+            retireExport(surface)
+            #endif
             retirePreviews()
             navigation?.routes.interrupt()
             lasso?.retire()
@@ -301,8 +386,10 @@ final class FolioInkModule: ExactModule {
         state["paperStyle"] = ""
         state["paperTicket"] = ""
         state["paperChoosing"] = false
+        state["exportTicket"] = ""
         #if canImport(UIKit) && canImport(PDFKit)
         state["thumbnailSession"] = previewStamp()
+        state["exportTicket"] = exportTicket(navigation)
         if !closed, inputLocks == 0, let surface, surface.canvasMounted, let view = surface.underlay,
            case .page(let page)? = navigation.committedLocation {
             sheets?.present(view, page: page, state: &state)
@@ -393,6 +480,15 @@ final class FolioInkModule: ExactModule {
                 }
                 return
             }
+            #if canImport(UIKit) && canImport(PDFKit)
+            if exporting != nil {
+                return reply.send(["ok": false, "error": "Finish exporting the PDF first."])
+            }
+            if request["op"] as? String == "exportPDF" {
+                exportPDF(request, reply: reply)
+                return
+            }
+            #endif
             if lassoBusy {
                 reply.send(["ok": false, "error": "Finish the selection change and try again."])
                 return
@@ -509,6 +605,7 @@ final class FolioInkModule: ExactModule {
         MainActor.assumeIsolated {
             closed = true
             #if canImport(UIKit) && canImport(PDFKit)
+            retireExport(surface)
             sheets?.retire()
             #endif
             retirePreviews()
@@ -793,7 +890,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var paper: PDFPaper?
     fileprivate private(set) var underlay: NotebookUnderlay?
 
-    var canChoosePaper: Bool {
+    var pdfCanvas: PKCanvasView? { paper?.visible == true && canvasMounted ? canvas : nil }
+
+    var idleForPageAction: Bool {
         guard let canvas, canvasMounted, allowsTransition, drawingContactIdle,
               !canvas.isDragging, !canvas.isZooming, !canvas.isZoomBouncing, !canvas.isDecelerating,
               fingerMode != "swipe", !(canvas.tool is PKLassoTool) else { return false }
@@ -1173,6 +1272,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         // Publish the new page even when attachment stayed true across the swap.
         let mountedPage = canvasMounted ? pageID : nil
         guard mountedPage != reportedMountedPage else { return }
+        #if canImport(UIKit) && canImport(PDFKit)
+        if mountedPage == nil { module.retireExport(self) }
+        #endif
         reportedMountedPage = mountedPage
         module.canvasChanged()
     }
@@ -1292,6 +1394,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         module.interruptTurn(self)
         let old = canvas
         #if canImport(UIKit) && canImport(PDFKit)
+        module.retireExport(self)
         paper?.detach()
         paper = nil
         if let underlay {
