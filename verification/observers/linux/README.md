@@ -1,6 +1,6 @@
 # Supplemental Linux observer candidate
 
-These two scripts extend the public harness at 1f15291ecdb444b0ed6ebc890c6217e7de2329a8. They are unexecuted review candidates, not authenticated product evidence. The existing supervisor still uses its separately pinned original harness and remains blocked.
+These two scripts extend the public harness at 1f15291ecdb444b0ed6ebc890c6217e7de2329a8. They are unexecuted review candidates, not authenticated product evidence. The [separately pinned harness](INTEGRATION.md) now includes the Library staging inputs. The supervisor remains blocked.
 
 After independent review, a separately pinned trusted harness assembly must replace its combined.mjs and replay.mjs with these exact files while retaining the other reviewed public dependencies. Do not run candidate-controlled scripts as the observer. No old result manifest is accepted.
 

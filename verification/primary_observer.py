@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-HARNESS_SHA = "1f15291ecdb444b0ed6ebc890c6217e7de2329a8"
+HARNESS_SHA = "ca5be7100c6bc2287c8eef5073f131dd6b0a8c07"
 EXACT_SHA = "26396c4acb2ac22328b0f72f84af28f460e73c75"
 # Provision this reviewed public checkout beside the verifier checkout.
 # Neither candidate code nor environment variables select the observer.
@@ -21,11 +21,11 @@ FIXTURES = {
     "Navigation/Tests/Linux/Probe.swift": "a930cc1ec57e5d9eef73ffb489bceaa19d538ee3",
     "Navigation/Tests/Linux/README.md": "3f8a6ae86628ec3cc9d624a1f699fa357e522196",
     "Navigation/Tests/Linux/combined.mjs": "23c872dd6a046780e3f530213c3af56da5d8eeff",
-    "Navigation/Tests/Linux/compile.sh": "28f143d6ab953a0f3072172df609b9e1d856063f",
+    "Navigation/Tests/Linux/compile.sh": "6128b12cb3f576a7aed22f753f07c3ebc86a48ad",
     "Navigation/Tests/Linux/finger.mjs": "2132fa881d37a6f8f3b02f370509c9f9003ba488",
     "Navigation/Tests/Linux/module.js": "ca7f1e00596fb152307e8f729f79cf5c5055f8f1",
     "Navigation/Tests/Linux/replay.mjs": "c36e4cc3e369f4d47684508a2d6c1a1df9a32c0e",
-    "Navigation/Tests/Linux/run.sh": "d8f113290063b3e18002048b046de73029d98502",
+    "Navigation/Tests/Linux/run.sh": "936f149df4ef627699b4919837a48baec9c2f003",
     "tests/lasso/LinuxHost.swift": "795a97fa8fe09078e3866c2d30c62b8e4dc995df",
     "tests/lasso/Marks.swift": "10aecefdd233bdd5b6827ab9b9169c8879c02f43"
 }
@@ -36,6 +36,9 @@ PRODUCTION = [
     "toolbar.contract",
     "app.ts",
     "lasso.ts",
+    "Library/fileNotebook.ts",
+    "Library/NotebookOrganization.swift",
+    "Library/FilingVisit.swift",
     "app.json",
     "assets/folio-app-icon.png",
     "Storage/Sources/FolioStorage/PageStore.swift",
