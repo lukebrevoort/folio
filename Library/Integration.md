@@ -10,12 +10,16 @@ writer refuses requests carrying a folder.
 1. **Stage the sources.** Include `Library/NotebookOrganization.swift` and
    `Library/FilingVisit.swift` beside the navigation sources in the Linux
    and app staging lists. Include `Library/fileNotebook.ts` at its relative
-   path beside the existing TypeScript bridge. Use the original locked
-   Library root for a single organization instance. Never make one per PDF.
+   path beside the existing TypeScript bridge. Register the existing
+   `PDFLibrary` as a `FilingCatalog` in the PDF-capable composition target
+   (the isolated test currently supplies this conformance). Create one
+   `FilingVisit.Binding(books)` at catalog construction. It derives storage
+   exclusively from `books.ordinary.writer.paperDirectory` and retains the
+   same catalog. Never pass the active PDF or an arbitrary directory.
 2. **Bind a visit.** In `WriterNavigation`, retain an optional `FilingVisit`
    alongside the current Library shelf and its exact source page. On a
-   settled return or recovery entry construct it with the existing owner,
-   actual catalog, original source and fresh visit. Publish its shelf only
+   settled return or recovery entry construct it with the binding, existing
+   navigation owner, original source and fresh visit. Publish its shelf only
    after reading succeeds. A bad layout keeps the original flat catalog
    readable with an explicit warning and filing disabled. Never reset it.
    Expose a filing capability only while that visit is live, settled,

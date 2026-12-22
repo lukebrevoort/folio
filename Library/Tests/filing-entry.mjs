@@ -1,12 +1,15 @@
 // The normal and live cases always use the unmodified owner response.
 // Only the explicitly labelled projection case reads a separate shelf.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export async function exercise(mode, host) {
   const {page, get, send, state, mounted, shelf, requests, inventory, capture, out} = host;
   const record = join(out,'books.json');
+  const layout = join(out,'store','folio-library-layout.plist');
+  const sidecar = () => existsSync(layout) ? readFileSync(layout) : null;
+  const priorLayout = sidecar();
   const drawing = async value => assert.deepEqual(await send({fixture:'inspect'}),{drawing:[value],input:true});
   const expect = async book => {
     const saved = await mounted();
@@ -40,7 +43,13 @@ export async function exercise(mode, host) {
   }
   const {books,files} = JSON.parse(readFileSync(record));
   const [,a,b] = books;
-  const unchanged = () => assert.deepEqual(inventory(),files);
+  const unchanged = () => {
+    assert.deepEqual(inventory(),files);
+    if (mode !== 'live') {
+      assert(priorLayout?.length);
+      assert.deepEqual(sidecar(),priorLayout);
+    }
+  };
   await expect(b);
   const raw = await shelf();
   assert.equal(raw.recent,b.id);
@@ -49,6 +58,7 @@ export async function exercise(mode, host) {
     assert.equal(await get('library-name-'+a.id).innerText(),'Lecture');
     assert.equal(await get('library-name-'+b.id).innerText(),'Lecture (2)');
     assert.equal(await get('library-folder-heading').count(),0);
+    await capture('actual-cold');
     await get('library-continue').click();
     await expect(b);
     unchanged();
@@ -104,6 +114,7 @@ export async function exercise(mode, host) {
     assert.equal(current.recent,book.id);
     const kept=m=>Object.fromEntries(Object.entries(m).filter(([p])=>!p.endsWith('/folio-pdfs/library.plist')));
     assert.deepEqual(kept(inventory()),kept(files));
+    assert.deepEqual(sidecar(),priorLayout);
   };
   const locate=(s,title)=>s.items.find(x=>x.kind==='folder' && x.title===title)?.id;
   const inside=async folder=>{
@@ -121,6 +132,7 @@ export async function exercise(mode, host) {
   };
   if (mode==='live') {
     if (!(await get('library-edit-'+a.id).count())) {
+      assert.deepEqual(sidecar(),priorLayout);
       console.log('HOLD primary app has no owner-enabled notebook edit control');
       process.exitCode=2;
       return;
@@ -156,8 +168,11 @@ export async function exercise(mode, host) {
       const event=requests.findLast(r=>r.op==='fileNotebook');
       assert.deepEqual(event,{op:'fileNotebook',visit:prior.visit,book:book.id,page:book.page,
         folder:origin??'',title,destination:to,value:folder});
+      const committed=sidecar();
+      assert(committed?.length);
       assert.equal((await send(event)).ok,false);
       assert.deepEqual((await state()).shelf,current);
+      assert.deepEqual(sidecar(),committed);
       unchanged();
       return destination;
     };
@@ -166,15 +181,18 @@ export async function exercise(mode, host) {
     await cancel(a);
     assert.deepEqual((await state()).shelf,raw);
     assert.equal(requests.filter(r=>r.op==='fileNotebook').length,0);
+    assert.deepEqual(sidecar(),priorLayout);
     const studio=await edit(a,'Dynamics','new','Studio');
     const field=await edit(b,'Dynamics','new','Field');
     assert(studio && field && studio!==field);
     await edit(books[0],'Field notes','folder',studio);
     await inside(studio);
+    const beforeConflict=sidecar();
     await start(a);
     await get('library-to-'+field).click();
     assert(await get('library-edit-save').isDisabled());
     await cancel(a);
+    assert.deepEqual(sidecar(),beforeConflict);
     await edit(books[0],'Field notes','folder',field);
     await back(studio);
     await inside(field);

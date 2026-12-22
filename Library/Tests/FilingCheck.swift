@@ -1,5 +1,9 @@
 import Foundation
 
+// Owner registration for this test target only. PDFLibrary already
+// exposes its original locked writer and its active writer separately.
+extension PDFLibrary: FilingCatalog {}
+
 /// The catalog, writer lock, archive, and navigation are production code.
 /// One direct call can file a book on the currently displayed flat visit.
 /// A second call must fail until the real owner installs the rotated visit.
@@ -21,7 +25,8 @@ private struct FilingCheck {
         precondition(raw.items.count == 3 && raw.recent == source.book && raw.items[2].id == source.book)
         let ordinary = raw.items[0], a = raw.items[1], b = raw.items[2]
         precondition(a.pageIDs.count == 2 && b.pageIDs.count == 2 && source.pageID == b.pageIDs[1])
-        let owner = try FilingVisit(storage, owner: nav, catalog: catalog, source: source, visit: raw.visit)
+        let binding = FilingVisit.Binding(catalog)
+        let owner = try FilingVisit(binding, owner: nav, source: source, visit: raw.visit)
         var view = try storage.read(raw)
         func admission() -> Bool {
             !nav.routes.busy && !nav.routes.needsRecovery && nav.committedLocation == .library(raw) &&
@@ -62,6 +67,14 @@ private struct FilingCheck {
         }
         if CommandLine.arguments[2] == "seed" {
             precondition(raw == view.shelf && !FileManager.default.fileExists(atPath: file.path))
+            let otherRoot = FileManager.default.temporaryDirectory.appendingPathComponent("unrelated-\(UUID())")
+            try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: false)
+            let otherCatalog = try await PDFLibrary(root: otherRoot, blank: Data(), reader: testReader,
+                                                   decode: { _ in }, prepare: { PDFUnderlay($0) })
+            let other = FilingVisit.Binding(otherCatalog)
+            let wrong = try? FilingVisit(other, owner: nav, source: otherCatalog.current.savedPage!, visit: raw.visit)
+            precondition(wrong == nil)
+            precondition(catalog.current.writer !== catalog.ordinary.writer)
             let first = command(a,"Dynamics","new","Studio")
             for key in first.keys { refused(first.filter { $0.key != key }) }
             for (key,value) in [("folder","invalid"), ("book",b.id.uuidString), ("visit",UUID().uuidString),
@@ -85,6 +98,11 @@ private struct FilingCheck {
             precondition(lost == nil && calls == 2 && !FileManager.default.fileExists(atPath: file.path))
             let changed = try owner.filing(request, admitted: admission)
             precondition(changed.shelf.visit != raw.visit && changed.shelf.positions == raw.positions)
+            for wrongRoot in [otherRoot,catalog.current.writer.paperDirectory] {
+                precondition(!FileManager.default.fileExists(atPath: wrongRoot.appendingPathComponent(file.lastPathComponent).path))
+            }
+            precondition(FileManager.default.fileExists(atPath: file.path))
+            print("PASS bound to the locked ordinary writer, unrelated root and active PDF directory untouched")
             view = try storage.read(catalog.shelf(visit: changed.shelf.visit))
             precondition(view.shelf == changed.shelf)
             let studio = folder("Studio")

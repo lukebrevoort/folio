@@ -15,7 +15,7 @@ const root = join(out, 'store');
 assert.equal(readFileSync(join(root, '.synthetic-test')).length, 0);
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const inventory = () => Object.fromEntries(readdirSync(root, {recursive:true,withFileTypes:true})
-  .filter(f => f.isFile() && f.name !== 'folio-library-layout.plist')
+  .filter(f => f.isFile() && join(f.parentPath,f.name) !== join(root,'folio-library-layout.plist'))
   .map(f => [join(f.parentPath, f.name), hash(join(f.parentPath, f.name))]));
 const browser = await chromium.launch({executablePath:process.env.CHROME});
 const child = spawn(writer, [root], {stdio:['pipe','pipe','inherit']});

@@ -1,10 +1,30 @@
 import Foundation
 
+/// The original notebook holds the lock for the whole Library. The currently
+/// active PDF writer may have a different directory. Never use that directory.
+@MainActor
+protocol FilingCatalog: NotebookCatalog {
+    var ordinary: OriginalPageTurns { get }
+}
+
 /// Owned by WriterNavigation for one settled Library visit. This value does
 /// not open notebooks or enqueue work. The writer remains the sole authority.
 @MainActor
 struct FilingVisit {
     typealias Organization = NotebookOrganization
+
+    /// Capture the actual catalog and its organization together once. Neither
+    /// a UI command nor the visit initializer can supply a directory.
+    @MainActor
+    struct Binding {
+        fileprivate let catalog: any FilingCatalog
+        fileprivate let organization: Organization
+
+        init(_ catalog: any FilingCatalog) {
+            self.catalog = catalog
+            organization = Organization(root: catalog.ordinary.writer.paperDirectory)
+        }
+    }
 
     /// The only root spelling is an explicit empty string. A title is never
     /// a source/destination identifier. "new" alone accepts a folder name.
@@ -45,14 +65,14 @@ struct FilingVisit {
     private let snapshot: Organization.Snapshot
     var shelf: SavedShelf { snapshot.shelf }
 
-    init(_ organization: Organization, owner: WriterNavigation, catalog: any NotebookCatalog,
-         source: NotebookRoutes.Page, visit: UUID) throws {
+    init(_ binding: Binding, owner: WriterNavigation, source: NotebookRoutes.Page, visit: UUID) throws {
+        let catalog = binding.catalog
         guard source.valid, source == catalog.current.savedPage, owner.writer === catalog.current.writer,
               !Task.isCancelled else {
             throw Organization.Failure.stale
         }
         self.owner = owner
-        self.organization = organization
+        organization = binding.organization
         self.catalog = catalog
         self.source = source
         snapshot = try organization.read(catalog.shelf(visit: visit))

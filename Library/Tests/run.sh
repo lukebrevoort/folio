@@ -59,7 +59,9 @@ bun test Library/Tests/filing-bridge.test.mjs
 status=0
 "${entry[@]}" '' live | tee -a "$out/checks.log" || status=$?
 if [[ "$status" == 0 ]]; then
+    sha256sum "$out/store/folio-library-layout.plist" > "$out/sidecar.sha256"
     "${entry[@]}" '' live-cold | tee -a "$out/checks.log"
+    sha256sum -c "$out/sidecar.sha256" | tee -a "$out/checks.log"
 elif [[ "$status" == 2 ]] && grep -q '^HOLD primary app has no owner-enabled' "$out/checks.log"; then
     # Separate process. The model cannot make the live case pass.
     test ! -e "$out/store/folio-library-layout.plist"
@@ -67,8 +69,13 @@ elif [[ "$status" == 2 ]] && grep -q '^HOLD primary app has no owner-enabled' "$
         "$out/host/PageStore.swift" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
         Navigation/*.swift PDF/*.swift PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Library/*.swift \
         Library/{NotebookOrganization,FilingVisit}.swift Library/Tests/FilingCheck.swift -o "$out/filing"
-    for phase in seed cold; do "$out/filing" "$out/store" "$phase" | tee -a "$out/checks.log"; done
-    for phase in raw projected; do "${entry[@]}" '' "$phase" | tee -a "$out/checks.log"; done
+    "$out/filing" "$out/store" seed | tee -a "$out/checks.log"
+    sha256sum "$out/store/folio-library-layout.plist" > "$out/sidecar.sha256"
+    "$out/filing" "$out/store" cold | tee -a "$out/checks.log"
+    for phase in raw projected; do
+        "${entry[@]}" '' "$phase" | tee -a "$out/checks.log"
+        sha256sum -c "$out/sidecar.sha256" | tee -a "$out/checks.log"
+    done
 else
     exit "$status"
 fi
