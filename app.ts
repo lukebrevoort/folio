@@ -9,6 +9,7 @@ const offline = (error: string): Result<'writingState'> => ({
   selection: unavailableSelection,
   inLibrary: false,
   canFile: false,
+  thumbnailSession: '',
   swipeAvailable: false,
   fixedPages: false,
   paperArea: {left: 0, top: 0, width: 0, height: 0},

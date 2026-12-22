@@ -5,9 +5,17 @@ import UIKit
 
 final class FolioInkModule: ExactModule {
     override class var views: [String: ExactNativeFactory] {
-        ["folio-ink": ExactNativeFactory(for: FolioInkModule.self) { module, props, events in
+        let ink = ExactNativeFactory(for: FolioInkModule.self) { module, props, events in
             try FolioInk(module: module, props: props, events: events)
-        }]
+        }
+        #if canImport(UIKit) && canImport(PDFKit)
+        let preview = ExactNativeFactory(for: FolioInkModule.self) { module, props, events in
+            OrganizerTile(props: props, events: events) { [weak module] in module?.currentPreviews() }
+        }
+        return ["folio-ink": ink, "folio-thumbnail": preview]
+        #else
+        return ["folio-ink": ink]
+        #endif
     }
 
     #if canImport(PDFKit)
@@ -27,9 +35,54 @@ final class FolioInkModule: ExactModule {
     // second archive or history. It also fences a retired Pen-only canvas.
     @MainActor fileprivate var lassoEdits = [UUID: InkPages.Edit]()
 
+    #if canImport(UIKit) && canImport(PDFKit)
+    @MainActor private var previews: OrganizerPresentation?
+
+    @MainActor
+    private func currentPreviews() -> OrganizerPresentation? {
+        guard let previews, let notebook, let surface, surface.canvasMounted,
+              previews.book.writer === notebook, previews.paper == surface.bounds.size,
+              owns(book: previews.source.book, visit: previews.source.session),
+              notebook.active == previews.source.pageID,
+              let page = notebook.pages.snapshot(for: previews.source.pageID),
+              !page.pending, page.revision == previews.source.revision else { return nil }
+        return previews
+    }
+
+    @MainActor
+    private func previewStamp() -> String {
+        if let current = currentPreviews() { return current.stamp }
+        retirePreviews()
+        guard !closed, inputLocks == 0, let library, let navigation, !navigation.routes.busy,
+              let surface, surface.canvasMounted, case .page(let source)? = navigation.committedLocation,
+              navigation.writer === notebook, library.current.writer === notebook,
+              owns(book: source.book, visit: source.session) else { return "" }
+        previews = OrganizerPresentation(source: source, paper: surface.bounds.size, library: library)
+        return previews?.stamp ?? ""
+    }
+    #endif
+
+    @MainActor
+    private func retirePreviews() {
+        #if canImport(UIKit) && canImport(PDFKit)
+        previews?.retire()
+        previews = nil
+        #endif
+    }
+
+    @MainActor
+    fileprivate func paperResized(_ sender: InkSurface) {
+        #if canImport(UIKit) && canImport(PDFKit)
+        guard surface === sender, let previews, previews.paper != sender.bounds.size else { return }
+        retirePreviews()
+        canvasChanged()
+        #endif
+    }
+
     @MainActor
     fileprivate func attach(_ surface: InkSurface) {
         guard self.surface !== surface else { return }
+        retirePreviews()
         navigation?.routes.interrupt()
         let captured = self.surface?.retire() == true
         lasso?.retire()
@@ -42,6 +95,7 @@ final class FolioInkModule: ExactModule {
     @MainActor
     fileprivate func detach(_ surface: InkSurface) {
         if self.surface === surface {
+            retirePreviews()
             navigation?.routes.interrupt()
             lasso?.retire()
             self.surface = nil
@@ -202,6 +256,11 @@ final class FolioInkModule: ExactModule {
         state["paperArea"] = ["left": Double(area.minX), "top": Double(area.minY),
                               "width": Double(area.width), "height": Double(area.height)]
         state["selection"] = frame.reply
+        #if canImport(UIKit) && canImport(PDFKit)
+        state["thumbnailSession"] = previewStamp()
+        #else
+        state["thumbnailSession"] = ""
+        #endif
         state["canFile"] = false
         #if canImport(PDFKit)
         if let visit = navigation.filingVisit, let book = notebook, filingIdle(navigation, book, locks: 0) {
@@ -389,6 +448,7 @@ final class FolioInkModule: ExactModule {
     override func destroy() {
         MainActor.assumeIsolated {
             closed = true
+            retirePreviews()
             #if canImport(PDFKit)
             picker?.cancel()
             #endif
@@ -508,6 +568,7 @@ final class FolioInkModule: ExactModule {
     fileprivate func edited(_ archive: Data, pageID: UUID, erase: InkPages.Erase?) {
         guard let notebook, let edit = notebook.pages.replace(archive, on: pageID, erase: erase) else { return }
         navigation?.routes.interrupt()
+        retirePreviews()
         // Stage callback bytes immediately, even if a prior operation is suspended on disk.
         enqueue { [self] _ in
             try? await persist(edit, in: notebook)
@@ -539,6 +600,9 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func changed() {
+        #if canImport(UIKit) && canImport(PDFKit)
+        if previews != nil && currentPreviews() == nil { retirePreviews() }
+        #endif
         if !closed { context.changed("writing") }
     }
 }
@@ -950,6 +1014,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         #endif
         if paperBounds != bounds {
             paperBounds = bounds
+            module.paperResized(self)
             module.interruptTurn(self)
         }
         reportMountIfChanged()
