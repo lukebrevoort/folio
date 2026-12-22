@@ -36,10 +36,41 @@ struct NotebookOrganization {
             let title: String?
             let folder: UUID?
         }
-        let version: Int
         var generation: UUID?
-        var folders: [Folder]
-        var books: [UUID: Placement]
+        var folders = [Folder]()
+        var books = [UUID: Placement]()
+
+        private enum Keys: String, CodingKey { case version, generation, folders, books }
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Keys.self)
+            guard try fields.decode(Int.self, forKey: .version) == 1 else { throw Failure.invalid }
+            generation = try fields.decode(UUID.self, forKey: .generation)
+            folders = try fields.decode([Folder].self, forKey: .folders)
+            // v1 stores alternating UUIDs and placements. Decoding straight
+            // into a Dictionary silently drops all but the last duplicate.
+            var entries = try fields.nestedUnkeyedContainer(forKey: .books)
+            while !entries.isAtEnd {
+                let id = try entries.decode(UUID.self)
+                guard books[id] == nil else { throw Failure.invalid }
+                books[id] = try entries.decode(Placement.self)
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            guard let generation else { throw Failure.invalid }
+            var fields = encoder.container(keyedBy: Keys.self)
+            try fields.encode(1, forKey: .version)
+            try fields.encode(generation, forKey: .generation)
+            try fields.encode(folders, forKey: .folders)
+            var entries = fields.nestedUnkeyedContainer(forKey: .books)
+            for (id, placement) in books {
+                try entries.encode(id)
+                try entries.encode(placement)
+            }
+        }
     }
 
     private let owner = UUID()
@@ -55,11 +86,10 @@ struct NotebookOrganization {
         let data: Data
         do { data = try Data(contentsOf: file) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return try project(catalog, Layout(version: 1, generation: nil, folders: [], books: [:]))
+            return try project(catalog, Layout())
         }
         guard data.count <= maxBytes else { throw Failure.invalid }
         let layout = try PropertyListDecoder().decode(Layout.self, from: data)
-        guard layout.generation != nil else { throw Failure.invalid }
         return try project(catalog, layout)
     }
 
@@ -72,7 +102,7 @@ struct NotebookOrganization {
 
     private func project(_ catalog: SavedShelf, _ layout: Layout) throws -> Snapshot {
         // v1 decorates the flat catalog only. Never flatten a future native tree.
-        guard layout.version == 1, catalog.isValid,
+        guard catalog.isValid,
               catalog.items.allSatisfy({ $0.kind == .notebook && $0.parentID == nil }) else {
             throw Failure.invalid
         }

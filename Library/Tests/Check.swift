@@ -24,6 +24,31 @@ struct Check {
         let position = catalog.positions.first { $0.notebookID == recent }!
         let file = root.appendingPathComponent("folio-library-layout.plist")
 
+        // An unrelated rename must not silently discard either entry for a
+        // book without a saved position. Compare UUIDs across letter case.
+        let damaged = FileManager.default.temporaryDirectory.appendingPathComponent("folio-duplicate-\(UUID())")
+        try FileManager.default.createDirectory(at: damaged, withIntermediateDirectories: false)
+        let duplicateStore = Layout(root: damaged)
+        let duplicateFile = damaged.appendingPathComponent(file.lastPathComponent)
+        let partial = SavedShelf(visit: catalog.visit, items: catalog.items,
+                                 positions: catalog.positions.filter { $0.notebookID != other }, recent: recent)
+        let rename = Layout.Edit(visit: partial.visit, book: original, from: nil, title: "Renamed", destination: .root)
+        let generation = UUID().uuidString
+        func encode(_ books: [Any]) throws -> Data {
+            let plist: [String: Any] = ["version": 1, "generation": generation, "folders": [], "books": books]
+            return try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        }
+        try encode([other.uuidString, ["title": "Conflicting"]]).write(to: duplicateFile)
+        let held = try duplicateStore.read(partial)
+        for key in [other.uuidString, other.uuidString.lowercased()] {
+            let bytes = try encode([other.uuidString, ["title": "Original"], key, ["title": "Conflicting"]])
+            try bytes.write(to: duplicateFile)
+            if (try? duplicateStore.read(partial)) != nil { fatalError("Ambiguous book placement accepted") }
+            if (try? duplicateStore.apply(rename, to: held) { partial }) != nil { fatalError("Damaged layout edited") }
+            precondition((try? Data(contentsOf: duplicateFile)) == bytes)
+        }
+        print("PASS repeated notebook IDs refused on read and edit, bytes unchanged")
+
         func refused(_ test: () throws -> Void) {
             let before = try? Data(contentsOf: file)
             do {
