@@ -18,10 +18,12 @@ export function setProps(handle, json) {
   if (!handle.number) return ink.setProps(handle, json);
   const stamp = ++handle.generation;
   handle.root.replaceChildren();
-  window.folioFixture({fixture:'tile', number:handle.number, props:JSON.parse(json)}).then(reply=>{
+  const props=JSON.parse(json);
+  window.folioFixture({fixture:'tile', number:handle.number, props}).then(reply=>{
     if (stamp !== handle.generation || !reply.png) return;
     const image = document.createElement('img');
     image.alt = '';
+    image.dataset.presentation = props.presentation;
     image.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;pointer-events:none';
     image.src = 'data:image/png;base64,'+reply.png;
     handle.root.replaceChildren(image);

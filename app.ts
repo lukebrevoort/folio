@@ -10,6 +10,9 @@ const offline = (error: string): Result<'writingState'> => ({
   inLibrary: false,
   canFile: false,
   thumbnailSession: '',
+  paperStyle: '',
+  paperTicket: '',
+  paperChoosing: false,
   swipeAvailable: false,
   fixedPages: false,
   paperArea: {left: 0, top: 0, width: 0, height: 0},
@@ -50,6 +53,24 @@ export const sources: Sources = {
       // Never expose a picker path, title or provider diagnostic in an error.
     }
     return refused;
+  },
+  async changePaper(args, _store, _storage, native) {
+    const [action, ticket, page, book, visit, revision] = args;
+    const denied = { ok: false, error: 'Paper could not be changed. Reopen Pages and try again.' };
+    if (!native?.available || args.length !== 6 ||
+        !['begin', 'cancel', 'blank', 'ruled', 'grid', 'dot'].includes(action) ||
+        !uuid(ticket) || !uuid(page) || !uuid(book) || !uuid(visit) || !version(revision)) return denied;
+    const request = { op: 'paper', action, ticket, page, book, visit, revision, source: page, folder: '' };
+    try {
+      const reply = await native.later({ ...request });
+      const receipt = reply.receipt;
+      if (reply.ok !== true || reply.error !== '' || !receipt || typeof receipt !== 'object' ||
+          Array.isArray(receipt) || Object.keys(receipt).length !== Object.keys(request).length ||
+          !Object.entries(request).every(([k,v]) => (receipt as Record<string, unknown>)[k] === v)) return denied;
+      return { ok: true, error: '' };
+    } catch {
+      return denied;
+    }
   },
   async stepHistory(args, _store, _storage, native) {
     const [op, page, book, visit, revision, ticket] = args;

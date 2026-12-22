@@ -37,6 +37,45 @@ final class FolioInkModule: ExactModule {
 
     #if canImport(UIKit) && canImport(PDFKit)
     @MainActor private var previews: OrganizerPresentation?
+    @MainActor private var sheets: PaperChoices?
+
+    @MainActor
+    fileprivate func dismissPaper(_ sender: InkSurface, departing: Bool = false) {
+        guard surface === sender, let sheets else { return }
+        let open = sheets.isChoosing
+        if departing { sheets.retire() } else if open { sheets.cancel() }
+        if open { canvasChanged() }
+    }
+
+    @MainActor
+    private func changePaper(_ packet: [String: Any], reply: ExactReply) {
+        let refused: [String: Any] = ["ok": false, "error": "Paper could not be changed."]
+        guard let fields = packet as? [String: String], fields.count == 9,
+              let action = fields["action"], let token = fields["ticket"],
+              let command = WriterCommand(packet), let navigation, let sheets,
+              let owner = surface, let view = owner.underlay else { return reply.send(refused) }
+        func admitted(_ locks: Int) -> Bool {
+            guard !closed, inputLocks == locks, savingPage == nil, !lassoBusy,
+                  self.navigation === navigation, navigation.accepts(command),
+                  self.surface === owner, owner.underlay === view, owner.canChoosePaper,
+                  case .page(let page)? = navigation.committedLocation else { return false }
+            return sheets.accepts(token, action: action, view: view, page: page)
+        }
+        guard admitted(0) else { return reply.send(refused) }
+        navigation.routes.interrupt()
+        lockInput()
+        enqueue { [self] session in
+            defer { unlockInput(); changed() }
+            guard !Task.isCancelled, (try? session.get()) === navigation.writer,
+                  admitted(1) else { return reply.send(refused) }
+            do {
+                try sheets.choose(action, on: view)
+                reply.send(["ok": true, "error": "", "receipt": fields])
+            } catch {
+                reply.send(refused)
+            }
+        }
+    }
 
     @MainActor
     private func currentPreviews() -> OrganizerPresentation? {
@@ -163,6 +202,9 @@ final class FolioInkModule: ExactModule {
                     library = books
                     #endif
                     navigation = owner
+                    #if canImport(UIKit) && canImport(PDFKit)
+                    sheets = PaperChoices(owner)
+                    #endif
                     activate(owner.writer)
                 }
                 if let notebook { await operation(.success(notebook)) }
@@ -256,8 +298,15 @@ final class FolioInkModule: ExactModule {
         state["paperArea"] = ["left": Double(area.minX), "top": Double(area.minY),
                               "width": Double(area.width), "height": Double(area.height)]
         state["selection"] = frame.reply
+        state["paperStyle"] = ""
+        state["paperTicket"] = ""
+        state["paperChoosing"] = false
         #if canImport(UIKit) && canImport(PDFKit)
         state["thumbnailSession"] = previewStamp()
+        if !closed, inputLocks == 0, let surface, surface.canvasMounted, let view = surface.underlay,
+           case .page(let page)? = navigation.committedLocation {
+            sheets?.present(view, page: page, state: &state)
+        }
         #else
         state["thumbnailSession"] = ""
         #endif
@@ -359,6 +408,11 @@ final class FolioInkModule: ExactModule {
             }
             #endif
             if request["op"] as? String == "fingerInput" {
+                #if canImport(UIKit) && canImport(PDFKit)
+                guard sheets?.isChoosing != true else {
+                    return reply.send(["ok": false, "error": "Close the paper picker first."])
+                }
+                #endif
                 // Main-actor only, no queue hop, no paint, capture or save.
                 guard !closed, inputLocks == 0, savingPage == nil, let navigation,
                       let command = WriterCommand(request), navigation.accepts(command),
@@ -378,6 +432,12 @@ final class FolioInkModule: ExactModule {
                 reply.send(["ok": false, "error": "Tap Draw before using the writing tools."])
                 return
             }
+            #if canImport(UIKit) && canImport(PDFKit)
+            if request["op"] as? String == "paper" {
+                changePaper(request, reply: reply)
+                return
+            }
+            #endif
             if request["op"] as? String == "lasso" {
                 dispatchLasso(request, reply: reply)
                 return
@@ -448,6 +508,9 @@ final class FolioInkModule: ExactModule {
     override func destroy() {
         MainActor.assumeIsolated {
             closed = true
+            #if canImport(UIKit) && canImport(PDFKit)
+            sheets?.retire()
+            #endif
             retirePreviews()
             #if canImport(PDFKit)
             picker?.cancel()
@@ -569,6 +632,9 @@ final class FolioInkModule: ExactModule {
         guard let notebook, let edit = notebook.pages.replace(archive, on: pageID, erase: erase) else { return }
         navigation?.routes.interrupt()
         retirePreviews()
+        #if canImport(UIKit) && canImport(PDFKit)
+        sheets?.cancel()
+        #endif
         // Stage callback bytes immediately, even if a prior operation is suspended on disk.
         enqueue { [self] _ in
             try? await persist(edit, in: notebook)
@@ -725,6 +791,14 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var canvas: PKCanvasView?
     #if canImport(UIKit) && canImport(PDFKit)
     private var paper: PDFPaper?
+    fileprivate private(set) var underlay: NotebookUnderlay?
+
+    var canChoosePaper: Bool {
+        guard let canvas, canvasMounted, allowsTransition, drawingContactIdle,
+              !canvas.isDragging, !canvas.isZooming, !canvas.isZoomBouncing, !canvas.isDecelerating,
+              fingerMode != "swipe", !(canvas.tool is PKLassoTool) else { return false }
+        return canvas.gestureRecognizers?.compactMap { $0 as? DirectTurn }.contains { $0.tracking } != true
+    }
     #endif
     var paperArea: CGRect {
         #if canImport(UIKit) && canImport(PDFKit)
@@ -866,6 +940,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if scrollView === canvas {
             #if canImport(UIKit) && canImport(PDFKit)
             paper?.moved()
+            underlay?.setNeedsDisplay()
             #endif
             module.interruptTurn(self)
             reportMountIfChanged()
@@ -876,6 +951,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if scrollView === canvas {
             #if canImport(UIKit) && canImport(PDFKit)
             paper?.moved()
+            underlay?.setNeedsDisplay()
             #endif
             module.interruptTurn(self)
             reportMountIfChanged()
@@ -1011,6 +1087,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         super.layoutSubviews()
         #if canImport(UIKit) && canImport(PDFKit)
         paper?.resize(to: bounds)
+        underlay?.frame = bounds
         #endif
         if paperBounds != bounds {
             paperBounds = bounds
@@ -1217,6 +1294,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         #if canImport(UIKit) && canImport(PDFKit)
         paper?.detach()
         paper = nil
+        if let underlay {
+            module.dismissPaper(self, departing: true)
+            underlay.removeFromSuperview()
+            self.underlay = nil
+        }
         #endif
         history.removeAll()
         previewTurn = nil
@@ -1278,6 +1360,10 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             } else {
                 module.canvasChanged()
             }
+        } else if let book, let visit {
+            let view = NotebookUnderlay(canvas: next, book: book, visit: visit, page: pageID)
+            underlay = view
+            addSubview(view)
         }
         #endif
         next.delegate = self
@@ -1299,6 +1385,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         eraseStart = nil
         module.interruptTurn(self)
         usingTool = true
+        #if canImport(UIKit) && canImport(PDFKit)
+        if underlay != nil { module.dismissPaper(self) }
+        #endif
         // Begin itself may arrive after replacement or while input is locked.
         if erasing {
             guard !retired, canvasView.isUserInteractionEnabled, let pageID else {

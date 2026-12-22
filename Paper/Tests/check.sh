@@ -10,7 +10,7 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 for mode in -Onone -O; do
   "${SWIFTC:-swiftc}" -swift-version 5 -warnings-as-errors "$mode" -module-cache-path "$scratch/modules" \
-    "$store" modules/apple/{InkPages,InkNotebook}.swift Navigation/*.swift Viewport/*.swift \
+    "$store" modules/apple/{InkPages,InkNotebook}.swift Navigation/*.swift Viewport/*.swift Library/{NotebookOrganization,FilingVisit}.swift \
     Paper/*.swift Paper/Tests/Check.swift -o "$scratch/check"
   echo "$mode"
   "$scratch/check" write "$scratch/$mode"
