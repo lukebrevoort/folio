@@ -31,11 +31,15 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   const written = await geometry(4,original);
   check(written.visit === start.visit, 'Continue to Page 2 then four synthetic marks in the same visit, matching archive');
   const pristine = file(id);
+  // The two Linux input policies share the journey. Exercise both a fitted
+  // sheet and a zoomed, panned sheet with the same document coordinates.
+  const zoomed = !chooseSwipe;
+  if (zoomed) await c.send({fixture:'viewport', zoom:2, x:100, y:80});
   await c.get('lasso').click();
   await c.get('lasso-input').waitFor();
   const {x,y} = await c.get('lasso-input').boundingBox();
   const mouse = c.page.mouse;
-  const point = (a,b) => mouse.move(x+a,y+b);
+  const point = (a,b) => zoomed ? mouse.move(x+2*a-100,y+2*b-80) : mouse.move(x+a,y+b);
   const press = async (a,b) => { await point(a,b); await mouse.down(); };
   const selectable = await c.wait(s=>s.selection.ticket, 'no live Lasso');
   assert.ok(await c.get('lasso-cut').isDisabled(), 'Cut available without a selection');
@@ -64,7 +68,7 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   assert.equal((await c.get('lasso-count').innerText()).trim(),'2 selected');
   const selected = await c.wait(s => s.selection.count===2, 'wrong selection');
   assert.equal(selected.selection.left,92);
-  assert.equal(selected.selection.top,92);
+  assert.equal(selected.selection.top,zoomed ? 112 : 92);
   assert.deepEqual(file(id),pristine);
   await c.image('lasso-selected');
   await press(103,103);
@@ -80,8 +84,8 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   await c.image('lasso-drag');
   await mouse.up();
   const after = await geometry(5, moved);
-  assert.equal(after.selection.left,192);
-  assert.equal(after.selection.top,137);
+  assert.equal(after.selection.left,zoomed ? 292 : 192);
+  assert.equal(after.selection.top,zoomed ? 202 : 137);
   const move = recorded.findLast(r=>r.sent.action==='move' && r.reply.ok).sent;
   assert.equal(move.visit,start.visit);
   assert.equal(move.ticket,selected.selection.ticket);
@@ -92,6 +96,17 @@ export async function combined({ current, first, gesture, mark, resume, file, on
   await c.wait(s=>s.selection.canPaste, 'no local clipboard');
   await geometry(5,moved);
   assert.deepEqual(file(id),beforeCopy);
+  if (zoomed) {
+    const old = (await c.state()).selection;
+    assert.equal(old.count, 2);
+    await c.send({fixture:'viewport', zoom:1, x:0, y:0});
+    const fresh = await c.wait(s => s.selection.ticket && s.selection.ticket !== old.ticket, 'viewport retained old ticket');
+    assert.equal(fresh.selection.count, 0);
+    assert.ok(fresh.selection.canPaste);
+    assert.equal((await c.send({...packet, action:'cut', path:'', revision:'5', ticket:old.ticket})).ok, false);
+    await geometry(5,moved);
+    check(file(id).equals(beforeCopy), '2× drag moved document points once, fit invalidated Cut and retained the copy');
+  }
   await c.get('lasso-paste').click();
   await geometry(6,pasted);
   await c.image('lasso-pasted');

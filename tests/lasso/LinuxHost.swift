@@ -118,6 +118,8 @@ typealias PencilLasso = InkLasso<Marks>
     func canvasViewDrawingDidChange(_ view: PKCanvasView)
 }
 @MainActor class UIScrollView: UIView {
+    var minimumZoomScale: CGFloat = 1, maximumZoomScale: CGFloat = 1
+    var bounces = true, bouncesZoom = true
     var contentSize = CGSize.zero, adjustedContentInset = CGPoint.zero
     var isZooming = false, isZoomBouncing = false, isDecelerating = false, isDragging = false
     #if NAVIGATION_TEST

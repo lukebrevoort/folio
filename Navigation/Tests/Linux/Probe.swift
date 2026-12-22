@@ -96,6 +96,28 @@
             g.touchesEnded([touch], with: event)
             g.reset()
             finger = nil
+        case "viewport":
+            guard let canvas, let owner = instance?.view as? InkSurface else { return ["ok": false] }
+            // Supply scroll view samples only. The writer owns limits, input
+            // arbitration and the mapping between screen and document points.
+            if let zoom = request["zoom"] as? Double {
+                // Use the canvas minimum directly, including fractional PDF fits.
+                let scale = canvas.minimumZoomScale * zoom
+                let factor = scale / canvas.zoomScale
+                canvas.contentSize = CGSize(width: canvas.contentSize.width * factor,
+                                            height: canvas.contentSize.height * factor)
+                canvas.zoomScale = scale
+                owner.scrollViewDidZoom(canvas)
+            }
+            if let x = request["x"] as? Double, let y = request["y"] as? Double {
+                canvas.contentOffset = CGPoint(x: x, y: y)
+                canvas.bounds.origin = canvas.contentOffset
+                owner.scrollViewDidScroll(canvas)
+            }
+            return ["min": Double(canvas.minimumZoomScale), "max": Double(canvas.maximumZoomScale),
+                    "scale": Double(canvas.zoomScale),
+                    "offset": [Double(canvas.contentOffset.x), Double(canvas.contentOffset.y)],
+                    "extent": [Double(canvas.contentSize.width), Double(canvas.contentSize.height)]]
         case "geometry":
             guard let canvas, let id = request["page"] as? String,
                   let page = UUID(uuidString: id), currentProps["pageId"] == id else { return ["ok": false] }
@@ -122,7 +144,13 @@
             if request["immediate"] as? Bool == true { swipe(canvas, "left") }
         case "gesture":
             guard let canvas else { return ["ok": false] }
-            swipe(canvas, request["mode"] as! String)
+            let mode = request["mode"] as! String
+            swipe(canvas, mode)
+            if mode == "contactHandoff" {
+                canvas.drawingGestureRecognizer.numberOfTouches = 1
+                await module.drainFixtureQueue()
+                canvas.drawingGestureRecognizer.numberOfTouches = 0
+            }
         case "drawingPolicy":
             guard let canvas else { return ["ok": false] }
             canvas.drawingPolicy = .anyInput
@@ -141,28 +169,37 @@
     func swipe(_ canvas: PKCanvasView, _ mode: String) {
         let gesture = canvas.gestureRecognizers!.first!
         guard gesture.isEnabled else { return }
+        let size = canvas.contentSize, scale = canvas.zoomScale
         let touch = UITouch()
         let event = UIEvent(allTouches: [touch])
         if mode == "pencil" { touch.type = .pencil }
         if mode == "zoomed" { canvas.zoomScale = 2 }
         if mode == "pan" { canvas.contentSize.width = 1600 }
         if mode == "tall" { canvas.contentSize.height = 1600 }
+        // An overlapping drawing contact can precede the tool delegate.
+        let drawing = canvas.drawingGestureRecognizer
+        if mode == "contactBegin" { drawing.numberOfTouches = 1 }
         gesture.touchesBegan([touch], with: event)
+        if mode == "contactBegin" { drawing.numberOfTouches = 0 }
         touch.point.x += mode == "right" ? 100 : mode == "short" ? -20 : -100
         if mode == "multi" {
             let extra = UITouch()
             gesture.touchesBegan([extra], with: UIEvent(allTouches: [touch, extra]))
         }
-        if mode == "transient" {
-            canvas.zoomScale = 2
+        if mode == "transient" || mode == "contactMove" {
+            if mode == "transient" { canvas.zoomScale = 2 }
+            if mode == "contactMove" { drawing.numberOfTouches = 1 }
             gesture.touchesMoved([touch], with: event)
-            canvas.zoomScale = 1
+            drawing.numberOfTouches = 0
+            canvas.zoomScale = scale
         }
         if mode == "cancel" { gesture.touchesCancelled([touch], with: event) }
+        if mode == "contactEnd" { drawing.numberOfTouches = 1 }
         gesture.touchesEnded([touch], with: event)
+        if mode == "contactEnd" { drawing.numberOfTouches = 0 }
         if mode == "duplicate" { gesture.touchesEnded([touch], with: event) }
         gesture.reset()
-        canvas.zoomScale = 1
-        canvas.contentSize = .zero
+        canvas.zoomScale = scale
+        canvas.contentSize = size
     }
 }

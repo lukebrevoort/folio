@@ -98,6 +98,33 @@ def main(executable, root):
     selected.rename(root / "absent.pdf")
     records = [folder / "folio-pages" / (p["id"] + ".folio-page") for p in first["pages"]]
     a = w.mark(11, 39, 49)
+    saved = snapshot(root)
+    fit = w.send(fixture="viewport")
+    assert fit["min"] == fit["scale"] != 1 and fit["max"] >= 2 * fit["min"]
+    for phase in ("Begin", "Move", "End", "Handoff"):
+        assert w.send(fixture="gesture", mode="contact" + phase)["ok"]
+        assert w.state()["active"] == a["active"], phase
+    assert w.send(fixture="holdTurn")["ok"]
+    zoom = w.send(fixture="viewport", zoom=2, x=124, y=152)
+    assert w.state()["canvasMounted"]
+    assert w.send(fixture="viewport", zoom=1, x=0, y=0) == fit
+    assert w.state()["canvasMounted"]
+    assert w.send(fixture="releaseTurn")["ok"]
+    assert w.state()["active"] == a["active"]
+    assert w.send(fixture="viewport", zoom=2, x=124, y=152) == zoom
+    assert w.state()["canvasMounted"]
+    w.send(fixture="gesture", mode="left")
+    stationary = w.state()
+    assert all(stationary[key] == a[key] for key in ("active", "book", "visit", "revision", "pages"))
+    assert snapshot(root) == saved
+    assert w.send(fixture="viewport", zoom=1, x=0, y=0) == fit
+    assert w.state()["canvasMounted"]
+    w.send(fixture="gesture", mode="duplicate")
+    assert w.mount([])["active"] == first["pages"][1]["id"]
+    w.send(fixture="gesture", mode="right")
+    a = w.mount([11])
+    assert a["active"] == first["active"]
+    print("PASS PDF contact and pan preserve both pages and source, fresh fitted turns still work")
     assert w.action("openPage", a, first["pages"][1]["id"])
     b = w.mount([])
     assert b["book"] == a["book"] and b["active"] == a["pages"][1]["id"]
@@ -122,12 +149,16 @@ def main(executable, root):
     assert not w.resume(held, {**held["positions"][0], "pageID": b["active"]})
     assert w.resume(held, held["positions"][1])
     w.mount([22])
+    editing = w.send(fixture="viewport", zoom=2, x=124, y=152)
+    assert w.state()["canvasMounted"]
     changed = w.mark(23, 350, 260)
     assert w.action("undo", changed, ticket=changed["undoTicket"])
     assert w.send(fixture="inspect")["drawing"] == [22]
     undo = w.state()
     assert undo["canvasMounted"] and undo["redoTicket"] and not undo["error"], undo
+    assert w.send(fixture="viewport") == editing
     assert w.action("redo", undo, ticket=undo["redoTicket"])
+    assert w.state()["canvasMounted"] and w.send(fixture="viewport") == editing
     assert w.send(fixture="inspect")["drawing"] == [22, 23]
     w.stop()
     new = snapshot(root)
