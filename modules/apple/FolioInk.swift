@@ -102,7 +102,8 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
-    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation) {
+    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation, eraserModes: Bool) {
+        surface?.finishToolChangeIfIdle()
         var state = navigation.state(saving: savingPage != nil, mounted: surface?.canvasMounted == true,
                                      strokes: surface?.visibleStrokeCount ?? 0, swipe: surface?.supportsTurns == true)
         var frame = PencilLasso.Frame.unavailable
@@ -114,6 +115,12 @@ final class FolioInkModule: ExactModule {
         state["fingerMode"] = surface?.fingerMode ?? ""
         let idle = !closed && !lassoBusy && inputLocks == 0 && savingPage == nil && !navigation.routes.busy
         state["fingerTicket"] = idle ? surface?.fingerTicket ?? "" : ""
+        // Exact requires the exact fields requested by the installed entry.
+        // Earlier clients know only the default whole-stroke Eraser.
+        if eraserModes {
+            state["eraserMode"] = surface?.installedEraser?.rawValue ?? ""
+            state["eraserTicket"] = surface?.eraserTicket(idle: idle) ?? ""
+        }
         state["undoTicket"] = idle ? surface?.historyTicket("undo") ?? "" : ""
         state["redoTicket"] = idle ? surface?.historyTicket("redo") ?? "" : ""
         reply.send(state)
@@ -178,18 +185,33 @@ final class FolioInkModule: ExactModule {
     override func later(_ request: [String: Any], reply: ExactReply) {
         MainActor.assumeIsolated {
             if request["op"] as? String == "state" {
+                let eraserModes = request["eraserModes"] as? Bool == true
                 if let navigation {
-                    replyState(reply, navigation)
+                    replyState(reply, navigation, eraserModes: eraserModes)
                 } else {
                     enqueue { [self] _ in
                         guard let navigation else { return reply.fail("Folio couldn’t open its local notebook.") }
-                        replyState(reply, navigation)
+                        replyState(reply, navigation, eraserModes: eraserModes)
                     }
                 }
                 return
             }
             if lassoBusy {
                 reply.send(["ok": false, "error": "Finish the selection change and try again."])
+                return
+            }
+            if request["op"] as? String == "eraserMode" {
+                // Tool installation is synchronous on the current canvas. Never
+                // queue a request for a later contact, edit or page.
+                guard !closed, inputLocks == 0, savingPage == nil, let navigation,
+                      !navigation.routes.busy, case let .page(page)? = navigation.committedLocation,
+                      let packet = request as? [String: String], let surface,
+                      surface.switchEraser(packet, on: page) else {
+                    reply.send(["ok": false, "error": "Eraser mode could not be changed."])
+                    return
+                }
+                changed()
+                reply.send(["ok": true, "error": "", "receipt": packet])
                 return
             }
             if request["op"] as? String == "fingerInput" {
@@ -534,6 +556,17 @@ private struct HistoryGrant {
     weak var canvas: PKCanvasView?
 }
 
+private enum EraserMode: String {
+    case stroke, pixel
+
+    var tool: PKEraserTool { self == .stroke ? PKEraserTool(.vector) : PKEraserTool(.bitmap) }
+
+    func matches(_ installed: any PKTool) -> Bool {
+        guard let eraser = installed as? PKEraserTool else { return false }
+        return eraser.eraserType == (self == .stroke ? .vector : .bitmap)
+    }
+}
+
 @MainActor
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
@@ -570,6 +603,65 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         return history.removeValue(forKey: op)
     }
 
+    // Eraser choice belongs to this paper visit only. History may replace
+    // the canvas, but a different page or a cold writer starts in Stroke.
+    private var eraser = EraserMode.stroke
+    private var issuedEraserTicket: String?
+    private var reportedEraser: EraserMode?
+
+    var installedEraser: EraserMode? {
+        guard canvasMounted, !toolNeedsUpdate, style["inkTool"] == "eraser",
+              let canvas, eraser.matches(canvas.tool) else { return nil }
+        return eraser
+    }
+
+    private var canChooseEraser: Bool {
+        guard installedEraser != nil, allowsTransition, fingerMode != "swipe",
+              let canvas, canvas.isUserInteractionEnabled, canvas.drawingGestureRecognizer.isEnabled,
+              drawingContactIdle, !canvas.isDragging, !canvas.isDecelerating, !canvas.isZooming, !canvas.isZoomBouncing,
+              canvas.gestureRecognizers?.allSatisfy({ $0.numberOfTouches == 0 &&
+                  ($0 as? DirectTurn)?.tracking != true }) == true,
+              let pageID, module.selected(pageID)?.pending == false else { return false }
+        return true
+    }
+
+    func eraserTicket(idle: Bool) -> String {
+        guard idle, canChooseEraser else {
+            issuedEraserTicket = nil
+            return ""
+        }
+        if let issuedEraserTicket { return issuedEraserTicket }
+        let fresh = UUID().uuidString
+        issuedEraserTicket = fresh
+        return fresh
+    }
+
+    func switchEraser(_ request: [String: String], on page: NotebookRoutes.Page) -> Bool {
+        let target: EraserMode = eraser == .stroke ? .pixel : .stroke
+        guard let ticket = issuedEraserTicket, request == [
+            "op": "eraserMode", "mode": target.rawValue, "ticket": ticket,
+            "book": page.book.uuidString, "visit": page.session.uuidString,
+            "page": page.pageID.uuidString, "revision": String(page.revision)
+        ] else { return false }
+        // Consume an exact request even on refusal. The same canvas may
+        // become visible again without a new page, edit or props update.
+        issuedEraserTicket = nil
+        guard canChooseEraser, let canvas,
+              let saved = module.selected(page.pageID), let drawing = try? decodeDrawing(saved.archive),
+              canvas.drawing == drawing else { return false }
+        let previous = canvas.tool
+        canvas.tool = target.tool
+        guard target.matches(canvas.tool) else {
+            canvas.tool = previous
+            if !eraser.matches(canvas.tool) { canvas.isUserInteractionEnabled = false }
+            return false
+        }
+        eraser = target
+        tool = canvas.tool
+        reportedEraser = target
+        return true
+    }
+
     // Populated only by the Simulator branch of install(). This is a
     // property of one live canvas, never a persisted drawing preference.
     private weak var previewTurn: DirectTurn?
@@ -591,10 +683,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         return fingerGeneration.uuidString
     }
 
-    private func invalidateFinger() {
-        guard previewTurn != nil else { return }
-        fingerGeneration = UUID()
-        module.canvasChanged()
+    private func invalidateInputTickets() {
+        let hadEraser = canvas?.tool is PKEraserTool
+        issuedEraserTicket = nil
+        if previewTurn != nil { fingerGeneration = UUID() }
+        if hadEraser || previewTurn != nil { module.canvasChanged() }
     }
 
     // Cancel the current turn and close admission to new touches until a
@@ -614,6 +707,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
               let saved = try? decodeDrawing(page.archive), canvas.drawing == saved else { return false }
         module.interruptTurn(self)
         fingerGeneration = UUID()
+        issuedEraserTicket = nil
         if mode == "swipe" {
             canvas.drawingPolicy = .pencilOnly
             canvas.drawingGestureRecognizer.isEnabled = false
@@ -686,7 +780,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         private func cancelTurn() {
             if let owner, view === owner.canvas {
                 owner.module.interruptTurn(owner)
-                if tracking { owner.invalidateFinger() }
+                if tracking { owner.invalidateInputTickets() }
             }
             finger = nil
             held = nil
@@ -711,7 +805,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             }
             finger = touch
             held = token
-            owner.invalidateFinger()
+            owner.invalidateInputTickets()
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -728,7 +822,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             self.finger = nil
             state = .failed
             owner.module.finishTurn(owner, token, at: point)
-            owner.invalidateFinger()
+            owner.invalidateInputTickets()
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { cancelTurn() }
@@ -736,7 +830,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         override func reset() {
             if held != nil, let owner, view === owner.canvas {
                 owner.module.interruptTurn(owner)
-                owner.invalidateFinger()
+                owner.invalidateInputTickets()
             }
             finger = nil
             held = nil
@@ -780,7 +874,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         module.interruptTurn(self)
-        invalidateFinger()
+        invalidateInputTickets()
         reportMountIfChanged()
     }
 
@@ -791,6 +885,22 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             module.interruptTurn(self)
         }
         reportMountIfChanged()
+    }
+
+    // A raw drawing contact can disappear without a tool callback. Resolve
+    // only a deferred props change, before routing a new touch or returning
+    // writer state. A refused mode command is never deferred.
+    func finishToolChangeIfIdle() {
+        guard toolNeedsUpdate, !usingTool, drawingContactIdle, canvasMounted,
+              let pageID, module.acceptsInk(on: pageID),
+              tool is PKEraserTool || canvas?.tool is PKEraserTool else { return }
+        applyTool()
+        updateInput()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if toolNeedsUpdate && bounds.contains(point) { finishToolChangeIfIdle() }
+        return super.hitTest(point, with: event)
     }
 
     private var lassoViewport: LassoViewport? {
@@ -856,7 +966,10 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         // The view can replace one attached canvas with another in a render pass.
         // Publish the new page even when attachment stayed true across the swap.
         let mountedPage = canvasMounted ? pageID : nil
-        guard mountedPage != reportedMountedPage else { return }
+        let mode = installedEraser
+        guard mountedPage != reportedMountedPage || mode != reportedEraser else { return }
+        if mode == nil { issuedEraserTicket = nil }
+        reportedEraser = mode
         reportedMountedPage = mountedPage
         module.canvasChanged()
     }
@@ -884,14 +997,15 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         }
 
         let nextStyle = props.filter { ["inkTool", "penColor", "penWidth"].contains($0.key) }
-        if style != nextStyle {
+        if reactivated || requestedID != pageID { eraser = .stroke }
+        if style != nextStyle || (nextStyle["inkTool"] == "eraser" && (reactivated || requestedID != pageID)) {
             if !reactivated, requestedID == pageID, fingerMode == "swipe" {
                 rejectPreviewBinding()
                 updateInput()
                 return
             }
-            invalidateFinger()
-            let replacement = try Self.makeTool(nextStyle)
+            invalidateInputTickets()
+            let replacement = try Self.makeTool(nextStyle, eraser: eraser)
             module.interruptTurn(self)
             tool = replacement
             style = nextStyle
@@ -915,6 +1029,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     func updateInput() {
         let acceptsInput = !retired && module.owns(book: book, visit: visit) && pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
+            issuedEraserTicket = nil
             endDrag()
             // Capture a late Pen sample before disconnecting. capture() rejects
             // an unfinished erase, even during a deferred switch back to Pen.
@@ -930,7 +1045,12 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             // A → B → A can finish before the host sends any new props.
             install(drawing, pageID: pageID)
         }
-        canvas?.isUserInteractionEnabled = acceptsInput && !(canvas?.tool is PKLassoTool)
+        // Never draw through a rejected switch, including a canvas that
+        // kept an Eraser when the user selected Pen.
+        let matches = toolNeedsUpdate || canvas.map {
+            tool is PKEraserTool ? eraser.matches($0.tool) : !($0.tool is PKEraserTool)
+        } == true
+        canvas?.isUserInteractionEnabled = acceptsInput && matches && !(canvas?.tool is PKLassoTool)
         // History installs a fresh canvas without a setProps pass. Publish
         // its final input owner too, so leaving Lasso retires that ticket.
         reportMountIfChanged()
@@ -970,6 +1090,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         module.interruptTurn(self)
         let old = canvas
         history.removeAll()
+        issuedEraserTicket = nil
         previewTurn = nil
         lastLassoRender = nil
         canvas = nil
@@ -1015,7 +1136,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         guard canvasView === canvas, !usingTool, !(canvasView.tool is PKLassoTool), fingerMode != "swipe" else { return }
-        invalidateFinger()
+        invalidateInputTickets()
         if lastLassoRender != nil {
             guard !retired, canvasMounted, canvasView.isUserInteractionEnabled,
                   let pageID, module.acceptsInk(on: pageID) else { return }
@@ -1052,7 +1173,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if erase == nil { capture() }
         settleStroke()
         applyTool()
-        if canvasView.tool is PKLassoTool { updateInput() }
+        if canvasView.tool is PKLassoTool || canvasView.tool is PKEraserTool || tool is PKEraserTool { updateInput() }
     }
 
     private func settleStroke() {
@@ -1063,7 +1184,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             guard let self, self.settleGeneration == generation, !self.usingTool else { return }
             self.capture()
             self.settling = false
-            self.invalidateFinger()
+            self.invalidateInputTickets()
             self.reportMountIfChanged()
         }
     }
@@ -1090,14 +1211,17 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     private func applyTool() {
         guard !usingTool, toolNeedsUpdate, let canvas else { return }
-        canvas.tool = tool
+        // The recognizer can already own the drawing contact before the
+        // delegate reports Begin. Keep it in place through the active contact.
+        if (tool is PKEraserTool || canvas.tool is PKEraserTool) && !drawingContactIdle { return }
         toolNeedsUpdate = false
+        canvas.tool = tool
     }
 
-    private static func makeTool(_ props: [String: String]) throws -> any PKTool {
+    private static func makeTool(_ props: [String: String], eraser: EraserMode) throws -> any PKTool {
         let kind = props["inkTool"] ?? "pen"
         switch kind {
-        case "eraser": return PKEraserTool(.vector)
+        case "eraser": return eraser.tool
         case "lasso": return PKLassoTool()
         case "pen", "marker":
             guard let rgb = PenSettings.rgb(props["penColor"] ?? PenSettings.initial.color),
