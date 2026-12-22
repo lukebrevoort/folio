@@ -112,6 +112,35 @@ final class InkLasso<Archive: LassoArchive> {
                      canPaste: !clipboard.isEmpty)
     }
 
+    // A read-only projection of the current selection. Never rotate a ticket,
+    // stage an archive or touch history while the pointer is down.
+    struct Drag {
+        let ticket: String
+        let indices: [Int]
+        let bounds: CGRect
+        let offset: CGSize
+    }
+
+    func drag(_ sample: String, in book: InkNotebook, canvas: AnyObject, viewport: LassoViewport) -> Drag? {
+        let fields = sample.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard !saving, let t = target, fields.count == 2, fields[0] == t.ticket,
+              current(book, canvas, viewport),
+              let delta = try? moveDelta(String(fields[1]), viewport), delta != .zero else { return nil }
+        let rect = viewport.screen(box)
+        guard rect.width <= viewport.size.width, rect.height <= viewport.size.height else { return nil }
+        return Drag(ticket: t.ticket, indices: indices, bounds: box,
+                    offset: CGSize(width: delta.width * viewport.scale, height: delta.height * viewport.scale))
+    }
+
+    private func moveDelta(_ path: String, _ viewport: LassoViewport) throws -> CGSize {
+        let pair = try LassoGeometry.parse(path, viewport)
+        guard pair.count == 2, !indices.isEmpty,
+              box.insetBy(dx: -8 / viewport.scale, dy: -8 / viewport.scale).contains(pair[0]) else {
+            throw LassoError.invalidPath
+        }
+        return CGSize(width: pair[1].x - pair[0].x, height: pair[1].y - pair[0].y)
+    }
+
     // Decode the exact native.later envelope, including the originally captured
     // page. A missing field must never fall back to the active selection.
     func handle(_ request: [String: Any], in book: InkNotebook, canvas: AnyObject,
@@ -170,12 +199,7 @@ final class InkLasso<Archive: LassoArchive> {
             strokes = strokes.indices.compactMap { removed.contains($0) ? nil : strokes[$0] }
             selection = []
         case .move:
-            let pair = try LassoGeometry.parse(path, viewport)
-            guard pair.count == 2, !indices.isEmpty,
-                  box.insetBy(dx: -8 / viewport.scale, dy: -8 / viewport.scale).contains(pair[0]) else {
-                throw LassoError.invalidPath
-            }
-            let delta = CGSize(width: pair[1].x - pair[0].x, height: pair[1].y - pair[0].y)
+            let delta = try moveDelta(path, viewport)
             guard delta != .zero else { return }
             for i in indices { strokes[i] = try Self.moved(strokes[i], delta, viewport) }
         case .paste:
