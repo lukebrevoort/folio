@@ -228,24 +228,15 @@ component Folio
                   text (viewport.width < 480 ? "Retry" : "Retry save")
               else if writing.ready and writing.dirty
                 text "Saving…" testId="saving" role="status" font-size="min(0.875rem, 14px)"
-              else if writing.ready
-                WriterKey(scope=scope, name="lasso", label="Lasso", disabled=(locked or (not selecting and not writing.canvasMounted)), selected=some(selecting), menu="", expanded=false, choose=toggleLasso)
-                  svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-                    path d="M5 16C-4 6 14 1 20 7C27 16 7 21 5 16C2 10 13 11 9 18C8 20 6 21 4 21" fill="none" stroke=(selecting ? oxide() : lettering()) stroke-width=1.8 stroke-linecap="round"
             WriterHistory(scope=historyScope, undoBlocked=(locked or not writing.canUndo or writing.undoTicket == ""), redoBlocked=(locked or not writing.canRedo or writing.redoTicket == ""), rtl=false, undo=history("undo"), redo=history("redo"))
           if writing.ready
             column testId="pen-toolbar" flex-shrink=0 background-color=chalk()
               if turning
                 row testId="swipe-mode" role="status" height=74 justify-content="center" align-items="center" padding="0 14px"
                   text "Swipe to turn pages. Swipe left on the last page to add one. Tap Draw to write." color=lettering() font-size=15
-              else if selecting
-                row testId="lasso-tools" role="group" aria-label="Lasso" height=74 justify-content="center" align-items="center" gap=8
-                  text "Lasso" color=oxide() font-weight=600 font-size=16
-                  WriterLassoActions(selection=writing.selection, disabled=locked, submit=submitLasso)
-                  WriterKey(scope=scope, name="lasso-done", label="Done", disabled=locked, selected=none, menu="", expanded=false, choose=toggleLasso)
-                    text "Done" font-size=15 font-weight=600 color=lettering()
               else
-                WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+                WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, selecting=selecting, mounted=writing.canvasMounted, lassoReady=(writing.selection.ticket != ""), color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), useLasso=toggleLasso, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+                  WriterLassoActions(selection=writing.selection, disabled=locked, submit=submitLasso)
             if showingPages
               column width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)"
                 // The position stays visible while only the cards scroll. Open on the current
