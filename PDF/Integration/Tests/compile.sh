@@ -48,12 +48,13 @@ esac
       -e '/^        switch request\["fixture"\]/i\        if let response = await TestDisplay.update(instance?.view, request) { return response }' \
       -e '/^            swipe(canvas, request\["mode"\]/i\            let size = canvas.contentSize, scale = canvas.zoomScale' \
       -e '/^            swipe(canvas, request\["mode"\]/a\            canvas.contentSize = size; canvas.zoomScale = scale' \
+      -e '/^        switch request\["fixture"\]/i\        if let response = TestExport.update(instance, request) { return response }' \
       Navigation/Tests/Linux/Probe.swift
 } > "$out/Writer.swift"
 swiftc -swift-version 5 -D NAVIGATION_TEST -j 1 -warnings-as-errors "$mode" -module-cache-path "$out/cache" \
   "$out/PageStore.swift" modules/apple/{InkPages,InkNotebook,InkLasso,LassoGeometry}.swift \
   Viewport/{PageSwipe,PaperViewport}.swift Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift PDF/*.swift PDF/Library/*.swift \
-  PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Integration/Tests/{LinuxPicker,LinuxPaper}.swift \
+  PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Integration/Tests/{LinuxPicker,LinuxPaper,LinuxExport}.swift PDF/Export/PDFExport.swift \
   tests/lasso/Marks.swift "$out/LinuxHost.swift" "$out/PDFPaper.swift" Navigation/Tests/Linux/Host.swift \
   Paper/NotebookPaper.swift "$out/PaperPattern.swift" Paper/{Apple/WriterPaper,Tests/Display}.swift \
   Thumbnails/Apple/OrganizerPreview.swift "$out/Thumbnails.swift" "$out/Writer.swift" -o "$out/connected"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash Library/Tests/run.sh [matched-base-commit | --filing | --thumbnails | --paper]
+# Usage: bash Library/Tests/run.sh [matched-base-commit | --filing | --thumbnails | --paper | --export]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${EXACT_ROOT:?Use the clean pinned Exact checkout with the JS compiler}"
@@ -14,6 +14,7 @@ out=$(cd "$out" && pwd -P)
 echo "Disposable Library run $out"
 git rev-parse HEAD HEAD^{tree} > "$out/revision"
 mode=presentation
+if [[ ${1:-} == --export ]]; then mode=export; shift; test "$#" = 0; fi
 if [[ ${1:-} == --paper ]]; then mode=paper; shift; test "$#" = 0; fi
 if [[ ${1:-} == --thumbnails ]]; then mode=thumbnails; shift; test "$#" = 0; fi
 if [[ ${1:-} == --filing ]]; then mode=filing; shift; test "$#" = 0; fi
@@ -28,7 +29,7 @@ build() {
     fi
     if grep -q 'folio-thumbnail' "$source/app.json"; then
         cp Navigation/Tests/Linux/module.js "$source/modules/web/ink.js"
-        if [[ "$mode" == paper || "$mode" == thumbnails ]]; then
+        if [[ "$mode" == export || "$mode" == paper || "$mode" == thumbnails ]]; then
             cp Thumbnails/Tests/module.js "$source/modules/web/previews.js"
             cp Paper/Tests/module.js "$source/modules/web/index.js"
         else
@@ -73,6 +74,15 @@ mkdir "$out/store"
 touch "$out/store/.synthetic-test"
 python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, "PDF/Tests"); from fixture import lecture; lecture(Path(sys.argv[1]), "Reference pages")' "$out/store/Lecture.pdf"
 entry=(node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out" "$out/primary/site")
+if [[ "$mode" == export ]]; then
+    bun test PDF/Export/Tests/bridge.test.mjs
+    for phase in seed file cold guards unsaved edit reopen; do
+        "${entry[@]}" '' "export-$phase" | tee -a "$out/checks.log"
+    done
+    python3 -B PDF/Export/Tests/inspect_copy.py "$out" | tee -a "$out/checks.log"
+    (cd "$out"; sha256sum export-*.png Files/Annotated.pdf primary/app.plan checks.log revision > checksums.sha256)
+    exit 0
+fi
 if [[ "$mode" == paper ]]; then
     bun test Paper/Tests/bridge.test.mjs
     "${entry[@]}" '' paper | tee "$out/checks.log"

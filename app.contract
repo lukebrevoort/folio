@@ -36,6 +36,7 @@ shape WritingState
   paperStyle: string
   paperTicket: string
   paperChoosing: bool
+  exportTicket: string
   swipeAvailable: bool
   fixedPages: bool
   paperArea: PaperArea
@@ -62,6 +63,13 @@ shape WriteReply
   ok: bool
   error: string
 
+shape CopyReply
+  book: string
+  visit: string
+  page: string
+  revision: string
+  message: string
+
 style WriterAction
   appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=10
   background-color="transparent" color="light-dark(#292722, #FAF6ED)" font-weight=600
@@ -80,7 +88,9 @@ component Folio
   resource host = exactPage() as shape HostPage
   resource writing = writingState(host.platform) as shape WritingState else empty()
   mutation operation as shape WriteReply refreshes writing
-  derive unavailable = pending(operation) or pending(writing) or not writing.ready
+  mutation exportJob as shape CopyReply refreshes writing
+  derive unavailable = pending(exportJob) or pending(operation) or pending(writing) or not writing.ready
+  derive exportNotice = match exportJob { case some(copy) => copy.book == writing.book and copy.visit == writing.visit and copy.page == writing.active and copy.revision == writing.revision ? copy.message : "", case none => "" }
   derive showingPages = pageListVisit != "" and pageListVisit == writing.visit
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive issue = failed(operation) and error == "" ? "Couldn’t complete that change." : error
@@ -155,6 +165,10 @@ component Folio
     if selecting and not inputBlocked and ticket != "" and ticket == writing.selection.ticket and (fromButton != lassoHeld)
       retire()
       send operation = lasso(writing.active, name, ticket, path, writing.book, writing.visit, writing.revision)
+
+  action exportCopy(held: string)
+    if showingPages and writing.fixedPages and writing.canvasMounted and not locked and not selecting and held != "" and held == writing.exportTicket
+      send exportJob = exportPDF(held, writing.active, writing.book, writing.visit, writing.revision)
 
   action choosePaper(value: string, held: string)
     if showingPages and held != "" and held == writing.paperTicket and not inputBlocked and not selecting and not turning and not writing.fixedPages and writing.canvasMounted and (paperOpen != (value == "begin"))
@@ -344,6 +358,15 @@ component Folio
                               row testId="current-page-mark" aria-hidden=true position="absolute" top=5 right=5 width=18 height=18 border-radius=9 align-items="center" justify-content="center" background-color=oxide()
                                 svg viewBox="0 0 16 16" width=14 height=14
                                   path d="M3 8L6.5 11.5L13 4.5" fill="none" stroke=onOxide() stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
+                    if writing.fixedPages and not selecting
+                      for held in [writing.exportTicket] key=held
+                        button class=WriterAction testId="export-pdf" press=exportCopy(held) disabled=(locked or held == "" or not writing.canvasMounted) aria-label="Export PDF"
+                          min-height=44 margin="0 10px 8px" padding="0 9px" justify-content="flex-start"
+                          svg viewBox="0 0 22 22" width=20 height=20 aria-hidden=true
+                            path d="M11 14V2M6 7L11 2L16 7M4 10H2V19Q2 20 3 20H19Q20 20 20 19V10H18" fill="none" stroke=oxide() stroke-width=1.75 stroke-linecap="round" stroke-linejoin="round"
+                          text (pending(exportJob) ? "Exporting…" : "Export PDF") font-size=15 color=lettering()
+                      if not pending(exportJob) and exportNotice != ""
+                        text exportNotice role="status" testId="export-notice" margin="0 16px 12px" color=lettering() font-size=14
                     if not writing.fixedPages and not selecting and writing.paperStyle != ""
                       for held in [writing.paperTicket] key=held
                         button class=WriterAction testId="paper-open" press=choosePaper("begin", held) disabled=(locked or held == "") aria-label=`Paper for ${activeTitle}`
