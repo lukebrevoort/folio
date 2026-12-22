@@ -17,7 +17,7 @@ sed -e '/^#if os(iOS)$/d' -e '/^import UIKit$/d' -e '/^import PencilKit$/d' -e '
 # Use the actual slot and UIKit view binding. Only rasterization and image
 # storage are supplied by Linux. Keep the test-only drain in the same file.
 {
-  cat Thumbnails/CommittedThumbnail.swift
+  cat Thumbnails/CommittedThumbnail.swift Thumbnails/Scheduling/ThumbnailScheduler.swift
   sed -n '/^@MainActor$/,/^#endif$/{ /^#endif$/!p; }' Thumbnails/ThumbnailImage.swift
   cat Thumbnails/Tests/LinuxTiles.swift
 } > "$out/Thumbnails.swift"

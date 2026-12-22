@@ -18,9 +18,21 @@ const inventory = () => Object.fromEntries(readdirSync(root, {recursive:true,wit
   .filter(f => f.isFile() && join(f.parentPath,f.name) !== join(root,'folio-library-layout.plist'))
   .map(f => [join(f.parentPath, f.name), hash(join(f.parentPath, f.name))]));
 const browser = await chromium.launch({executablePath:process.env.CHROME});
-let child, exit, lines;
+let child, exit, lines, attachedTiles;
 function connect(binary) {
-  child = spawn(binary, [root], {stdio:['pipe','pipe','inherit']});
+  attachedTiles=false;
+  child = spawn(binary, [root], {stdio:['pipe','pipe','inherit','pipe']});
+  // Relay native image updates separately from request/response. Never
+  // derive a window, pick a page or paint a tile in this transport.
+  let pixels=Promise.resolve();
+  createInterface({input:child.stdio[3]}).on('line',line=>{
+    const target=page;
+    pixels=pixels.then(async()=>{
+      if (!target || target.isClosed()) return;
+      await target.evaluate(detail=>window.dispatchEvent(new CustomEvent('fixture-thumbnail',{detail})),JSON.parse(line))
+        .catch(e=>{if(!target.isClosed()) errors.push(e.message)});
+    });
+  });
   exit = once(child, 'exit');
   lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
 }
@@ -28,15 +40,28 @@ async function disconnect() {
   if (page) await page.close();
   page = undefined;
   await queue;
+  if(attachedTiles) assert((await send({fixture:'closeTiles'})).ok);
   child.stdin.end();
   assert.deepEqual(await exit,[0,null]);
   notices = 0;
 }
 const requests = [];
+let tileEvents=0, observations=0;
+const hundredSheets=filingCase?.startsWith('schedule-');
 const errors = [];
 let page, notices = 0, queue = Promise.resolve();
 const send = req => queue = queue.then(async () => {
-  assert(requests.push(req) < 250, 'unexpected refresh loop');
+  // Mount/unmount traffic scales with the number of cards. Keep the
+  // original refresh bound on the writer even during the 100-page test.
+  requests.push(req);
+  if(req.fixture==='tile' || req.fixture==='retireTile') {
+    if(req.observe) attachedTiles=true;
+    assert(++tileEvents <= (hundredSheets ? 3400 : 120),'Unexpected tile churn');
+  } else if(req.fixture==='rasterLog') {
+    assert(++observations<1000,'Raster observation loop');
+  } else {
+    assert(requests.length-tileEvents-observations<250, 'unexpected refresh loop');
+  }
   child.stdin.write(JSON.stringify(req)+'\n');
   const {response, notices: count} = JSON.parse((await lines.next()).value);
   if (notices !== count) {
@@ -240,6 +265,7 @@ try {
     const {exercise} = filingCase.startsWith('organizer')
       ? await import('../../Thumbnails/Tests/primary.mjs')
       : filingCase.startsWith('export') ? await import('../../PDF/Export/Tests/primary.mjs')
+      : filingCase.startsWith('schedule-') ? await import('../../Thumbnails/Tests/viewport.mjs')
       : filingCase.startsWith('paper') ? await import('../../Paper/Tests/primary.mjs')
       : await import('./filing-entry.mjs');
     await launch(site);

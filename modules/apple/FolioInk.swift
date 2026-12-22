@@ -171,6 +171,12 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
+    fileprivate func measurePages(_ props: [String: String], on sender: InkSurface) {
+        guard surface === sender else { return }
+        currentPreviews()?.measure(props)
+    }
+
+    @MainActor
     private func previewStamp() -> String {
         if let current = currentPreviews() { return current.stamp }
         retirePreviews()
@@ -1328,6 +1334,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         applyTool()
         updateInput()
         sample = props["lassoDrag"]
+        #if canImport(UIKit) && canImport(PDFKit)
+        module.measurePages(props, on: self)
+        #endif
     }
 
     func updateInput() {

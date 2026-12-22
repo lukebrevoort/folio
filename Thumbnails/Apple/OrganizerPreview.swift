@@ -11,7 +11,10 @@ final class OrganizerPresentation {
     let source: NotebookRoutes.Page
     let paper: CGSize
     let book: ThumbnailBook
-    private var tiles = [ObjectIdentifier: () -> Void]()
+    let scheduler: ThumbnailScheduler
+    private var sequence: UInt64?
+    private var selectedBinding: UUID?
+    private var window: (top: Double, height: Double, columns: Int)?
 
     init?(source: NotebookRoutes.Page, paper: CGSize, library: PDFLibrary<PDFPicker.Background>) {
         if let pdf = library.openedPDF {
@@ -20,24 +23,58 @@ final class OrganizerPresentation {
             guard let ordinary = try? ThumbnailBook(ordinary: library.ordinary, paper: paper) else { return nil }
             book = ordinary
         }
-        guard book.id == source.book, book.session == source.session else { return nil }
+        guard let scheduler = ThumbnailScheduler(source: source, book: book) else { return nil }
+        self.scheduler = scheduler
         self.source = source
         self.paper = paper
     }
 
-    func bind(_ tile: OrganizerThumbnail) {
-        tiles[ObjectIdentifier(tile)] = { [weak tile] in tile?.retire() }
+    // One viewport per mounted writer. Never let a late scroll from the
+    // previous visit or opening displace the current visible set.
+    func measure(_ props: [String: String]) {
+        guard matches(props), props["pageId"] == source.pageID.uuidString,
+              let serial = props["gridSequence"].flatMap(UInt64.init),
+              sequence.map({ serial > $0 }) ?? true else { return }
+        sequence = serial
+        guard let top = props["gridTop"].flatMap(Double.init),
+              let height = props["gridHeight"].flatMap(Double.init),
+              let columns = props["gridColumns"].flatMap(Int.init) else {
+            window = nil
+            scheduler.update(visible: [])
+            return
+        }
+        window = (top, height, columns)
+        schedule()
     }
 
-    func release(_ tile: OrganizerThumbnail) {
-        tiles.removeValue(forKey: ObjectIdentifier(tile))
-        tile.retire()
+    // Exact can deliver the new paper size and window before the card
+    // views. The selected card is always mounted, even when scrolled away.
+    // Let its slot enter the queue before any other card can start.
+    func bound(_ page: UUID, id: UUID) {
+        guard page == source.pageID else { return }
+        selectedBinding = id
+        schedule()
     }
 
-    func retire() {
-        for clear in tiles.values { clear() }
-        tiles.removeAll()
+    func release(_ page: UUID, id: UUID) {
+        scheduler.release(page, id: id)
+        if selectedBinding == id {
+            selectedBinding = nil
+            scheduler.update(visible: [])
+        }
     }
+
+    private func schedule() {
+        guard selectedBinding != nil, let window else { return }
+        scheduler.update(scrollTop: window.top, clientHeight: window.height, columns: window.columns)
+    }
+
+    func matches(_ props: [String: String]) -> Bool {
+        stamp == props["presentation"] && source.book.uuidString == props["bookId"] &&
+            source.session.uuidString == props["visitId"] && String(source.revision) == props["sourceRevision"]
+    }
+
+    func retire() { scheduler.retire() }
 }
 
 /// Only the image is a native child. Selection, focus and the current marker
@@ -71,11 +108,8 @@ final class OrganizerTile: ExactNativeInstance {
     @MainActor
     private func update(_ props: [String: String]) {
         guard !destroyed else { return }
-        guard let live = current(), live.stamp == props["presentation"],
-              live.source.book.uuidString == props["bookId"],
-              live.source.session.uuidString == props["visitId"],
+        guard let live = current(), live.matches(props),
               live.source.pageID.uuidString == props["sourceId"],
-              String(live.source.revision) == props["sourceRevision"],
               let id = props["pageId"].flatMap(UUID.init(uuidString:)),
               live.source.order.contains(id) else {
             clear()
@@ -85,8 +119,7 @@ final class OrganizerTile: ExactNativeInstance {
         clear()
         owner = live
         page = id
-        live.bind(image)
-        image.bind(page: id) { [weak self, weak live] in
+        image.bind(page: id, in: live) { [weak self, weak live] in
             guard let self, let live, self.owner === live, self.page == id,
                   self.current() === live else { return nil }
             return live.book
@@ -95,7 +128,7 @@ final class OrganizerTile: ExactNativeInstance {
 
     @MainActor
     private func clear() {
-        owner?.release(image)
+        image.retire()
         owner = nil
         page = nil
     }

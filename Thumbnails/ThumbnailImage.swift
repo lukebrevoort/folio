@@ -50,16 +50,27 @@ extension ThumbnailRequest {
 final class OrganizerThumbnail: UIImageView {
     private let slot = ThumbnailSlot()
 
-    func bind(page: UUID, current: @escaping @MainActor () -> ThumbnailBook?) {
+    private weak var presentation: OrganizerPresentation?
+    private var binding: (page: UUID, id: UUID)?
+
+    func bind(page: UUID, in presentation: OrganizerPresentation, current: @escaping @MainActor () -> ThumbnailBook?) {
         isAccessibilityElement = false
         isUserInteractionEnabled = false
         contentMode = .scaleAspectFit
-        slot.show(page, current: current, draw: { try ThumbnailRequest.raster($0, $1) }) { [weak self] data in
+        let id = presentation.scheduler.bind(page, slot: slot, current: current, draw: { try ThumbnailRequest.raster($0, $1) }) { [weak self] data in
             self?.image = data.flatMap { UIImage(data: $0) }
+        }
+        if let id {
+            self.presentation = presentation
+            binding = (page, id)
+            presentation.bound(page, id: id)
         }
     }
 
     func retire() {
+        if let binding { presentation?.release(binding.page, id: binding.id) }
+        binding = nil
+        presentation = nil
         slot.cancel()
         image = nil
     }
