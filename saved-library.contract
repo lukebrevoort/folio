@@ -172,3 +172,75 @@ component SavedLibrary
                               column flex="1 1 min-content" min-width=0 align-items="flex-start" gap=4
                                 text item.title testId=`library-name-${item.id}` font-size="min(1.0625rem, 22px)" font-weight=600 overflow-wrap="break-word" max-width="100%" hyphens="none" color=lettering()
                                 text (item.kind == "folder" ? folderSummary(folderCount(items, item.id)) : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)) ? `Page ${resumeNumber(positions, item)} of ${item.pageIDs.length}` : "Saved page unavailable") testId=`library-detail-${item.id}` font-size=labelSize() overflow-wrap="anywhere" max-width="100%" color=caption()
+
+// Owner integration only. Mount for the exact visit and notebook, replacing
+// its cover. The current SavedLibrary does not advertise an editing route.
+component NotebookFilingEditor
+  props
+    shelf: SavedShelf
+    book: LibraryItem
+    disabled: bool
+    cancelEdit: action
+    fileNotebook: action
+
+  state typed = false
+  state draft = ""
+  state selected = "same"
+  state newName = ""
+  state changes = 0
+  derive source = match book.parentID { case some(id) => id, case none => "" }
+  derive folders = shelf.items.filter(item => item.kind == "folder" and item.parentID == none)
+  derive target = selected == "same" ? source : selected
+  derive kind = target == "new" ? "new" : target == "" ? "root" : "folder"
+  derive value = kind == "new" ? newName.trim() : target
+  derive label = typed ? draft : book.title
+  derive title = label.trim()
+  derive saved = savedPage(shelf.positions, book)
+  derive page = match saved { case some(id) => id, case none => "" }
+  derive bound = book.kind == "notebook" and shelf.items.filter(item => item.id == book.id and item.parentID == book.parentID and item.title == book.title).length == 1 and canOpenLibraryPage(shelf.items, shelf.positions, book.id, saved)
+  derive duplicate = kind != "new" and shelf.items.filter(item => item.kind == "notebook" and item.id != book.id and item.parentID == (target == "" ? none : some(target)) and item.title.toLowerCase() == title.toLowerCase()).length > 0
+  derive taken = kind == "new" and folders.filter(f => f.title.toLowerCase() == value.toLowerCase()).length > 0
+  derive issue = title == "" ? "Enter a notebook name." : duplicate ? "A notebook here already has that name." : taken ? "Choose that folder above or enter a different name." : kind == "new" and value == "" ? "Enter a folder name." : ""
+  derive canSave = not disabled and bound and issue == "" and (title != book.title or source != target) and (kind != "folder" or folders.filter(f => f.id == value).length == 1)
+  derive scope = `${shelf.visit}/${book.id}/${page}/${changes}/${disabled}`
+
+  action setTitle(text: string)
+    typed = true
+    draft = text
+    changes = changes + 1
+  action typeFolder(text: string)
+    newName = text
+    changes = changes + 1
+  action chooseFolder(id: string)
+    selected = id
+    changes = changes + 1
+    if id == "new"
+      focus("library-edit-folder")
+  action submit(ticket: string)
+    if canSave and scope == ticket
+      changes = changes + 1
+      fileNotebook(shelf.visit, book.id, page, source, title, kind, value)
+
+  view
+    column role="group" aria-label="Edit notebook" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+      text "Notebook name" font-weight=600 color=lettering()
+      input type="text" aria-label="Notebook name" id="library-edit-title" testId="library-edit-title" disabled=disabled input=setTitle value=label min-width=0 min-height=44
+      text "Move to" font-weight=600 color=lettering()
+      column gap=6
+        button class=LibraryButton testId="library-to-root" press=chooseFolder("") disabled=disabled aria-pressed=(target == "") min-height=44 padding=10 background-color=(target == "" ? sand() : "transparent")
+          text (target == "" ? "✓ Library" : "Library") color=lettering()
+        for folder in folders key=folder.id
+          button class=LibraryButton testId=`library-to-${folder.id}` press=chooseFolder(folder.id) disabled=disabled aria-pressed=(target == folder.id) min-height=44 padding=10 background-color=(target == folder.id ? sand() : "transparent")
+            text (target == folder.id ? `✓ ${folder.title}` : folder.title) overflow-wrap="anywhere" color=lettering()
+        button class=LibraryButton testId="library-to-new" press=chooseFolder("new") disabled=disabled aria-pressed=(target == "new") min-height=44 padding=10 background-color=(target == "new" ? sand() : "transparent")
+          text (target == "new" ? "✓ New folder" : "New folder") color=oxide()
+        if kind == "new"
+          input type="text" aria-label="New folder name" id="library-edit-folder" testId="library-edit-folder" disabled=disabled input=typeFolder value=newName placeholder="Folder name" min-width=0 min-height=44
+      if issue != ""
+        text issue role="status" color=lettering() overflow-wrap="anywhere"
+      row gap=8 flex-wrap="wrap"
+        button class=LibraryButton press=cancelEdit testId="library-edit-cancel" disabled=disabled min-height=44 min-width=72 padding=10 background-color="transparent"
+          text "Cancel" color=lettering()
+        for ticket in [scope] key=ticket
+          button class=LibraryButton press=submit(ticket) testId="library-edit-save" disabled=(not canSave) min-height=44 min-width=72 padding=10 background-color=sand()
+            text "Save" font-weight=600 color=(canSave ? oxide() : caption())

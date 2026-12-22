@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-const [writer, layout, out, site, baseline] = process.argv.slice(2);
+const [writer, layout, out, site, baseline, filingCase] = process.argv.slice(2);
 const { chromium } = await import(process.env.EXACT_ROOT + '/node_modules/playwright-core/index.mjs');
 const root = join(out, 'store');
 assert.equal(readFileSync(join(root, '.synthetic-test')).length, 0);
@@ -105,7 +105,7 @@ async function largeText(label) {
   await page.setViewportSize({width:360,height:800});
   return lines;
 }
-try {
+async function presentation() {
   await launch(site);
   const first = await mounted();
   assert(!first.fixedPages);
@@ -209,6 +209,14 @@ try {
   assert.deepEqual(inventory(),before);
   assert.deepEqual(errors,[]);
   console.log('PASS supplemental Library projection, keyboard folder round trip and real Continue, replay refused, all bytes retained');
+}
+try {
+  if (filingCase) {
+    const {exercise} = await import('./filing-entry.mjs');
+    await launch(site, filingCase === 'projected');
+    await exercise(filingCase, {page, get, send, state, mounted, shelf, requests, inventory, capture, out});
+    assert.deepEqual(errors,[]);
+  } else await presentation();
 } finally {
   if (page) await page.close();
   await queue;
