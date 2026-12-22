@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash Library/Tests/run.sh [matched-base-commit | --filing]
+# Usage: bash Library/Tests/run.sh [matched-base-commit | --filing | --thumbnails]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${EXACT_ROOT:?Use the clean pinned Exact checkout with the JS compiler}"
@@ -14,6 +14,7 @@ out=$(cd "$out" && pwd -P)
 echo "Disposable Library run $out"
 git rev-parse HEAD HEAD^{tree} > "$out/revision"
 mode=presentation
+if [[ ${1:-} == --thumbnails ]]; then mode=thumbnails; shift; test "$#" = 0; fi
 if [[ ${1:-} == --filing ]]; then mode=filing; shift; test "$#" = 0; fi
 inputs=(app.contract app.ts app.json lasso.ts lasso.contract toolbar.contract saved-library.contract assets/folio-app-icon.png)
 build() {
@@ -24,7 +25,12 @@ build() {
         mkdir -p "$source/Library"
         git show "$2:Library/fileNotebook.ts" > "$source/Library/fileNotebook.ts"
     fi
-    cp Navigation/Tests/Linux/module.js "$source/modules/web/index.js"
+    if grep -q 'folio-thumbnail' "$source/app.json"; then
+        cp Navigation/Tests/Linux/module.js "$source/modules/web/ink.js"
+        cp Thumbnails/Tests/module.js "$source/modules/web/index.js"
+    else
+        cp Navigation/Tests/Linux/module.js "$source/modules/web/index.js"
+    fi
     "${CONTRACT:-$EXACT_ROOT/target/debug/contract}" build "$source/app.contract" --json --errors-only -o "$out/$1/app.plan"
     (cd "$EXACT_ROOT"; EXACT_APP_DIR="$source" bun host/web-js/build.mjs folio --out "$out/$1/site" --render js)
     local types=("$source/app.ts")
@@ -42,7 +48,8 @@ if [[ $# -gt 0 ]]; then
     git rev-parse "$ref" "$ref^{tree}" > "$out/baseline"
     build before "$ref"
     mkdir -p "$out/before/owner"
-    git archive "$ref" -- Storage/Sources/FolioStorage/PageStore.swift modules/apple Navigation Viewport PDF tests/lasso |
+    git archive "$ref" -- Storage/Sources/FolioStorage/PageStore.swift modules/apple Navigation Viewport PDF tests/lasso \
+        Library/{NotebookOrganization,FilingVisit}.swift Thumbnails |
         tar -x -C "$out/before/owner"
     (cd "$out/before/owner"; bash PDF/Integration/Tests/compile.sh "$out/before/host")
     base=("$out/before/site")
@@ -58,6 +65,12 @@ mkdir "$out/store"
 touch "$out/store/.synthetic-test"
 python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, "PDF/Tests"); from fixture import lecture; lecture(Path(sys.argv[1]), "Reference pages")' "$out/store/Lecture.pdf"
 entry=(node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out" "$out/primary/site")
+if [[ "$mode" == thumbnails ]]; then
+    "${entry[@]}" '' organizer | tee "$out/checks.log"
+    "${entry[@]}" '' organizer-cold | tee -a "$out/checks.log"
+    (cd "$out"; sha256sum organizer-*.png primary/app.plan checks.log revision > checksums.sha256)
+    exit 0
+fi
 if [[ "$mode" == presentation ]]; then
     "${entry[@]}" "${base[@]}" | tee "$out/checks.log"
     (cd "$out"; sha256sum *.png primary/app.plan checks.log revision > checksums.sha256)

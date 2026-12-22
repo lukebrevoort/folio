@@ -38,6 +38,8 @@ final class PDFLibrary<Background>: FilingCatalog {
     var needsLibrary: Bool { document == nil && index.recent != ordinary.originalID }
     var fixedPages: Bool { document != nil }
     var background: Background? { document?.background }
+    // The immutable import and existing writer, only while this document is active.
+    var openedPDF: PDFNotebook? { document?.book }
     var current: OriginalPageTurns {
         guard let book = document?.book else { return ordinary }
         return OriginalPageTurns(originalID: book.package, writer: book.writer)
