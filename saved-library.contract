@@ -24,10 +24,13 @@ fn ownsLibraryPage(book: LibraryItem, page: string): bool = book.kind == "notebo
 fn uniqueLibraryPage(items: LibraryItem[], id: string, page: string): bool = id != "" and page != "" and items.filter(row => row.id == id).length == 1 and items.filter(row => row.id == id and ownsLibraryPage(row, page)).length == 1 and items.filter(row => row.pageIDs.includes(page)).length == 1
 fn canOpenLibraryPage(items: LibraryItem[], positions: ReadingPosition[], id: string, requested: option<string>): bool = match requested { case some(page) => uniqueLibraryPage(items, id, page) and positions.filter(p => p.notebookID == id).length == 1 and positions.filter(p => p.notebookID == id and p.reachable and p.pageID == page).length == 1, case none => false }
 
-// A same-title neighbor can display the same page number. Name the folder
-// so the reader can tell which cover Continue will open.
+// Always show the current folder after a move. A root-level book also
+// needs its location when a same-title neighbor could be confused with it.
 fn libraryLocation(items: LibraryItem[], book: LibraryItem): string = match first(items.filter(row => row.kind == "folder" and some(row.id) == book.parentID)) { case some(folder) => folder.title, case none => book.parentID == none ? "Library" : "" }
-fn resumeLocation(items: LibraryItem[], book: LibraryItem, number: number): string = items.filter(row => row.kind == "notebook" and row.id != book.id and row.title == book.title and row.pageIDs.length >= number).length > 0 ? libraryLocation(items, book) : ""
+fn resumeLocation(items: LibraryItem[], book: LibraryItem, number: number): string = book.parentID != none or items.filter(row => row.kind == "notebook" and row.id != book.id and row.title == book.title and row.pageIDs.length >= number).length > 0 ? libraryLocation(items, book) : ""
+
+fn folderCount(items: LibraryItem[], folder: string): number = items.filter(entry => entry.parentID == some(folder)).length
+fn folderSummary(n: number): string = n == 1 ? "1 item" : `${n} items`
 
 shape SavedShelf
   visit: string
@@ -123,7 +126,7 @@ component SavedLibrary
           button press=back(ticket) disabled=disabled key=folderKey(true) id=(match folderID { case some(id) => `library-back-${id}`, case none => "" }) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" class=LibraryButton padding=0 background-color="transparent"
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color=oxide() font-size=labelSize() font-weight=600
         row gap=12 align-items="center" flex-wrap="wrap"
-          text heading testId="library-title" flex=1 min-width=0 font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+          text heading testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
           if folderID == none
             button press=choosePDF(ticket) disabled=disabled testId="library-import-pdf" aria-label="Import PDF from Files" class=LibraryButton min-height=46 display="flex" flex-direction="row" align-items="center" justify-content="center" gap=8 padding="8px 14px" background-color=sand() color=oxide()
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
@@ -142,23 +145,30 @@ component SavedLibrary
                   text (locationLabel == "" ? "Continue Writing" : `Continue in ${locationLabel}`) testId="continue-label" min-width=0 overflow-wrap="anywhere" font-size=labelSize() font-weight=600 color=oxide()
                   text `${book.title} · Page ${resumeNumber(positions, book)}` testId="continue-target" min-width=0 overflow-wrap="anywhere" text-wrap="balance" font-family=editorial font-size="clamp(22px, 0.875rem + 2vw, 34px)" color=lettering()
                 text "›" aria-hidden=true flex-shrink=0 font-size=28 color=oxide()
-              view height=1 background-color=rule()
           if childrenHere.length == 0
             column testId="library-empty" padding=24 border-radius=8 background-color=board()
               text (folderID == none ? "Your library is empty" : "This folder is empty") testId="library-empty-title" color=lettering() font-size="min(1.25rem, 24px)" font-weight=600 text-align="center"
           else
-            view display="grid" grid-template-columns="repeat(auto-fit, minmax(min(260px, 100%), 1fr))" gap=12 align-items="stretch" testId="library-items"
-              for item in childrenHere key=item.id
-                column min-width=0 border-radius=8 background-color=(item.kind == "folder" ? board() : "transparent")
-                  row flex-grow=1 align-items="flex-start"
-                    button press=enter(ticket, item) disabled=(disabled or (item.kind != "folder" and not canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)))) key=folderKey(item.kind == "folder") id=`library-item-${item.kind}-${item.id}` aria-label=(item.kind == "folder" ? `Open folder ${item.title}` : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)) ? `Open ${item.title}, page ${resumeNumber(positions, item)}` : `${item.title}, saved page unavailable`) testId=`library-open-${item.id}` class=LibraryButton flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" flex-wrap="wrap" align-items="center" gap=12 padding="12px clamp(12px, 3vw, 24px)" background-color="transparent"
-                      if item.kind == "folder"
-                        column width=38 flex-shrink=0
-                          view width=18 height=5 border-radius=2 background-color="light-dark(#96422B, #C07050)"
-                          view width=38 height=27 border-radius=4 background-color="light-dark(#C56B48, #EA9F7C)"
-                      else
-                        LibraryCover(identity=item.id, featured=false)
-                      // Keep each word intact beside the cover when it fits. Use the next row before breaking a word.
-                      row flex="1 1 min-content" min-width=0 flex-wrap="wrap" align-items="baseline" justify-content="space-between" gap="4px 12px"
-                        text item.title testId=`library-name-${item.id}` font-size="min(1.0625rem, 22px)" font-weight=600 overflow-wrap="break-word" max-width="100%" hyphens="none" color=lettering()
-                        text (item.kind == "folder" ? "Folder" : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)) ? `Page ${resumeNumber(positions, item)} of ${item.pageIDs.length}` : "Saved page unavailable") testId=`library-detail-${item.id}` font-size=labelSize() overflow-wrap="break-word" max-width="100%" color=caption()
+            column testId="library-items" gap=24
+              for group in ["folder", "notebook"] key=group
+                if childrenHere.filter(entry => entry.kind == group).length > 0
+                  column gap=12
+                    row align-items="center" gap=10
+                      text (group == "folder" ? "Folders" : "Notebooks") testId=`library-${group}-heading` role="heading" aria-level=2 font-size="min(1.125rem, 24px)" font-weight=600 color=lettering()
+                      text `${childrenHere.filter(entry => entry.kind == group).length}` testId=`library-${group}-count` color=oxide() font-weight=600 font-size=labelSize() font-variant-numeric="tabular-nums"
+                      view flex=1 height=1 background-color=rule()
+                    view display="grid" grid-template-columns="repeat(auto-fit, minmax(min(260px, 100%), 1fr))" gap=12 align-items="stretch"
+                      for item in childrenHere.filter(entry => entry.kind == group) key=item.id
+                        column min-width=0 border-radius=8 background-color=board()
+                          row flex-grow=1 align-items="flex-start"
+                            button press=enter(ticket, item) disabled=(disabled or (item.kind != "folder" and not canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)))) key=folderKey(item.kind == "folder") id=`library-item-${item.kind}-${item.id}` aria-label=(item.kind == "folder" ? `Open folder ${item.title}, ${folderSummary(folderCount(items, item.id))}` : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)) ? `Open ${item.title}, page ${resumeNumber(positions, item)}` : `${item.title}, saved page unavailable`) testId=`library-open-${item.id}` class=LibraryButton flex=1 align-self="stretch" min-width=0 min-height=76 display="flex" flex-direction="row" flex-wrap="wrap" align-items="center" gap=12 padding="12px clamp(12px, 3vw, 24px)" background-color="transparent"
+                              if item.kind == "folder"
+                                column width=38 flex-shrink=0
+                                  view width=18 height=5 border-radius=2 background-color="light-dark(#96422B, #C07050)"
+                                  view width=38 height=27 border-radius=4 background-color="light-dark(#C56B48, #EA9F7C)"
+                              else
+                                LibraryCover(identity=item.id, featured=false)
+                              // Keep each word intact beside the cover when it fits. Use the next row before breaking a word.
+                              column flex="1 1 min-content" min-width=0 align-items="flex-start" gap=4
+                                text item.title testId=`library-name-${item.id}` font-size="min(1.0625rem, 22px)" font-weight=600 overflow-wrap="break-word" max-width="100%" hyphens="none" color=lettering()
+                                text (item.kind == "folder" ? folderSummary(folderCount(items, item.id)) : canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)) ? `Page ${resumeNumber(positions, item)} of ${item.pageIDs.length}` : "Saved page unavailable") testId=`library-detail-${item.id}` font-size=labelSize() overflow-wrap="anywhere" max-width="100%" color=caption()
