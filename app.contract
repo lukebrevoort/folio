@@ -83,6 +83,11 @@ component Folio
   state erasing = false
   state revision = 0
   state pageListVisit = ""
+  state gridOpening = 0
+  state measuredGrid = ""
+  state gridSequence = 0
+  state gridTop = 0
+  state gridHeight = 0
   state filingOwner = ""
   resource viewport = exactViewport() as shape WriterSize
   resource host = exactPage() as shape HostPage
@@ -92,6 +97,14 @@ component Folio
   derive unavailable = pending(exportJob) or pending(operation) or pending(writing) or not writing.ready
   derive exportNotice = match exportJob { case some(copy) => copy.book == writing.book and copy.visit == writing.visit and copy.page == writing.active and copy.revision == writing.revision ? copy.message : "", case none => "" }
   derive showingPages = pageListVisit != "" and pageListVisit == writing.visit
+  derive pageColumns = max(1, min(writing.pages.length, min(6, floor((viewport.width - 18) / 100))))
+  // The paper picker replaces the scroll view. Its return must be
+  // measured again, even if the page, visit and column count are unchanged.
+  derive gridKey = `${writing.visit}/${gridOpening}/${writing.paperTicket}/${pageColumns}/${viewport.height < 640}`
+  derive gridReady = showingPages and not writing.paperChoosing and gridKey == measuredGrid and not writing.dirty and not writing.failed
+  // A column change can remount the cards before the next resize event.
+  // Reserve the sequence between measurements to withdraw the old rows.
+  derive gridSerial = gridSequence * 2 + (gridReady ? 0 : 1)
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive issue = failed(operation) and error == "" ? "Couldn’t complete that change." : error
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
@@ -157,6 +170,8 @@ component Folio
   action switchFinger(ticket: string)
     if not inputBlocked and not selecting and not paperOpen and ticket != "" and ticket == writing.fingerTicket
       pageListVisit = ""
+      gridOpening = gridOpening + 1
+      gridSequence = gridSequence + 1
       retire()
       send operation = fingerInput(turning ? "draw" : "swipe", ticket, writing.active, writing.book, writing.visit, writing.revision)
 
@@ -174,9 +189,28 @@ component Folio
     if showingPages and held != "" and held == writing.paperTicket and not inputBlocked and not selecting and not turning and not writing.fixedPages and writing.canvasMounted and (paperOpen != (value == "begin"))
       send operation = changePaper(value, held, writing.active, writing.book, writing.visit, writing.revision)
 
+  // The requested row may clamp at the end. Use the layout's actual
+  // scrollport on first layout and resize, then the host scroll events.
+  action measurePages(grid: string, w: number, h: number)
+    if showingPages and not writing.paperChoosing and grid == gridKey
+      let port = scrollMetrics("folio-page-grid")
+      gridTop = match port { case some(m) => m.scrollTop, case none => 0 }
+      gridHeight = match port { case some(m) => m.clientHeight, case none => 0 }
+      measuredGrid = grid
+      gridSequence = gridSequence + 1
+
+  action scrollPages(grid: string, x: number, y: number, event: ScrollEvent)
+    if showingPages and not writing.paperChoosing and grid == gridKey
+      gridTop = event.scrollTop
+      gridHeight = event.clientHeight
+      measuredGrid = grid
+      gridSequence = gridSequence + 1
+
   action togglePages
     if not locked and not writing.inLibrary
       pageListVisit = showingPages ? "" : writing.visit
+      gridOpening = gridOpening + 1
+      gridSequence = gridSequence + 1
 
   action refreshWriting
     refresh writing
@@ -331,13 +365,13 @@ component Folio
               column width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)"
                 // The position stays visible while only the cards scroll. Open on the current
                 // row using the same column count as the grid and its 80pt cards + 8pt gap.
-                for columns in [max(1, min(writing.pages.length, min(6, floor((viewport.width - 18) / 100))))] key=`${columns}/${viewport.height < 640}`
+                for columns in [pageColumns] key=gridKey
                   column role="group" aria-label="Pages" width="calc(100% - 16px)" max-width=max(240, columns * 122 + 18) align-self="center" margin-bottom=10 flex-shrink=0
                     box-sizing="border-box" border="1px solid light-dark(#D9D2C6, #625A51)" border-radius=16 background-color=board() box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
                     row align-items="center" justify-content="space-between" padding="10px 16px 2px" gap=8
                       text "Pages" font-family="Georgia, serif" font-size="min(1.25rem, 23px)" font-weight=600 color=lettering()
                       text `${activeTitle} of ${writing.pages.length}` testId="page-position" font-size="min(0.875rem, 17px)" font-weight=600 font-variant-numeric="tabular-nums" color=oxide()
-                    scroll testId="page-list" max-height=(viewport.height < 640 ? 100 : 188) scrollTop=(max(0, floor(writing.pages.map(p => p.id).indexOf(writing.active) / columns)) * 88) overscroll-behavior="contain"
+                    scroll id="folio-page-grid" testId="page-list" resize=measurePages(gridKey) scroll=scrollPages(gridKey) max-height=(viewport.height < 640 ? 100 : 188) scrollTop=(max(0, floor(writing.pages.map(p => p.id).indexOf(writing.active) / columns)) * 88) overscroll-behavior="contain"
                       view display="grid" grid-template-columns=`repeat(${columns}, minmax(0, 1fr))` gap=8 padding="8px 12px 12px" box-sizing="border-box" width="100%"
                         for page in writing.pages key=page.id
                           button class=WriterAction press=navigate("openPage", page.id, visit) disabled=(locked or page.id == writing.active) testId=`open-page-${page.id}`
@@ -388,7 +422,10 @@ component Folio
               text "Try again"
           if writing.ready
             column flex=1 min-height=0 width="100%" position="relative"
-              folio-ink bookId=writing.book visitId=writing.visit pageId=writing.active inkTool=(selecting ? "lasso" : erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+              folio-ink bookId=writing.book visitId=writing.visit pageId=writing.active
+                presentation=writing.thumbnailSession sourceRevision=writing.revision gridSequence=`${gridSerial}`
+                gridColumns=`${pageColumns}` gridTop=`${gridTop}` gridHeight=`${gridReady ? gridHeight : 0}`
+                inkTool=(selecting ? "lasso" : erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
               if selecting
                 if writing.fixedPages
                   if writing.canvasMounted

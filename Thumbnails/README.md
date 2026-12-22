@@ -12,6 +12,22 @@ again after drawing, and checks any resident writer snapshot before display.
 Changing the writer, editing or reusing a tile retires the old image. The app
 stores no thumbnails and opens no additional writer.
 
+## What runs when Pages is open
+
+The writer now mounts the [admission component](Scheduling/ThumbnailScheduler.swift)
+in the presentation. Each card registers its existing image slot once. The
+Exact scroller reports its measured offset and client height on layout and
+during scroll. The current writer checks the presentation and the order of
+those measurements. Changing the grid withdraws its previous rows before the
+replacement cards bind. Closing Pages withdraws every row.
+
+The current page has priority within the visible cards, followed by the
+nearest visible pages in document order for ties. One raster can finish
+after a scroll, close or visit change. It cannot publish into a retired
+card. Other work waits until that draw exits and then uses the latest window.
+Keep the row calculation in sync with the grid's 8 point top inset, 80 point
+cards and 8 point gap.
+
 ## Reproduce on Linux
 
 Use the [Library test setup](../Library/README.md) with the clean pinned Exact
@@ -38,6 +54,31 @@ PyMuPDF. Production uses PencilKit and Core Graphics in the iOS module. Neither
 the synthetic ink nor the browser bridge ships. The non-PDF Linux navigation
 harness exercises the generic icon fallback.
 
+### Large PDF
+
+```sh
+bash Thumbnails/Tests/scheduling.sh
+bash Library/Tests/run.sh --schedule
+FOLIO_LIBRARY_SWIFT_MODE=-O bash Library/Tests/run.sh --schedule
+```
+
+The app test imports a fresh 100-sheet PDF with unique landmarks and four
+edited sheets. It times three alternating opens each for pages 2 and 99,
+from tapping Pages to decoding the selected preview. It counts preceding
+raster starts, including those outside the measured scrollport. Only the
+ordering and correctness checks determine success. Linux times include the
+test image transport and the Python renderer.
+
+A separate launch holds the first raster while scrolling and while leaving
+the chooser. It checks every visible source landmark and ink sample, the
+same tile registrations across scroll, a neighbor tap, resizing to three
+columns and unchanged source and archive hashes. The final cold open
+switches to an ordinary notebook while the PDF is still rendering.
+Another notebook checks that canceling Paper returns to the selected
+row even after scrolling away. The test host relays
+Swift image updates independently of input so held draws cannot block the
+gesture that retires them.
+
 ## Integrated iPad check
 
 On a disposable notebook, draw distinct marks near opposite corners of two
@@ -46,3 +87,7 @@ corresponding editable page. Rotate, edit, reopen Pages and verify that an old
 image never replaces the new one. File the notebook, relaunch and continue.
 Check a cropped, rotated PDF with ink as well. Verify native thumbnail
 clipping, touch routing, accessibility and alignment on the integrated build.
+On a large PDF, open Pages near either end, scroll to the opposite end and
+back, then rotate and tap a neighbor while images are still loading. Check
+that the selected sheet is in view, visible cards fill and no old image
+reappears after closing and switching notebooks.

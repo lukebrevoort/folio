@@ -107,6 +107,15 @@ export async function exercise(mode, host) {
     assert.deepEqual(inventory(),before,'Showing previews must not write');
     return images;
   };
+  // A positive direct probe deliberately takes over a page's one live
+  // binding. Verify the displaced image clears, then mount the app's own
+  // tiles again and check all composited pixels before the next real tap.
+  const afterProbe=async (id,label)=>{
+    await img(id).waitFor({state:'detached'});
+    await get('pages').click();
+    await get('page-list').waitFor({state:'detached'});
+    await open(label);
+  };
   const props=id=>requests.findLast(r=>r.fixture==='tile' && r.number>0 && r.props.pageId===id).props;
   const probe=async (props,extra={})=>(await send({fixture:'tile',number:-1,props,...extra})).png;
   const originals=()=>Object.fromEntries(Object.entries(inventory()).filter(([p])=>
@@ -146,6 +155,7 @@ export async function exercise(mode, host) {
     }
     assert((await probe(a,{replace:b}))===images[1].png,'Reused tile painted its old page');
     assert.equal(await probe(a,{destroy:true}),'','Destroyed tile repainted');
+    await afterProbe(ids[1],'restored');
     await choose(ids[1],red);
     assert.equal(await probe(a),'');
     await open('selected');
@@ -154,6 +164,7 @@ export async function exercise(mode, host) {
     assert.notEqual(props(ids[0]).visitId,a.visitId);
     assert.equal(await probe(a),'','Old visit revived after a return to the same page');
     assert((await probe(props(ids[0])))===images[0].png,'Fresh visit failed to show stored blue marks');
+    await afterProbe(ids[0],'fresh');
     await choose(ids[0],blue);
     assert.deepEqual(originals(),files);
     console.log('PASS blue high left, red low right, blank, pointer selection, invalid props, tile reuse, retirement and A-B-A');
@@ -229,13 +240,13 @@ export async function exercise(mode, host) {
     const updated=await pixels(after.active);
     assert(updated.colors.includes(blue+' left high'));
     assert(updated.colors.some(c=>c.startsWith('255 ')),'Lost rotated PDF source');
+    await capture('revised');
     assert((await probe(fresh))===updated.png,'Current revision was refused');
     assert((await pixels(pdf.pages[0].id)).png===images[0].png,'Neighbor preview changed');
     const final=originals();
     assert.deepEqual(Object.keys(final).sort(),Object.keys(saved).sort());
     const changed=Object.keys(final).filter(p=>final[p]!==saved[p]);
     assert(changed.length===1 && changed[0].endsWith('/'+after.active+'.folio-page'));
-    await capture('revised');
     console.log('PASS same visit new revision, old presentation and revision rejected, one edited archive, neighbor unchanged');
   }
 }
