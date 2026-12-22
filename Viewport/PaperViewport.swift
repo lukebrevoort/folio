@@ -103,4 +103,31 @@ struct PaperViewport {
         if cancelled { frame = previous }
         start = nil
     }
+
+    /// Use an actual, simultaneously measured canvas transform for drawing.
+    /// Scroll views can round content extents to device pixels. Never replace
+    /// a measured offset by a clamped value under the ink.
+    func measured(size: CGSize, scale: CGFloat, offset: CGPoint) -> Self? {
+        guard size == frame.size, scale.isFinite, scale > 0, offset.x.isFinite, offset.y.isFinite,
+              scale >= fitScale * 0.999999, scale <= maximumScale * 1.000001 else { return nil }
+        var copy = self
+        copy.start = nil
+        copy.place(scale: scale, offset: offset)
+        guard abs(copy.frame.offset.x - offset.x) <= 0.5,
+              abs(copy.frame.offset.y - offset.y) <= 0.5 else { return nil }
+        copy.frame = Frame(scale: scale, offset: offset, size: size, paper: frame.paper)
+        return copy
+    }
+
+    /// The canvas must already be settled at its minimum zoom. Normalize
+    /// subpixel rounding only for the turn policy, never for rendering.
+    func fittedForTurn(minimum: CGFloat, content: CGSize) -> Self? {
+        guard minimum == frame.scale, abs(frame.scale - fitScale) <= fitScale * 0.000001,
+              abs(content.width - frame.scale * frame.paper.width) <= 0.5,
+              abs(content.height - frame.scale * frame.paper.height) <= 0.5,
+              let fit = PaperViewport(pageID: pageID, paper: frame.paper, size: frame.size),
+              abs(fit.frame.offset.x - frame.offset.x) <= 0.5,
+              abs(fit.frame.offset.y - frame.offset.y) <= 0.5 else { return nil }
+        return fit
+    }
 }

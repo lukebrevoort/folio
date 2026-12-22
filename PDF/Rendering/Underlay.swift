@@ -9,7 +9,7 @@ final class PDFUnderlay {
         fileprivate let canvas = UUID()
     }
 
-    struct Placement {
+    struct Placement: Equatable {
         let binding: Binding
         let frame: PaperViewport.Frame
         fileprivate let layout = UUID()
@@ -34,16 +34,7 @@ final class PDFUnderlay {
         /// Quartz targets the full paper in lower-left coordinates. Check its transform
         /// against the top-left ink projection before allowing any pixels to be drawn.
         func matchesQuartz(_ map: (CGPoint) -> CGPoint) -> Bool {
-            let crop = binding.page.geometry.crop
-            for x in [crop.minX, crop.maxX] {
-                for y in [crop.minY, crop.maxY] {
-                    let source = CGPoint(x: x, y: y)
-                    let target = map(source), expected = viewPoint(forPDF: source)
-                    guard abs(paperRect.minX + target.x - expected.x) <= 0.01,
-                          abs(paperRect.maxY - target.y - expected.y) <= 0.01 else { return false }
-                }
-            }
-            return true
+            binding.page.geometry.matchesBackground(size: paperRect.size, map: map)
         }
     }
 
@@ -98,5 +89,23 @@ final class PDFUnderlay {
 
     private func owns(_ binding: Binding) -> Bool {
         binding == current && writer?.active == binding.page.id && writer?.paperSession == binding.visit
+    }
+}
+
+extension PDFGeometry {
+    /// Confirm all four corners in top-left paper coordinates. The source
+    /// transform is local to the full crop, before the view origin is added.
+    func matchesBackground(size: CGSize, map: (CGPoint) -> CGPoint) -> Bool {
+        let scale = size.width / paperSize.width
+        guard scale.isFinite, scale > 0, abs(paperSize.height * scale - size.height) <= 0.01 else { return false }
+        for x in [crop.minX, crop.maxX] {
+            for y in [crop.minY, crop.maxY] {
+                let source = CGPoint(x: x, y: y)
+                let target = map(source), expected = paperPoint(source)
+                guard abs(target.x - expected.x * scale) <= 0.01,
+                      abs(size.height - target.y - expected.y * scale) <= 0.01 else { return false }
+            }
+        }
+        return true
     }
 }

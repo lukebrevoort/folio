@@ -49,6 +49,8 @@ private final class Admission {
     var settled = true
     var refuseRenderer = false
     var loseVisit = false
+    var replaceOrigin = false
+    var attached = true
     var refuseDecode = false
     func decode(_ data: Data) throws {
         if refuseDecode { throw PDFImportError.mismatch }
@@ -66,6 +68,7 @@ private struct Check {
                                            decode: { try gate.decode($0) }, prepare: { book in
             if gate.refuseRenderer { throw PDFImportError.unavailable }
             if gate.loseVisit { gate.settled = false }
+            if gate.replaceOrigin { gate.attached = false }
             return PDFUnderlay(book)
         })
         let nav = try WriterNavigation(writer: catalog.ordinary.writer, catalog: catalog,
@@ -93,11 +96,15 @@ private struct Check {
             gate.refuseRenderer = true
             check(await nav.importPDF(visit: shelf.visit) { file } == .refused)
             gate.refuseRenderer = false
+            gate.replaceOrigin = true
+            check(await nav.importPDF(visit: shelf.visit, retainsOrigin: { gate.attached }) { file } == .refused)
+            check(!gate.attached && nav.committedLocation == before)
+            gate.replaceOrigin = false
             gate.loseVisit = true
             check(await nav.importPDF(visit: shelf.visit) { file } == .refused)
             gate.settled = true
             check(nav.committedLocation == before && catalog.shelf(visit: shelf.visit) == shelf)
-            print("PASS cancel, stale visit, overlapping request, picker failure, render refusal and late loss of admission")
+            print("PASS cancel, stale visit, overlapping request, picker failure, render refusal, replaced session and late loss of admission")
         case "import":
             let shelf = await leave(nav)
             check(shelf.items.count == 1 && shelf.items[0].pageIDs.count == 2)

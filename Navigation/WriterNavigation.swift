@@ -40,6 +40,7 @@ struct WriterCommand {
 protocol NotebookCatalog: AnyObject {
     var current: OriginalPageTurns { get }
     var fixedPages: Bool { get }
+    var needsLibrary: Bool { get }
     func shelf(visit: UUID) -> SavedShelf
     func open(book: UUID, page: UUID, admitted: @MainActor () -> Bool) async throws
     func addPDF(from file: URL, admitted: @MainActor () -> Bool) async throws
@@ -76,7 +77,12 @@ final class WriterNavigation: NotebookRouteOwner {
         self.catalog = catalog
         self.decode = decode
         self.settled = settled
-        guard original.savedPage?.valid == true, current.savedPage?.valid == true else { throw CocoaError(.fileReadCorruptFile) }
+        guard let page = original.savedPage, page.valid, current.savedPage?.valid == true else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if let catalog, catalog.needsLibrary {
+            library = (catalog.shelf(visit: UUID()), page)
+        }
     }
 
     var inLibrary: Bool { library != nil }
@@ -96,10 +102,14 @@ final class WriterNavigation: NotebookRouteOwner {
                                  visibleStrokeCount: inLibrary ? 0 : strokes)
         state["inLibrary"] = inLibrary
         state["swipeAvailable"] = swipe && !inLibrary
+        state["fixedPages"] = catalog?.fixedPages == true
         state["book"] = book.uuidString
         state["visit"] = (library?.shelf.visit ?? writer.paperSession).uuidString
         state["revision"] = writer.active.flatMap { writer.pages.snapshot(for: $0) }.map { String($0.revision) } ?? ""
         state["shelf"] = library?.shelf.payload ?? ["visit": "", "items": [], "positions": [], "recent": NSNull()]
+        if catalog?.needsLibrary == true {
+            state["error"] = "The last PDF couldn’t be opened. Choose another notebook."
+        }
         if routes.needsRecovery {
             state["ready"] = false
             state["error"] = "Page change could not be confirmed. Reopen Folio before continuing."
@@ -130,13 +140,14 @@ final class WriterNavigation: NotebookRouteOwner {
             library?.shelf.visit == visit && committedLocation != nil
     }
 
-    func importPDF(visit: UUID, pick: @MainActor () async throws -> URL?) async -> ImportResult {
+    func importPDF(visit: UUID, retainsOrigin: @MainActor () -> Bool = { true },
+                   pick: @MainActor () async throws -> URL?) async -> ImportResult {
         guard let catalog, canImport(visit: visit), let held = library else { return .refused }
         picking = true
         defer { picking = false }
         routes.interrupt()
         func admitted() -> Bool {
-            !Task.isCancelled && !routes.busy && !routes.needsRecovery &&
+            !Task.isCancelled && retainsOrigin() && !routes.busy && !routes.needsRecovery &&
                 committedLocation == .library(held.shelf)
         }
         do {
@@ -176,7 +187,7 @@ final class WriterNavigation: NotebookRouteOwner {
         case let .openNotebook(shelf, folder, target, page):
             guard let held = library, held.shelf == shelf, folder == nil,
                   shelf.allows(folder: folder, book: target, page: page) else { return .refused }
-            if target != book {
+            if target != book || catalog?.needsLibrary == true {
                 guard let catalog else { return .refused }
                 do { try await catalog.open(book: target, page: page, admitted: admitted) }
                 catch { return .refused }

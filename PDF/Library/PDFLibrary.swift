@@ -35,6 +35,7 @@ final class PDFLibrary<Background>: NotebookCatalog {
     private var document: Document?
     private static var indexLimit: Int { 2 * 1024 * 1024 }
 
+    var needsLibrary: Bool { document == nil && index.recent != ordinary.originalID }
     var fixedPages: Bool { document != nil }
     var background: Background? { document?.background }
     var current: OriginalPageTurns {
@@ -75,13 +76,25 @@ final class PDFLibrary<Background>: NotebookCatalog {
               index.documents.allSatisfy({ entry in
                   entry.receipt.manifestSHA256.count == 32 && !entry.title.isEmpty &&
                       (1...PDFImports.maxPages).contains(entry.order.count) &&
-                      (entry.parked == nil) == (entry.id == index.recent)
+                      Set(entry.order).count == entry.order.count &&
+                      (entry.id != index.recent || entry.parked == nil)
               }) else { throw PDFImportError.mismatch }
         if index.recent != original {
             guard let entry = index.documents.first(where: { $0.id == index.recent }) else {
                 throw PDFImportError.mismatch
             }
-            document = try await load(entry)
+            // Never paint a substitute page if the last package is unavailable.
+            // Offer the other notebooks explicitly, without changing Continue.
+            do { document = try await load(entry) }
+            catch { try Task.checkCancellation() }
+        }
+        // A previously unavailable document has no confirmed parked page.
+        // Restore its UUID only from a newly verified package on cold open.
+        for i in index.documents.indices where index.documents[i].id != index.recent &&
+            index.documents[i].parked == nil {
+            let recovered = try? await load(index.documents[i])
+            try Task.checkCancellation()
+            index.documents[i].parked = recovered?.book.writer.active
         }
         guard valid(index, document) else { throw PDFImportError.mismatch }
     }
@@ -119,13 +132,14 @@ final class PDFLibrary<Background>: NotebookCatalog {
                 positions.append(.init(notebookID: entry.id, pageID: id, reachable: true))
             }
         }
-        return SavedShelf(visit: visit, items: items, positions: positions, recent: index.recent)
+        let recent = live != nil || index.recent == ordinary.originalID ? index.recent : nil
+        return SavedShelf(visit: visit, items: items, positions: positions, recent: recent)
     }
 
     private func valid(_ next: Index, _ live: Document?) -> Bool {
         let shelf = project(next, live, UUID())
-        return shelf.isValid && shelf.positions.count == next.documents.count + 1 &&
-            next.recent == (live?.book.package ?? ordinary.originalID)
+        return shelf.isValid && shelf.positions.contains { $0.notebookID == ordinary.originalID } &&
+            (live == nil || next.recent == live?.book.package)
     }
 
     private func commit(_ next: Index, _ live: Document?, admitted: @MainActor () -> Bool) throws {
