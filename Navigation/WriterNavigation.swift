@@ -34,34 +34,57 @@ struct WriterCommand {
     }
 }
 
-/// Navigation on the one original notebook. No catalog directory is opened
-/// here and no second PageStore, save queue, or reading position is created.
+/// Optional Library owner. It reopens the exact advertised position before
+/// committing a switch. The original blank writer still owns its own index.
+@MainActor
+protocol NotebookCatalog: AnyObject {
+    var current: OriginalPageTurns { get }
+    var fixedPages: Bool { get }
+    func shelf(visit: UUID) -> SavedShelf
+    func open(book: UUID, page: UUID, admitted: @MainActor () -> Bool) async throws
+    func addPDF(from file: URL, admitted: @MainActor () -> Bool) async throws
+    func turn(_ request: NotebookRoutes.Request, admitted: @MainActor () -> Bool)
+        async throws -> NotebookRoutes.Acknowledgment
+}
+
+/// One route queue for pages, Library and Continue. The Files picker owns
+/// one admission from a settled Library visit, never the writer's canvas.
 @MainActor
 final class WriterNavigation: NotebookRouteOwner {
     private let original: OriginalPageTurns
+    private let catalog: (any NotebookCatalog)?
+    private var current: OriginalPageTurns { catalog?.current ?? original }
+    private var picking = false
     private let decode: @MainActor (Data) throws -> Void
     private let settled: @MainActor () -> Bool
     private var library: (shelf: SavedShelf, source: NotebookRoutes.Page)?
     private(set) lazy var routes = NotebookRoutes(owner: self)
 
-    init(writer: InkNotebook, settled: @escaping @MainActor () -> Bool,
-         decode: @escaping @MainActor (Data) throws -> Void) throws {
+    static func originalID(_ writer: InkNotebook) throws -> UUID {
         // This writer is append-only. Namespace its first durable page UUID
         // as a book key (v4 -> custom v8), stable across sessions, with no
         // change to the notebook index. Never infer a key from a title.
         guard var key = writer.firstPageID?.uuid else { throw CocoaError(.fileReadCorruptFile) }
         key.6 ^= 0xc0
-        original = OriginalPageTurns(originalID: UUID(uuid: key), writer: writer)
+        return UUID(uuid: key)
+    }
+
+    init(writer: InkNotebook, catalog: (any NotebookCatalog)? = nil,
+         settled: @escaping @MainActor () -> Bool,
+         decode: @escaping @MainActor (Data) throws -> Void) throws {
+        original = OriginalPageTurns(originalID: try Self.originalID(writer), writer: writer)
+        self.catalog = catalog
         self.decode = decode
         self.settled = settled
-        guard original.savedPage?.valid == true else { throw CocoaError(.fileReadCorruptFile) }
+        guard original.savedPage?.valid == true, current.savedPage?.valid == true else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     var inLibrary: Bool { library != nil }
-    var book: UUID { original.originalID }
+    var book: UUID { current.originalID }
+    var writer: InkNotebook { current.writer }
 
     var committedLocation: NotebookRoutes.Location? {
-        guard settled(), let page = original.savedPage, page.valid else { return nil }
+        guard settled(), let page = current.savedPage, page.valid else { return nil }
         if let library {
             return library.source == page ? .library(library.shelf) : nil
         }
@@ -69,7 +92,6 @@ final class WriterNavigation: NotebookRouteOwner {
     }
 
     func state(saving: Bool, mounted: Bool, strokes: Int, swipe: Bool) -> [String: Any] {
-        let writer = original.writer
         var state = writer.state(saving: saving, canvasMounted: mounted && !inLibrary,
                                  visibleStrokeCount: inLibrary ? 0 : strokes)
         state["inLibrary"] = inLibrary
@@ -87,17 +109,43 @@ final class WriterNavigation: NotebookRouteOwner {
 
     /// Check both on admission and when the command reaches the writer queue.
     func accepts(_ command: WriterCommand) -> Bool {
-        let writer = original.writer
-        guard !routes.busy, !routes.needsRecovery, command.book == book else { return false }
+        guard !picking, !routes.busy, !routes.needsRecovery else { return false }
         if let library {
             guard command.op == "openNotebook", command.visit == library.shelf.visit,
-                  library.source == original.savedPage else { return false }
-            return library.shelf.allows(folder: UUID(uuidString: command.folder), book: book, page: command.page)
+                  library.source == current.savedPage else { return false }
+            return library.shelf.allows(folder: UUID(uuidString: command.folder), book: command.book, page: command.page)
         }
-        guard command.op != "openNotebook", command.visit == writer.paperSession,
+        guard command.op != "openNotebook", command.book == book,
+              command.op != "newPage" || catalog?.fixedPages != true,
+              command.visit == writer.paperSession,
               let source = writer.active, command.source == source,
               let live = writer.pages.snapshot(for: source), live.revision == command.revision else { return false }
         return command.op == "retry" || (writer.pages.pendingPageIDs.isEmpty && writer.contains(command.page))
+    }
+
+    enum ImportResult { case selected, cancelled, refused }
+
+    func canImport(visit: UUID) -> Bool {
+        !picking && catalog != nil && !routes.busy && !routes.needsRecovery &&
+            library?.shelf.visit == visit && committedLocation != nil
+    }
+
+    func importPDF(visit: UUID, pick: @MainActor () async throws -> URL?) async -> ImportResult {
+        guard let catalog, canImport(visit: visit), let held = library else { return .refused }
+        picking = true
+        defer { picking = false }
+        routes.interrupt()
+        func admitted() -> Bool {
+            !Task.isCancelled && !routes.busy && !routes.needsRecovery &&
+                committedLocation == .library(held.shelf)
+        }
+        do {
+            guard let file = try await pick() else { return .cancelled }
+            guard admitted() else { return .refused }
+            try await catalog.addPDF(from: file, admitted: admitted)
+            library = nil
+            return .selected
+        } catch { return .refused }
     }
 
     func navigate(_ command: WriterCommand) async -> NotebookRoutes.Result {
@@ -116,19 +164,26 @@ final class WriterNavigation: NotebookRouteOwner {
 
     func apply(_ request: NotebookRoutes.Request,
                admitted: @MainActor () -> Bool) async throws -> NotebookRoutes.Acknowledgment {
-        guard admitted() else { return .refused }
+        guard !picking, admitted() else { return .refused }
         switch request {
         case .returnToLibrary(let page):
-            let shelf = SavedShelf(visit: UUID(), items: [
+            let shelf = catalog?.shelf(visit: UUID()) ?? SavedShelf(visit: UUID(), items: [
                 .init(id: book, parentID: nil, title: "My notebook", kind: .notebook, pageIDs: page.order)
             ], positions: [.init(notebookID: book, pageID: page.pageID, reachable: true)], recent: book)
             guard shelf.isValid, admitted() else { return .refused }
             library = (shelf, page)
             return .selected
         case let .openNotebook(shelf, folder, target, page):
-            let writer = original.writer
-            guard let held = library, held.shelf == shelf, folder == nil, target == book,
-                  held.source.pageID == page, writer.active == page,
+            guard let held = library, held.shelf == shelf, folder == nil,
+                  shelf.allows(folder: folder, book: target, page: page) else { return .refused }
+            if target != book {
+                guard let catalog else { return .refused }
+                do { try await catalog.open(book: target, page: page, admitted: admitted) }
+                catch { return .refused }
+                library = nil
+                return .selected
+            }
+            guard held.source.pageID == page, writer.active == page,
                   let snapshot = writer.pages.snapshot(for: page), snapshot.revision == held.source.revision,
                   !snapshot.pending else { return .refused }
             do { try decode(snapshot.archive) } catch { return .refused }
@@ -137,6 +192,9 @@ final class WriterNavigation: NotebookRouteOwner {
             library = nil
             return .selected
         case .openPage, .append:
+            if let catalog, catalog.fixedPages {
+                return try await catalog.turn(request, admitted: admitted)
+            }
             return try await original.apply(request, admitted: admitted, decode: decode)
         }
     }
