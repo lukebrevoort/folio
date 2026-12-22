@@ -842,7 +842,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var reportedMountedPage: UUID?
     private var reportedLassoViewport: LassoViewport?
     private var preview: LassoPreview?
-    private var lastLassoRender: PKDrawing?
+    private var protectedDrawing: PKDrawing?
     private var lassoEdit: InkPages.Edit?
     private var pageID: UUID?
     private var requestedID: UUID?
@@ -892,8 +892,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     // writer state. A refused mode command is never deferred.
     func finishToolChangeIfIdle() {
         guard toolNeedsUpdate, !usingTool, drawingContactIdle, canvasMounted,
-              let pageID, module.acceptsInk(on: pageID),
-              tool is PKEraserTool || canvas?.tool is PKEraserTool else { return }
+              let pageID, module.acceptsInk(on: pageID) else { return }
         applyTool()
         updateInput()
     }
@@ -942,16 +941,15 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         let drawing = try decodeDrawing(archive)
         module.lassoEdits[edit.pageID] = edit
         lassoEdit = edit
-        paintLasso(drawing, on: owner)
+        paintProtected(drawing, on: owner)
     }
 
-    // An accepted Lasso edit supersedes earlier whole-drawing callbacks.
-    // Preserve it through Done, until an enabled drawing tool begins a new
-    // contact. Before that first edit the existing Pen may still finish.
-    func paintLasso(_ drawing: PKDrawing, on owner: PKCanvasView) {
+    // An accepted Lasso edit or a refused tool Begin supersedes late
+    // whole-drawing callbacks until a new, admitted contact takes over.
+    private func paintProtected(_ drawing: PKDrawing, on owner: PKCanvasView) {
         owner.delegate = nil
         owner.drawing = drawing
-        lastLassoRender = owner.drawing
+        protectedDrawing = owner.drawing
         lastArchive = owner.drawing.dataRepresentation()
         owner.delegate = self
     }
@@ -1045,12 +1043,11 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             // A → B → A can finish before the host sends any new props.
             install(drawing, pageID: pageID)
         }
-        // Never draw through a rejected switch, including a canvas that
-        // kept an Eraser when the user selected Pen.
-        let matches = toolNeedsUpdate || canvas.map {
-            tool is PKEraserTool ? eraser.matches($0.tool) : !($0.tool is PKEraserTool)
-        } == true
-        canvas?.isUserInteractionEnabled = acceptsInput && matches && !(canvas?.tool is PKLassoTool)
+        // A pending switch belongs to the next stroke. Leave the admitted
+        // contact alone, but close input between contacts until readback.
+        if let canvas {
+            canvas.isUserInteractionEnabled = acceptsInput && (usingTool || readyForStroke(canvas))
+        }
         // History installs a fresh canvas without a setProps pass. Publish
         // its final input owner too, so leaving Lasso retires that ticket.
         reportMountIfChanged()
@@ -1092,7 +1089,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         history.removeAll()
         issuedEraserTicket = nil
         previewTurn = nil
-        lastLassoRender = nil
+        protectedDrawing = nil
         canvas = nil
         erase = nil
         eraseStart = nil
@@ -1124,7 +1121,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         next.drawing = drawing
         // A canvas installed directly into Lasso has no prior Pen input.
         lassoEdit = module.lassoEdits[pageID]
-        if tool is PKLassoTool { lastLassoRender = next.drawing }
+        if tool is PKLassoTool { protectedDrawing = next.drawing }
         lastArchive = next.drawing.dataRepresentation()
         canvas = next
         self.pageID = pageID
@@ -1134,13 +1131,33 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         toolNeedsUpdate = false
     }
 
+    private func readyForStroke(_ owner: PKCanvasView) -> Bool {
+        guard !toolNeedsUpdate else { return false }
+        if let ink = tool as? PKInkingTool { return (owner.tool as? PKInkingTool) == ink }
+        return tool is PKEraserTool && eraser.matches(owner.tool)
+    }
+
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         guard canvasView === canvas, !usingTool, !(canvasView.tool is PKLassoTool), fingerMode != "swipe" else { return }
         invalidateInputTickets()
-        if lastLassoRender != nil {
+        // A touch routed before a props change can still deliver Begin.
+        // Refuse it before acquiring an erase or accepting any new ink.
+        if !readyForStroke(canvasView) {
+            canvasView.isUserInteractionEnabled = false
+            if settling && erase != nil { capture() }
+            guard let lastArchive, let saved = try? decodeDrawing(lastArchive) else {
+                disconnectCanvas()
+                return
+            }
+            protectedDrawing = saved
+            if canvasView.drawing != saved { paintProtected(saved, on: canvasView) }
+            return
+        }
+        if let saved = protectedDrawing {
             guard !retired, canvasMounted, canvasView.isUserInteractionEnabled,
                   let pageID, module.acceptsInk(on: pageID) else { return }
-            lastLassoRender = nil
+            if canvasView.drawing != saved { paintProtected(saved, on: canvasView) }
+            protectedDrawing = nil
         }
         if erase != nil { capture() }
         erase = nil
@@ -1162,18 +1179,22 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         guard canvasView === canvas, !usingTool else { return }
         endDrag()
         capture()
-        if lastLassoRender == nil { settleStroke() }
+        if protectedDrawing == nil { settleStroke() }
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        guard canvasView === canvas, lastLassoRender == nil else { return }
+        guard canvasView === canvas else { return }
+        guard protectedDrawing == nil else {
+            finishToolChangeIfIdle()
+            return
+        }
         usingTool = false
         // Read the erase on the existing queued pass. A later restoration
         // can still retract it until a new contact or canvas takes over.
         if erase == nil { capture() }
         settleStroke()
         applyTool()
-        if canvasView.tool is PKLassoTool || canvasView.tool is PKEraserTool || tool is PKEraserTool { updateInput() }
+        if toolNeedsUpdate || canvasView.tool is PKLassoTool || canvasView.tool is PKEraserTool || tool is PKEraserTool { updateInput() }
     }
 
     private func settleStroke() {
@@ -1194,8 +1215,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
               module.canCapture(self, book: book, visit: visit, page: pageID),
               lassoEdit == module.lassoEdits[pageID] else { return }
         let drawing = canvas.drawing
-        if let lastLassoRender {
-            if drawing != lastLassoRender { paintLasso(lastLassoRender, on: canvas) }
+        if let protectedDrawing {
+            if drawing != protectedDrawing { paintProtected(protectedDrawing, on: canvas) }
             return
         }
         var archive = drawing.dataRepresentation()
@@ -1210,10 +1231,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func applyTool() {
-        guard !usingTool, toolNeedsUpdate, let canvas else { return }
-        // The recognizer can already own the drawing contact before the
-        // delegate reports Begin. Keep it in place through the active contact.
-        if (tool is PKEraserTool || canvas.tool is PKEraserTool) && !drawingContactIdle { return }
+        // Even a rapid A → B → A must wait for the recognizer to release
+        // its touch. The final props alone cannot acknowledge that handoff.
+        guard !usingTool, toolNeedsUpdate, let canvas, drawingContactIdle else { return }
         toolNeedsUpdate = false
         canvas.tool = tool
     }

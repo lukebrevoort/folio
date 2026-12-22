@@ -144,6 +144,154 @@ extension Mounted {
         }
     }
 
+    // The writer must not require a hit test or a state refresh between
+    // contacts. Direct delegate injections deliberately skip both.
+    private func noIdleObservation(pixel: Bool) async throws {
+        try await start(seed: true)
+        let one = Self.original + [Mark("redo", 80, 115)]
+        await contact(one)
+        try await history("undo", Self.original, revision: 2)
+        try set("eraser")
+        if pixel { try await choose(choice("pixel"), accepted: true) }
+        let live = canvas, before = try file(page), writes = try PageWrites(root)
+        let wrongPen = Self.original + [Mark("stale", 95, 105)]
+        let wrongErase = Array(Self.original.dropFirst())
+        for route in ["gap", "continuous", "early End", "round trip"] {
+            for toPen in [true, false] {
+                let from = toPen ? "eraser" : "pen", desired = toPen ? "pen" : "eraser"
+                let label = "pixel=\(pixel) route=\(route) target=\(desired)"
+                try set(from)
+                let gesture = live.drawingGestureRecognizer
+                _ = instance.view.hitTest(CGPoint(x: 50, y: 50), with: nil)
+                gesture.numberOfTouches = 1
+                if route == "early End" { live.delegate!.canvasViewDidBeginUsingTool(live) }
+                try set(desired)
+                if route == "round trip" { try set(from) }
+                if route == "early End" {
+                    try expect(live.isUserInteractionEnabled, "interrupted admitted contact \(label)")
+                    live.delegate!.canvasViewDidEndUsingTool(live)
+                }
+                await module.drainFixtureQueue()
+                try expect((live.tool is PKEraserTool) == toPen, "switched under held contact \(label)")
+                // A continuous touch may have hit the canvas before the
+                // switch. Other routes deliberately omit an idle refresh.
+                if route != "continuous" {
+                    gesture.numberOfTouches = 0
+                    gesture.numberOfTouches = 1
+                }
+                let blocked = !live.isUserInteractionEnabled
+                live.delegate!.canvasViewDidBeginUsingTool(live)
+                live.drawing.strokes = toPen ? wrongErase : wrongPen
+                gesture.numberOfTouches = 0
+                live.delegate!.canvasViewDidEndUsingTool(live)
+                await module.drainFixtureQueue()
+                try expect(try file(page) == before, "old tool wrote a new edit \(label)")
+                live.drawing.strokes = wrongPen
+                await module.drainFixtureQueue()
+                try expect(blocked && live === canvas, "old tool still admitted input \(label)")
+                try verify(Self.original, revision: 2)
+                try expect(await state()["canRedo"] as? Bool == true, "refusal lost Redo \(label)")
+                let erasing = (live.tool as? PKEraserTool)?.eraserType == (pixel ? .bitmap : .vector)
+                let final = route == "round trip" ? from : desired
+                try expect(live.isUserInteractionEnabled && (final == "pen" ? live.tool is PKInkingTool : erasing),
+                           "requested tool unavailable after release \(label)")
+            }
+        }
+        try writes.check(0)
+        // A refused Begin must not suppress the next acknowledged contact.
+        try set("eraser")
+        await contact(wrongErase)
+        try writes.check(1)
+        try verify(wrongErase, revision: 3)
+        try await history("undo", Self.original, revision: 4)
+        try await history("redo", wrongErase, revision: 5)
+        print("PASS no idle observation, stale Begin and late change refused, preserved Redo, fresh edit \(pixel ? "Pixel" : "Stroke")")
+    }
+
+    private func preserveAdmittedStroke() async throws {
+        try await start(seed: true)
+        let live = canvas, writes = try PageWrites(root)
+        let gesture = live.drawingGestureRecognizer
+        let one = Self.original + [Mark("finish", 129, 10)]
+        gesture.numberOfTouches = 1
+        live.delegate!.canvasViewDidBeginUsingTool(live)
+        live.drawing.strokes = one
+        try set("eraser")
+        try set("pen")
+        try set("eraser")
+        try expect(live.isUserInteractionEnabled && live.tool is PKInkingTool, "held Pen lost ownership")
+        try writes.check(0)
+        live.delegate!.canvasViewDidEndUsingTool(live)
+        await module.drainFixtureQueue()
+        try verify(one, revision: 1)
+        try writes.check(1)
+        try expect(!live.isUserInteractionEnabled, "early End reopened an unconfirmed tool")
+        gesture.numberOfTouches = 0
+        _ = instance.view.hitTest(CGPoint(x: 50, y: 50), with: nil)
+        try expect(live.isUserInteractionEnabled && live.tool is PKEraserTool, "did not hand off to Stroke")
+
+        gesture.numberOfTouches = 1
+        live.delegate!.canvasViewDidBeginUsingTool(live)
+        live.drawing.strokes = Self.original
+        try set("pen")
+        try expect(live.isUserInteractionEnabled && live.tool is PKEraserTool, "interrupted admitted Stroke")
+        gesture.numberOfTouches = 0
+        live.delegate!.canvasViewDidEndUsingTool(live)
+        await module.drainFixtureQueue()
+        try verify(Self.original, revision: 2)
+        try writes.check(1)
+        try expect(live.isUserInteractionEnabled && live.tool is PKInkingTool, "missing fresh Pen")
+        // Retire a pending canvas and force callbacks from its saved delegate.
+        gesture.numberOfTouches = 1
+        try set("eraser")
+        let previous = live.delegate!
+        try mount("pen")
+        previous.canvasViewDidBeginUsingTool(live)
+        live.drawing.strokes = one
+        previous.canvasViewDrawingDidChange(live)
+        previous.canvasViewDidEndUsingTool(live)
+        await module.drainFixtureQueue()
+        try verify(Self.original, revision: 2)
+        try writes.check(0)
+        await contact(one)
+        try verify(one, revision: 3)
+        try writes.check(1)
+        print("PASS admitted Pen and Stroke complete once across rapid switches, remount rejects old callbacks")
+    }
+
+    // A mode command differs from a tool prop. Refuse the command outright
+    // during a stroke, leave the active tool alone and require a fresh choice.
+    private func heldModeChange(_ full: [Mark], _ partial: [Mark]) async throws {
+        try await start(seed: true)
+        await contact(full)
+        try set("eraser")
+        try await choose(choice("pixel"), accepted: true)
+        let live = canvas, writes = try PageWrites(root)
+        for (target, result) in [("stroke", partial), ("pixel", Self.original)] {
+            let request = await choice(target)
+            try expect(request["ticket"] != "", "missing pre-contact ticket")
+            live.drawingGestureRecognizer.numberOfTouches = 1
+            live.delegate!.canvasViewDidBeginUsingTool(live)
+            live.drawing.strokes = result
+            try await choose(request, accepted: false)
+            let held = await eraserState()
+            let original = target == "stroke" ? "pixel" : "stroke"
+            try expect(held["eraserMode"] as? String == original && held["eraserTicket"] as? String == "" &&
+                       live.isUserInteractionEnabled, "mode command disturbed the active stroke")
+            try writes.check(0)
+            live.drawingGestureRecognizer.numberOfTouches = 0
+            live.delegate!.canvasViewDidEndUsingTool(live)
+            await module.drainFixtureQueue()
+            try writes.check(1)
+            try verify(result, revision: target == "stroke" ? 2 : 3)
+            try await choose(request, accepted: false)
+            try expect(await eraserState()["eraserMode"] as? String == original, "held command applied later")
+            try await choose(choice(target), accepted: true)
+            try writes.check(0)
+        }
+        print("PASS Pixel to Stroke and back refuse held changes, current contact saves once, only fresh choice accepted")
+    }
+
     private func checkModeBoundary() async throws {
         let writes = try PageWrites(root)
         // First tool selection is a props update. A canvas that kept Pen
@@ -154,6 +302,8 @@ extension Mounted {
         let refused = await eraserState()
         try expect(refused["eraserMode"] as? String == "" && refused["eraserTicket"] as? String == "" &&
                    !canvas.isUserInteractionEnabled, "uninstalled Eraser exposed a mode or accepted ink")
+        await contact(Self.original + [Mark("declined-pen", 73, 101)])
+        try verify(Self.original, revision: 0)
         canvas.refuseEraser = false
         try set("pen")
         try set("eraser")
@@ -267,6 +417,8 @@ extension Mounted {
         try set("pen")
         try expect(!live.isUserInteractionEnabled && (live.tool as? PKEraserTool)?.eraserType == .bitmap,
                    "declined Pen left Pixel accepting input")
+        await contact(Array(Self.original.dropFirst()))
+        try verify(Self.original, revision: 0)
         live.refusePen = false
         try set("eraser")
         try expect(live.isUserInteractionEnabled && live === canvas, "fresh Eraser did not restore the original canvas")
@@ -325,6 +477,12 @@ extension Mounted {
             return
         }
 
+        for pixel in [false, true] {
+            let proof = Mounted(root.appendingPathComponent(pixel ? "pixel-handoff" : "stroke-handoff"))
+            try await proof.noIdleObservation(pixel: pixel)
+        }
+        try await Mounted(root.appendingPathComponent("active-handoff")).preserveAdmittedStroke()
+        try await Mounted(root.appendingPathComponent("held-mode")).heldModeChange(full, partial)
         try await rejectMaskLoss(cut)
         try await checkModeBoundary()
         try set("pen")

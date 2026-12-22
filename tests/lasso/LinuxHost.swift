@@ -50,8 +50,11 @@ class ExactNativeInstance {
     func destroy() {}
 }
 
-struct UIColor {
-    init(red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 1) {}
+struct UIColor: Equatable {
+    let components: [CGFloat]
+    init(red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 1) {
+        components = [red, green, blue, alpha]
+    }
     static let black = UIColor(), clear = UIColor(alpha: 0)
 }
 struct UndoManager {}
@@ -94,12 +97,17 @@ struct UndoManager {}
     var undoManager: UndoManager? { nil }
 }
 protocol PKTool {}
-struct PKInkingTool: PKTool {
+struct PKInkingTool: PKTool, Equatable {
     enum InkType {
         case pen, marker
         var validWidthRange: ClosedRange<CGFloat> { 0.5...12 }
     }
-    init(_ ink: InkType, color: UIColor, width: CGFloat) {}
+    let inkType: InkType, color: UIColor, width: CGFloat
+    init(_ ink: InkType, color: UIColor, width: CGFloat) {
+        inkType = ink
+        self.color = color
+        self.width = width
+    }
 }
 struct PKEraserTool: PKTool {
     enum Kind { case vector, bitmap }
