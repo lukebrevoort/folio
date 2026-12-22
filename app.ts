@@ -1,3 +1,4 @@
+import { fileNotebook } from './Library/fileNotebook.ts';
 import { lasso, unavailableSelection, uuid, version } from './lasso.ts';
 import type { Answer, Result, Sources } from './app.contract.d.ts';
 
@@ -7,6 +8,7 @@ const offline = (error: string): Result<'writingState'> => ({
   ready: false,
   selection: unavailableSelection,
   inLibrary: false,
+  canFile: false,
   swipeAvailable: false,
   fixedPages: false,
   paperArea: {left: 0, top: 0, width: 0, height: 0},
@@ -34,6 +36,7 @@ const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openP
 
 export const sources: Sources = {
   lasso,
+  fileNotebook,
   async importPDF(args, _store, _storage, native) {
     const [visit] = args;
     const refused = { ok: false, error: 'Couldn’t import this PDF. Choose an unlocked PDF up to 16 MB and 100 pages.' };

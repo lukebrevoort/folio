@@ -1,9 +1,5 @@
 import Foundation
 
-// Owner registration for this test target only. PDFLibrary already
-// exposes its original locked writer and its active writer separately.
-extension PDFLibrary: FilingCatalog {}
-
 /// The catalog, writer lock, archive, and navigation are production code.
 /// One direct call can file a book on the currently displayed flat visit.
 /// A second call must fail until the real owner installs the rotated visit.
@@ -15,19 +11,28 @@ private struct FilingCheck {
         precondition(FileManager.default.fileExists(atPath: root.appendingPathComponent(".synthetic-test").path))
         let file = root.appendingPathComponent("folio-library-layout.plist")
         let storage = NotebookOrganization(root: root)
+        // Trigger a real metadata change at the PDF load/commit boundary.
+        final class DuringLoad { var update: (() throws -> Void)? }
+        let load = DuringLoad()
         let catalog = try await PDFLibrary(root: root, blank: Data(), reader: testReader,
-                                           decode: { _ in }, prepare: { PDFUnderlay($0) })
+                                           decode: { _ in }, prepare: {
+            try load.update?()
+            return PDFUnderlay($0)
+        })
         let nav = try WriterNavigation(writer: catalog.ordinary.writer, catalog: catalog,
                                        settled: { true }, decode: { _ in })
         guard case let .page(source)? = nav.committedLocation,
               await nav.routes.returnToLibrary(from: source) == .selected,
-              case let .library(raw)? = nav.committedLocation else { fatalError("No settled Library") }
+              case let .library(shown)? = nav.committedLocation else { fatalError("No settled Library") }
+        let raw = catalog.shelf(visit: shown.visit)
+        precondition(nav.canFile(visit: shown.visit))
         precondition(raw.items.count == 3 && raw.recent == source.book && raw.items[2].id == source.book)
         let ordinary = raw.items[0], a = raw.items[1], b = raw.items[2]
         precondition(a.pageIDs.count == 2 && b.pageIDs.count == 2 && source.pageID == b.pageIDs[1])
         let binding = FilingVisit.Binding(catalog)
         let owner = try FilingVisit(binding, owner: nav, source: source, visit: raw.visit)
         var view = try storage.read(raw)
+        precondition(shown == view.shelf)
         func admission() -> Bool {
             !nav.routes.busy && !nav.routes.needsRecovery && nav.committedLocation == .library(raw) &&
                 catalog.shelf(visit: raw.visit) == raw
@@ -85,13 +90,14 @@ private struct FilingCheck {
             precondition(owner.permitsOpen(visit: raw.visit, folder: nil, book: a.id, page: a.pageIDs[1]))
             let request = FilingVisit.Request(first)!
             let picker = await nav.importPDF(visit: raw.visit) {
+                precondition(!nav.canFile(visit: raw.visit) && nav.fileNotebook(request) { true } == nil)
                 let collision = try? owner.filing(request) { true }
                 precondition(collision == nil && !FileManager.default.fileExists(atPath: file.path))
                 return nil
             }
             precondition(picker == .cancelled)
             var calls = 0
-            let lost = try? owner.filing(request) {
+            let lost = nav.fileNotebook(request) {
                 calls += 1
                 return calls == 1 && admission()
             }
@@ -145,15 +151,45 @@ private struct FilingCheck {
             precondition(permits(nil,view.shelf.visit,book.pageIDs[1]) == (book.id == raw.recent))
         }
         precondition(view.shelf.items.first(where: { $0.id == ordinary.id })?.parentID == nil)
-        // Only raw Continue is available today. Never adapt a folder command to root.
+        // Direct metadata edits above did not publish a visit on the owner.
+        // The held root Continue must refuse even though the saved page matches.
         let actual = WriterCommand(["op":"openNotebook", "book":b.id.uuidString,
             "page":source.pageID.uuidString, "visit":raw.visit.uuidString, "source":"", "revision":"", "folder":""])!
         let before = try Data(contentsOf:file)
+        if CommandLine.arguments[2] == "seed" {
+            let stale = await nav.navigate(actual)
+            precondition(stale == .ignored && !nav.canFile(visit: raw.visit) && nav.committedLocation == .library(shown))
+            print("PASS direct sidecar change retires even an otherwise correct Continue")
+            return
+        }
         let resumed = await nav.navigate(actual)
         precondition(resumed == .selected && nav.book == b.id && nav.writer.active == source.pageID)
         let edit = FilingVisit.Request(command(b,"Stale","root","",from:field))!
         let afterExit = try? owner.filing(edit) { true }
         precondition(afterExit == nil && (try? Data(contentsOf:file)) == before)
         print("PASS current position only, sibling and obsolete lease rejected, raw Continue retires prior source")
+
+        guard case let .page(resumable)? = nav.committedLocation,
+              await nav.routes.returnToLibrary(from: resumable) == .selected,
+              case let .library(fresh)? = nav.committedLocation else { fatalError("No new visit") }
+        let captured = try storage.read(catalog.shelf(visit: fresh.visit))
+        precondition(fresh.visit != shown.visit && captured.shelf == fresh && nav.canFile(visit: fresh.visit))
+        // A real PDF load is allowed to finish. Publication must consult the
+        // captured folder and layout again after the last suspension.
+        let child = WriterCommand(["op":"openNotebook", "book":a.id.uuidString,
+            "page":a.pageIDs[1].uuidString, "visit":fresh.visit.uuidString, "source":"", "revision":"",
+            "folder":studio.uuidString])!
+        precondition(nav.accepts(child))
+        var changed = false
+        load.update = {
+            let edit = NotebookOrganization.Edit(visit: fresh.visit, book: a.id, from: studio,
+                                                  title: "Moved during load", destination: .root)
+            _ = try storage.apply(edit, to: captured) { catalog.shelf(visit: fresh.visit) }
+            changed = true
+        }
+        let refusedOpen = await nav.navigate(child)
+        precondition(changed && refusedOpen == .refused && nav.committedLocation == .library(fresh))
+        precondition(!nav.canFile(visit: fresh.visit) && catalog.shelf(visit: raw.visit) == raw)
+        print("PASS folder change during actual PDF load cannot change the active book or Continue")
     }
 }

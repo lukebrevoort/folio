@@ -18,9 +18,20 @@ const inventory = () => Object.fromEntries(readdirSync(root, {recursive:true,wit
   .filter(f => f.isFile() && join(f.parentPath,f.name) !== join(root,'folio-library-layout.plist'))
   .map(f => [join(f.parentPath, f.name), hash(join(f.parentPath, f.name))]));
 const browser = await chromium.launch({executablePath:process.env.CHROME});
-const child = spawn(writer, [root], {stdio:['pipe','pipe','inherit']});
-const exit = once(child, 'exit');
-const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+let child, exit, lines;
+function connect(binary) {
+  child = spawn(binary, [root], {stdio:['pipe','pipe','inherit']});
+  exit = once(child, 'exit');
+  lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+}
+async function disconnect() {
+  if (page) await page.close();
+  page = undefined;
+  await queue;
+  child.stdin.end();
+  assert.deepEqual(await exit,[0,null]);
+  notices = 0;
+}
 const requests = [];
 const errors = [];
 let page, notices = 0, queue = Promise.resolve();
@@ -131,17 +142,32 @@ async function presentation() {
   assert.equal(hash(join(root,'Lecture.pdf')),hash(join(root,'folio-pdfs',raw.recent,'source.pdf')));
   const before = inventory();
   if (baseline) {
-    await launch(baseline);
-    await get('library-continue').waitFor();
-    assert.deepEqual((await state()).shelf,raw);
+    // Give each entry its actual writer. Only one process at a time
+    // owns this temporary store. Check exact page IDs on both cold opens.
+    const reopen = async (binary, entry) => {
+      await disconnect();
+      connect(binary);
+      await launch(entry);
+      const restored = await mounted();
+      assert.equal(restored.book,raw.recent);
+      assert.equal(restored.active,active.pageID);
+      assert.deepEqual(await send({fixture:'inspect'}),{drawing:[33],input:true});
+      const next = await shelf();
+      assert.notEqual(next.visit,raw.visit);
+      assert.deepEqual({...next,visit:raw.visit},raw);
+      assert.deepEqual(inventory(),before);
+      raw = next;
+    };
+    await reopen(join(out,'before','host','connected'),baseline);
     await capture('before');
-    assert.equal(await largeText('before'),2,'Expected baseline title break at enlarged text');
-    assert.equal(await get('library-notebook-heading').count(),0);
-    console.log('BASELINE flat collection without a notebook heading or count');
-    await launch(site);
-    await get('library-continue').waitFor();
+    const beforeLines = await largeText('before');
+    assert.equal(await get('library-edit-'+raw.recent).count(),0,'Expected a baseline without Edit');
+    if (!await get('library-notebook-heading').count()) assert.equal(beforeLines,2);
+    console.log('BASELINE same live shelf without an Edit action');
+    await reopen(writer,site);
   }
   await capture('primary');
+  assert.equal(await get('library-edit-'+raw.recent).count(),1);
   assert.equal(await largeText('primary'),1,'Library title split across lines');
   assert.equal(await get('library-notebook-heading').count(),1,'Expected a notebook section on the flat Library');
   assert.equal(await get('library-notebook-heading').innerText(),'Notebooks');
@@ -180,8 +206,8 @@ async function presentation() {
   assert.equal(await get('library-name-'+raw.recent).innerText(),'Dynamics');
   assert.equal(await get('library-import-pdf').count(),0);
   await capture('inside');
-  // The currently mounted owner is root-only. A projected folder must
-  // never be translated to root to make a cover test pass.
+  // A separate model changed the layout after this visit. Neither a
+  // projected child nor root Continue may use the retired projection.
   const selected = get('library-open-'+raw.recent);
   await selected.click();
   await get('operation-error').waitFor();
@@ -189,7 +215,7 @@ async function presentation() {
   assert(attempted.folder && attempted.book === raw.recent && attempted.page === active.pageID);
   assert.deepEqual((await state()).shelf,raw);
   assert.deepEqual(inventory(),before);
-  console.log('HOLD current root-only owner refuses the folder cover without redirecting or writing');
+  console.log('PASS held visit refuses the foreign folder without redirecting or writing');
   await get('library-back').focus();
   await page.keyboard.press('Enter');
   await folder.waitFor();
@@ -197,10 +223,8 @@ async function presentation() {
   assert.deepEqual(inventory(),before);
   await get('library-continue').focus();
   await page.keyboard.press('Enter');
-  const resumed = await mounted();
-  assert.equal(resumed.book,raw.recent);
-  assert.equal(resumed.active,active.pageID);
-  assert.deepEqual(await send({fixture:'inspect'}),{drawing:[33],input:true});
+  await page.waitForFunction(()=>document.querySelector('[data-testid="library-continue"]')?.disabled===false);
+  assert.deepEqual((await state()).shelf,raw);
   const opens = requests.filter(r => r.op === 'openNotebook' && !r.folder && r.visit === raw.visit);
   assert.equal(opens.length,1);
   assert.equal(opens[0].folder,'');
@@ -208,19 +232,17 @@ async function presentation() {
   assert.equal((await send(opens[0])).ok,false);
   assert.deepEqual(inventory(),before);
   assert.deepEqual(errors,[]);
-  console.log('PASS supplemental Library projection, keyboard folder round trip and real Continue, replay refused, all bytes retained');
+  console.log('PASS stale supplemental projection and held Continue refused, keyboard return and bytes retained');
 }
+connect(writer);
 try {
   if (filingCase) {
     const {exercise} = await import('./filing-entry.mjs');
-    await launch(site, filingCase === 'projected');
+    await launch(site);
     await exercise(filingCase, {page, get, send, state, mounted, shelf, requests, inventory, capture, out});
     assert.deepEqual(errors,[]);
   } else await presentation();
 } finally {
-  if (page) await page.close();
-  await queue;
-  child.stdin.end();
+  await disconnect();
   await browser.close();
-  assert.deepEqual(await exit,[0,null]);
 }

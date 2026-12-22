@@ -29,4 +29,4 @@ sed 's/^import Darwin$/import Glibc/' Storage/Sources/FolioStorage/PageStore.swi
 } > "$d/FolioInk.swift"
 swiftc -swift-version 5 -D NAVIGATION_TEST -j 1 -warnings-as-errors "$mode" -module-cache-path "$d/cache" \
   "$d/PageStore.swift" modules/apple/{InkPages,InkNotebook,InkLasso,LassoGeometry}.swift Viewport/{PageSwipe,PaperViewport}.swift \
-  Navigation/*.swift tests/lasso/{Marks,LinuxHost}.swift Navigation/Tests/Linux/Host.swift "$d/FolioInk.swift" -o "$d/connected"
+  Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift tests/lasso/{Marks,LinuxHost}.swift Navigation/Tests/Linux/Host.swift "$d/FolioInk.swift" -o "$d/connected"

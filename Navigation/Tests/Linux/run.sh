@@ -14,10 +14,11 @@ out=$(cd "$out" && pwd -P)
 echo "Linux synthetic navigation output $out"
 git rev-parse HEAD HEAD^{tree} > "$out/revision"
 git diff --quiet HEAD || { echo 'Use the committed app revision.' >&2; exit 1; }
-sha256sum app.ts lasso.ts app.json tests/lasso/{LinuxHost,Marks}.swift *.contract modules/apple/*.swift Navigation/*.swift Viewport/*.swift \
+sha256sum app.ts lasso.ts Library/{NotebookOrganization.swift,FilingVisit.swift,fileNotebook.ts} app.json tests/lasso/{LinuxHost,Marks}.swift *.contract modules/apple/*.swift Navigation/*.swift Viewport/*.swift \
   Storage/Sources/FolioStorage/PageStore.swift Navigation/Tests/Linux/* > "$out/sources.sha256"
 export EXACT_APP_DIR="$out/src"
-mkdir -p "$EXACT_APP_DIR/modules/web" "$EXACT_APP_DIR/assets"
+mkdir -p "$EXACT_APP_DIR/modules/web" "$EXACT_APP_DIR/assets" "$EXACT_APP_DIR/Library"
+cp Library/fileNotebook.ts "$EXACT_APP_DIR/Library/"
 cp app.contract app.json app.ts lasso.ts lasso.contract toolbar.contract saved-library.contract "$EXACT_APP_DIR/"
 cp assets/folio-app-icon.png "$EXACT_APP_DIR/assets/"
 cp Navigation/Tests/Linux/module.js "$EXACT_APP_DIR/modules/web/index.js"
@@ -34,4 +35,4 @@ for mode in -Onone -O; do
   bash Navigation/Tests/Linux/compile.sh "$out/sim-bin$mode" "$mode" simulator-policy
   node "$root/Navigation/Tests/Linux/replay.mjs" "$out/site" "$out/sim-bin$mode/connected" "$out/sim$mode" simulator-policy | tee "$out/finger$mode.log"
 done
-(cd "$out"; sha256sum src/*.contract src/*.ts run-*/*.png run-*/synthetic.json combined-*/*.png combined-*/synthetic.json sim-*/*.png sim-*/synthetic.json check-*.log joined-*.log finger-*.log > checksums.sha256)
+(cd "$out"; sha256sum src/*.contract src/*.ts src/Library/fileNotebook.ts run-*/*.png run-*/synthetic.json combined-*/*.png combined-*/synthetic.json sim-*/*.png sim-*/synthetic.json check-*.log joined-*.log finger-*.log > checksums.sha256)

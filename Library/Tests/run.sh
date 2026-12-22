@@ -20,7 +20,7 @@ build() {
     local source=$out/$1/src
     mkdir -p "$source/modules/web" "$source/assets"
     for path in "${inputs[@]}"; do git show "$2:$path" > "$source/$path"; done
-    if [[ "$1" == primary ]]; then
+    if grep -q "Library/fileNotebook.ts" "$source/app.ts"; then
         mkdir -p "$source/Library"
         git show "$2:Library/fileNotebook.ts" > "$source/Library/fileNotebook.ts"
     fi
@@ -28,20 +28,30 @@ build() {
     "${CONTRACT:-$EXACT_ROOT/target/debug/contract}" build "$source/app.contract" --json --errors-only -o "$out/$1/app.plan"
     (cd "$EXACT_ROOT"; EXACT_APP_DIR="$source" bun host/web-js/build.mjs folio --out "$out/$1/site" --render js)
     local types=("$source/app.ts")
-    if [[ "$1" == primary ]]; then types+=("$source/Library/fileNotebook.ts"); fi
+    if [[ -f "$source/Library/fileNotebook.ts" ]]; then types+=("$source/Library/fileNotebook.ts"); fi
     "$EXACT_ROOT/node_modules/.bin/tsc" --noEmit --allowImportingTsExtensions --strict --skipLibCheck \
         --moduleResolution bundler --module esnext --target esnext "${types[@]}"
 }
 base=()
 if [[ $# -gt 0 ]]; then
     ref=$(git rev-parse --verify "$1^{commit}")
-    git diff --quiet "$ref" HEAD -- . ':(exclude)Library' ':(exclude)saved-library.contract'
+    git merge-base --is-ancestor "$ref" HEAD
+    # Compare the entries with the same assets and window fixture. A new
+    # WritingState field makes mixing the old UI and new writer invalid.
+    git diff --quiet "$ref" HEAD -- app.json lasso.ts lasso.contract toolbar.contract assets/folio-app-icon.png Navigation/Tests/Linux/module.js
     git rev-parse "$ref" "$ref^{tree}" > "$out/baseline"
     build before "$ref"
+    mkdir -p "$out/before/owner"
+    git archive "$ref" -- Storage/Sources/FolioStorage/PageStore.swift modules/apple Navigation Viewport PDF tests/lasso |
+        tar -x -C "$out/before/owner"
+    (cd "$out/before/owner"; bash PDF/Integration/Tests/compile.sh "$out/before/host")
     base=("$out/before/site")
 fi
 build primary HEAD
-bash PDF/Integration/Tests/compile.sh "$out/host"
+optimization=${FOLIO_LIBRARY_SWIFT_MODE:--Onone}
+case "$optimization" in -Onone|-O) ;; *) echo "Choose -Onone or -O" >&2; exit 1;; esac
+echo "Swift writer $optimization"
+bash PDF/Integration/Tests/compile.sh "$out/host" "$optimization"
 swiftc -swift-version 5 -warnings-as-errors -O -module-cache-path "$out/host/cache" \
     Navigation/SavedShelf.swift Library/NotebookOrganization.swift Library/Tests/Check.swift -o "$out/organization"
 mkdir "$out/store"
@@ -56,28 +66,29 @@ fi
 
 bun test Library/Tests/filing-bridge.test.mjs
 "${entry[@]}" '' seed | tee "$out/checks.log"
-status=0
-"${entry[@]}" '' live | tee -a "$out/checks.log" || status=$?
-if [[ "$status" == 0 ]]; then
-    sha256sum "$out/store/folio-library-layout.plist" > "$out/sidecar.sha256"
-    "${entry[@]}" '' live-cold | tee -a "$out/checks.log"
-    sha256sum -c "$out/sidecar.sha256" | tee -a "$out/checks.log"
-elif [[ "$status" == 2 ]] && grep -q '^HOLD primary app has no owner-enabled' "$out/checks.log"; then
-    # Separate process. The model cannot make the live case pass.
-    test ! -e "$out/store/folio-library-layout.plist"
-    swiftc -j 1 -swift-version 5 -warnings-as-errors -O -module-cache-path "$out/host/cache" \
-        "$out/host/PageStore.swift" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
-        Navigation/*.swift PDF/*.swift PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Library/*.swift \
-        Library/{NotebookOrganization,FilingVisit}.swift Library/Tests/FilingCheck.swift -o "$out/filing"
-    "$out/filing" "$out/store" seed | tee -a "$out/checks.log"
-    sha256sum "$out/store/folio-library-layout.plist" > "$out/sidecar.sha256"
-    "$out/filing" "$out/store" cold | tee -a "$out/checks.log"
-    for phase in raw projected; do
-        "${entry[@]}" '' "$phase" | tee -a "$out/checks.log"
-        sha256sum -c "$out/sidecar.sha256" | tee -a "$out/checks.log"
-    done
-else
-    exit "$status"
-fi
-(cd "$out"; shopt -s nullglob; sha256sum *.png primary/app.plan checks.log revision > checksums.sha256)
-exit "$status"
+# Seed a second independent catalog with the same names. Give the first
+# writer a real foreign request. No control seed or projection can stand in
+# for the primary editor, fileNotebook receipt, or actual folder open.
+mkdir -p "$out/peer/store"
+touch "$out/peer/store/.synthetic-test"
+cp "$out/store/Lecture.pdf" "$out/peer/store/"
+node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out/peer" "$out/primary/site" '' seed | tee -a "$out/checks.log"
+(cd "$out"; find peer/store -type f -exec sha256sum {} + > peer.sha256)
+"${entry[@]}" '' live | tee -a "$out/checks.log"
+sha256sum "$out/store/folio-library-layout.plist" > "$out/sidecar.sha256"
+"${entry[@]}" '' live-cold | tee -a "$out/checks.log"
+sha256sum -c "$out/sidecar.sha256" | tee -a "$out/checks.log"
+(cd "$out"; sha256sum --quiet -c peer.sha256; test ! -e peer/store/folio-library-layout.plist)
+
+# Exercise the owner directly on the second catalog, never on the live one.
+swiftc -j 1 -swift-version 5 -warnings-as-errors "$optimization" -module-cache-path "$out/host/cache" \
+    "$out/host/PageStore.swift" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
+    Navigation/*.swift PDF/*.swift PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Library/*.swift \
+    Library/{NotebookOrganization,FilingVisit}.swift Library/Tests/FilingCheck.swift -o "$out/filing"
+for phase in seed cold; do
+    "$out/filing" "$out/peer/store" "$phase" | tee -a "$out/checks.log"
+done
+printf 'bad synthetic metadata' > "$out/peer/store/folio-library-layout.plist"
+node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out/peer" "$out/primary/site" '' unreadable | tee -a "$out/checks.log"
+(cd "$out"; sha256sum --quiet -c peer.sha256 sidecar.sha256
+    sha256sum *.png primary/app.plan checks.log revision > checksums.sha256)

@@ -4,7 +4,7 @@ import Foundation
 /// A registered PDF has its own fixed page set. Only the active writer owns
 /// its current position. Inactive covers remember the last confirmed UUID.
 @MainActor
-final class PDFLibrary<Background>: NotebookCatalog {
+final class PDFLibrary<Background>: FilingCatalog {
     private struct Entry: Codable {
         let receipt: PDFReceipt
         let title: String

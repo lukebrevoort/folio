@@ -25,6 +25,7 @@ shape WritingState
   selection: LassoFrame
   ready: bool
   inLibrary: bool
+  canFile: bool
   swipeAvailable: bool
   fixedPages: bool
   paperArea: PaperArea
@@ -64,6 +65,7 @@ component Folio
   state erasing = false
   state revision = 0
   state pageListVisit = ""
+  state filingOwner = ""
   resource viewport = exactViewport() as shape WriterSize
   resource host = exactPage() as shape HostPage
   resource writing = writingState(host.platform) as shape WritingState else empty()
@@ -164,6 +166,18 @@ component Folio
     if not locked and writing.inLibrary and shown == writing.shelf.visit
       send operation = importPDF(shown)
 
+  action fileBook(shown: string, book: string, page: string, folder: string, title: string, destination: string, value: string)
+    if not locked and writing.inLibrary and writing.canFile and shown == writing.shelf.visit and shown == writing.visit
+      filingOwner = `${shown}/${book}`
+      send operation = fileNotebook(shown, book, page, folder, title, destination, value)
+
+  // Only a settled submission in the editor being canceled can own
+  // this reply. Keep the writer's separate recovery notices visible.
+  action dismissFiling(shown: string, book: string)
+    if not blocked and writing.inLibrary and shown == writing.shelf.visit and filingOwner == `${shown}/${book}`
+      operation = none
+      filingOwner = ""
+
   action openNotebook(shown: string, folder: string, book: string, page: string)
     if not blocked and writing.inLibrary and shown == writing.shelf.visit
       send operation = write("openNotebook", page, writing.tool.color, writing.tool.width, writing.tool.custom, writing.tool.recents, book, shown, "", "", folder)
@@ -212,7 +226,7 @@ component Folio
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
         if writing.ready and writing.inLibrary
-          SavedLibrary(shelf=writing.shelf, disabled=blocked, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
+          SavedLibrary(shelf=writing.shelf, disabled=blocked, canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
         else
           row testId="page-controls" align-items="center" gap=4 padding="6px 6px 0" flex-shrink=0 background-color=chalk() color=lettering()
             button class=WriterAction press=navigate("returnToLibrary", writing.active, visit) testId="return-library" aria-label="Library" disabled=locked min-width=44 opacity=(locked ? 0.6 : 1)
