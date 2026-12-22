@@ -22,10 +22,18 @@ departing view through a second visit. The input fence must save the live
 sample. Delayed delegate calls and destruction must leave the Library and
 the newer same-page archive unchanged.
 
+Supply a drawing contact at swipe begin, move, lift and queued handoff.
+Each must keep the saved page. The probe also supplies scroll offsets and
+zoom relative to the installed minimum. Pan and a pinch back to fit must
+preserve the page files, including inode and modification time. A fresh
+fitted swipe can turn once. Zoomed Undo and Redo must keep the viewport.
+
 The second rehearsal in each mode uses a separate temporary notebook.
 Continue restores Page 2. Four synthetic marks enter the actual delegate
 and writer. A real browser drag on the production Lasso overlay must move
-only the two enclosed centers. Page navigation, duplicate releases and
+only the two enclosed centers. On the device policy under Linux, a 200 × 90
+screen drag at 2× moves them 100 × 45 in document points. Returning to fit
+retires the selection but preserves the copy. Page navigation, duplicate releases and
 foreign commands cannot take over that drag. Copy leaves the file unchanged.
 Paste, Undo twice and Redo twice must each match both the live marks and
 the decoded archive. Done and a fitted swipe with duplicate lift create

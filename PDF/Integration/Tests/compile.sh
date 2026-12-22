@@ -31,11 +31,8 @@ esac
   sed -n '/^final class FolioInkModule:/,/^#else$/{ /^#else$/!p; }' "$source" |
     sed -e 's/#if canImport(PDFKit)$/#if true/' -e 's/#if canImport(UIKit) && canImport(PDFKit)$/#if true/'
   cat Navigation/Tests/Linux/Drain.swift
-  # Draw before reporting state. The standard synthetic gesture resets a
-  # unit-sized sheet, so restore the actual PDF canvas dimensions afterward.
-  sed -e '/^        switch request\["fixture"\]/i\        if let response = await TestDisplay.update(instance?.view, request) { return response }' \
-      -e '/^            swipe(canvas, request\["mode"\]/i\            let size = canvas.contentSize, scale = canvas.zoomScale' \
-      -e '/^            swipe(canvas, request\["mode"\]/a\            canvas.contentSize = size; canvas.zoomScale = scale' \
+  # Draw before reporting state. The shared probe preserves the canvas transform.
+  sed '/^        switch request\["fixture"\]/i\        if let response = await TestDisplay.update(instance?.view, request) { return response }' \
       Navigation/Tests/Linux/Probe.swift
 } > "$out/Writer.swift"
 swiftc -swift-version 5 -D NAVIGATION_TEST -j 1 -warnings-as-errors "$mode" -module-cache-path "$out/cache" \

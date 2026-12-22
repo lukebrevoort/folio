@@ -744,8 +744,30 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         return canvas.gestureRecognizers?.contains { $0 is DirectTurn && $0.isEnabled } == true
     }
 
+    // Ordinary notebooks use one drawing point per view point at fit.
+    // PDFPaper owns its own cropped page geometry and zoom limits.
+    private var ordinaryViewport: PaperViewport? {
+        #if canImport(UIKit) && canImport(PDFKit)
+        if module.library?.fixedPages == true { return nil }
+        #endif
+        guard let pageID else { return nil }
+        return PaperViewport(pageID: pageID, paper: bounds.size, size: bounds.size)
+    }
+
+    private func sizeOrdinaryCanvas(restoring frame: PaperViewport.Frame? = nil) {
+        guard let canvas, let viewport = ordinaryViewport else { return }
+        canvas.bounces = false
+        canvas.bouncesZoom = false
+        canvas.minimumZoomScale = viewport.fitScale
+        canvas.maximumZoomScale = viewport.maximumScale
+        if let frame { canvas.zoomScale = frame.scale }
+        canvas.contentSize = CGSize(width: bounds.width * canvas.zoomScale,
+                                    height: bounds.height * canvas.zoomScale)
+        if let frame { canvas.contentOffset = frame.offset }
+    }
+
     func fittedViewport(_ id: UUID) -> PaperViewport? {
-        guard supportsTurns, canvasMounted, id == pageID, let canvas,
+        guard supportsTurns, canvasMounted, drawingContactIdle, id == pageID, let canvas,
               previewTurn == nil || (fingerMode == "swipe" && !canvas.drawingGestureRecognizer.isEnabled),
               style["inkTool"] != "lasso", !(canvas.tool is PKLassoTool),
               canvas.bounds.size == bounds.size, !canvas.isZooming, !canvas.isZoomBouncing,
@@ -756,8 +778,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         guard canvas.zoomScale == 1, canvas.contentOffset == .zero,
               canvas.contentSize.width <= canvas.bounds.width, canvas.contentSize.height <= canvas.bounds.height,
               canvas.adjustedContentInset == .zero else { return nil }
-        // The original unscaled writer has no separate document transform.
-        return PaperViewport(pageID: id, paper: canvas.bounds.size, size: bounds.size)
+        return ordinaryViewport?.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize)
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -911,6 +932,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         paper?.resize(to: bounds)
         #endif
         if paperBounds != bounds {
+            if paperBounds.size != bounds.size { sizeOrdinaryCanvas() }
             paperBounds = bounds
             module.interruptTurn(self)
         }
@@ -1103,7 +1125,12 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func replaceDrawing(_ drawing: PKDrawing, pageID: UUID) {
         guard self.pageID == pageID else { return }
-        install(drawing, pageID: pageID)
+        // A history edit replaces the canvas on the same page. Never
+        // transfer its measured transform to a new page or visit.
+        let frame = canvas.flatMap {
+            ordinaryViewport?.measured(size: $0.bounds.size, scale: $0.zoomScale, offset: $0.contentOffset)?.frame
+        }
+        install(drawing, pageID: pageID, restoring: frame)
         updateInput()
     }
 
@@ -1129,7 +1156,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         old?.removeFromSuperview()
     }
 
-    private func install(_ drawing: PKDrawing, pageID: UUID) {
+    private func install(_ drawing: PKDrawing, pageID: UUID, restoring frame: PaperViewport.Frame? = nil) {
         #if canImport(UIKit) && canImport(PDFKit)
         let previous = paper?.preserved(page: pageID, visit: visit)
         #endif
@@ -1177,6 +1204,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             }
         }
         #endif
+        sizeOrdinaryCanvas(restoring: frame)
         next.delegate = self
         addSubview(next)
         reportMountIfChanged()

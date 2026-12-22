@@ -13,9 +13,7 @@ class LinuxView {
     var mask: UIView?
     var isOpaque = true, contentMode = Mode.redraw
     var contentInsetAdjustmentBehavior = Insets.never
-    var bounces = true, bouncesZoom = true
     var showsHorizontalScrollIndicator = true, showsVerticalScrollIndicator = true
-    var minimumZoomScale: CGFloat = 1, maximumZoomScale: CGFloat = 1
     var contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
     func draw(_ rect: CGRect) {}
     func setNeedsDisplay() {}

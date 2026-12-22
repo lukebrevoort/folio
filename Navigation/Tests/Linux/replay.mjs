@@ -6,7 +6,7 @@ import { combined } from './combined.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
 
@@ -165,6 +165,34 @@ async function run() {
     check(!(await c.send({...newSource,op:'returnToLibrary'})).ok, 'stale displayed revision refused after the edit');
     const neighbor = file(first.active);
     check((await c.state()).pages.length === 1, 'stroke immediately followed by a swipe during settlement created no page');
+    const pageFiles = () => readdirSync(join(store,'folio-pages')).sort().map(name => {
+      const {ino,mtimeNs} = statSync(join(store,'folio-pages',name), {bigint:true});
+      return [name,ino,mtimeNs];
+    });
+    const originalFiles = pageFiles();
+    for (const phase of ['Begin','Move','End','Handoff']) {
+      await gesture('contact' + phase);
+      const overlap = await c.wait(s => s.canvasMounted, 'lost canvas after overlap');
+      check(overlap.active === first.active && overlap.pages.length === 1 && overlap.visibleStrokeCount === 1,
+        'raw drawing contact at swipe ' + phase + ' prevents a page turn');
+    }
+    const fit = await custom('viewport');
+    check(fit.min === 1 && fit.scale === 1 && fit.max > fit.min && fit.extent.every(n => n > 0),
+      'ordinary paper supports zoom from fit');
+    const zoom = await custom('viewport', {zoom:2, x:90, y:60});
+    assert.deepEqual(zoom.extent, fit.extent.map(n => n * 2));
+    await gesture('left');
+    assert.deepEqual(await custom('viewport'), zoom);
+    await custom('viewport', {zoom:1, x:0, y:0});
+    assert.equal((await custom('holdTurn')).ok, true);
+    await custom('viewport', {zoom:2, x:40, y:60});
+    await custom('viewport', {zoom:1, x:0, y:0});
+    assert.equal((await custom('releaseTurn')).ok, true);
+    const stayed = await c.state();
+    assert.deepEqual(pageFiles(), originalFiles);
+    check(stayed.active === first.active && stayed.book === first.book && stayed.visit === first.visit &&
+      stayed.revision === '1' && stayed.pages.length === 1 && file(first.active).equals(neighbor),
+      'zoomed pan and interrupted turn returning to fit preserve the saved page');
     for (const mode of ['pencil','cancel','zoomed','pan','tall','multi','transient','short','right']) {
       await gesture(mode);
       const current = await c.state();
@@ -176,16 +204,21 @@ async function run() {
     await ink([]);
     const saved = await mark(34);
     await ink([34]);
+    const editingZoom = await custom('viewport', {zoom:2, x:124, y:152});
     await c.get('undo').click();
     await mounted(saved.active, 0);
+    assert.deepEqual(await custom('viewport'), editingZoom);
     await ink([]);
     await c.get('redo').click();
     const redone = await mounted(saved.active, 1);
     await ink([34]);
-    check(redone.visit===saved.visit && redone.revision==='3','Undo and Redo retained the original writer and visit');
+    assert.deepEqual(await custom('viewport'), editingZoom);
+    check(redone.visit===saved.visit && redone.revision==='3','zoomed Undo and Redo retained the view, writer and visit');
+    await custom('viewport', {zoom:1, x:0, y:0});
     const source = file(saved.active);
     await resume(redone, false);
     await ink([34]);
+    await custom('viewport', {zoom:2, x:90, y:60});
     await c.get('pages').click();
     await c.get('page-list').waitFor();
     c.stale('openPage');
@@ -195,6 +228,7 @@ async function run() {
     await c.get('open-page-' + first.active).click();
     await onPage(1);
     await c.get('page-list').waitFor({state:'detached'});
+    assert.deepEqual(await custom('viewport'), fit);
     await ink([17]);
     await gesture('left');
     const back = await onPage(2);
