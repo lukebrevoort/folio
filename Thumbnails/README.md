@@ -21,8 +21,9 @@ during scroll. The current writer checks the presentation and the order of
 those measurements. Changing the grid withdraws its previous rows before the
 replacement cards bind. Closing Pages withdraws every row.
 
-The current page has priority within the visible cards, followed by the
-nearest visible pages in document order for ties. One raster can finish
+When visible, the selected page draws first, followed by its nearest
+neighbors in document order for ties. When the selection is offscreen,
+visible pages draw from the top in document order. One raster can finish
 after a scroll, close or visit change. It cannot publish into a retired
 card. Other work waits until that draw exits and then uses the latest window.
 Keep the row calculation in sync with the grid's 8 point top inset, 80 point
