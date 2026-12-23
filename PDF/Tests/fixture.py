@@ -142,8 +142,55 @@ def check(exe, base):
     print("PASS wrong source, order, mapping and missing neighbor refused without repairs; original and ordinary unchanged")
 
 
+def worker():
+    """Reuse imports only. Each request runs in a fresh Linux child."""
+    import os
+    import traceback
+
+    stream = sys.stdin.buffer
+    while header := stream.readline():
+        operation, length = header.split()
+        data = stream.read(int(length))
+        if len(data) != int(length):
+            raise EOFError("partial fixture input")
+        if operation == b"boxes":
+            import pypdf  # preload library code, never a document
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(read)
+            try:
+                with os.fdopen(write, "wb") as out:
+                    if operation == b"boxes":
+                        import contextlib
+                        text = io.StringIO()
+                        with contextlib.redirect_stdout(text):
+                            boxes(data)
+                        out.write(text.getvalue().encode())
+                    elif operation == b"digest":
+                        out.write(hashlib.sha256(data).digest())
+                    else:
+                        raise ValueError("unexpected operation")
+            except SystemExit as error:
+                os._exit(error.code)
+            except Exception:
+                traceback.print_exc()
+                os._exit(1)
+            os._exit(0)
+        os.close(write)
+        with os.fdopen(read, "rb") as pipe:
+            result = pipe.read()
+        _, status = os.waitpid(pid, 0)
+        code = os.waitstatus_to_exitcode(status)
+        sys.stdout.buffer.write(struct.pack(">BI", code if code >= 0 else 1, len(result)) + result)
+        sys.stdout.buffer.flush()
+        del data, result
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "digest":
+    if sys.argv[1] == "worker":
+        worker()
+    elif sys.argv[1] == "digest":
         sys.stdout.buffer.write(hashlib.sha256(sys.stdin.buffer.read()).digest())
     elif sys.argv[1] == "boxes":
         boxes(sys.stdin.buffer.read())

@@ -38,7 +38,9 @@ if [[ $mode == --ipad ]]; then
 else
   stage="$root/.exact/folio-ios"
 fi
-mkdir -p "$stage/modules/apple" "$stage/assets"
+mkdir -p "$stage/modules/apple" "$stage/assets" "$stage/Library"
+cp "$root/Library/fileNotebook.ts" "$stage/Library/"
+cp "$root/Library/"{NotebookOrganization,FilingVisit}.swift "$stage/modules/apple/"
 cp "$root/"{app.contract,toolbar.contract,saved-library.contract,lasso.contract,app.json,app.ts,lasso.ts} "$stage/"
 cp "$root/assets/folio-app-icon.png" "$stage/assets/"
 cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift,InkLasso.swift,LassoGeometry.swift} "$stage/modules/apple/"
@@ -46,6 +48,10 @@ cp "$root/Navigation/"{NotebookRoutes,OriginalPageTurns,SavedShelf,WriterNavigat
 cp "$root/Viewport/"{PageSwipe,PaperViewport}.swift "$stage/modules/apple/"
 cp "$root/PDF/"{Geometry,Import,PageTurns,Quartz}.swift "$stage/modules/apple/"
 cp "$root/PDF/Library/PDFLibrary.swift" "$stage/modules/apple/"
+cp "$root/PDF/Export/"{PDFExport,AnnotatedPDF,PDFCopyPicker}.swift "$stage/modules/apple/"
+cp "$root/Paper/"{NotebookPaper,PaperPattern}.swift "$root/Paper/Apple/WriterPaper.swift" "$stage/modules/apple/"
+cp "$root/Thumbnails/Scheduling/ThumbnailScheduler.swift" "$stage/modules/apple/"
+cp "$root/Thumbnails/"{CommittedThumbnail,ThumbnailImage}.swift "$root/Thumbnails/Apple/OrganizerPreview.swift" "$stage/modules/apple/"
 cp "$root/PDF/Rendering/"{Underlay,PDFKitRenderer}.swift "$stage/modules/apple/"
 cp "$root/PDF/Apple/"{PDFPicker,PDFPaper}.swift "$stage/modules/apple/"
 cp "$root/Storage/Sources/FolioStorage/PageStore.swift" "$stage/modules/apple/"

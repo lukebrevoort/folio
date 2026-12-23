@@ -1,0 +1,263 @@
+// Drive the primary entry with the actual owner responses. The transport records, never rewrites, requests.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export async function exercise(mode, host) {
+  const {page, get, send, state, mounted, shelf, requests, inventory, capture, out} = host;
+  const record = join(out,'books.json');
+  const layout = join(out,'store','folio-library-layout.plist');
+  const sidecar = () => existsSync(layout) ? readFileSync(layout) : null;
+  const priorLayout = sidecar();
+  const drawing = async value => assert.deepEqual(await send({fixture:'inspect'}),{drawing:[value],input:true});
+  const expect = async book => {
+    const saved = await mounted();
+    assert.equal(saved.book,book.id);
+    assert.equal(saved.active,book.page);
+    await drawing(book.value);
+  };
+  if (mode === 'seed') {
+    const books = [];
+    for (const value of [17,42,81]) {
+      if (value !== 17) {
+        await get('library-import-pdf').click();
+        const pdf = await mounted();
+        assert(pdf.fixedPages && pdf.pages.length === 2);
+        await get('pages').click();
+        await get('open-page-'+pdf.pages[1].id).click();
+        assert.equal((await mounted()).active,pdf.pages[1].id);
+      }
+      const saved = await mounted();
+      assert((await send({fixture:'stroke',value,x:39,y:49})).ok);
+      const identity = {id:saved.book,page:saved.active,value};
+      await expect(identity);
+      books.push(identity);
+      assert.equal((await shelf()).recent,identity.id);
+    }
+    assert.equal(new Set(books.map(b=>b.id)).size,3);
+    assert.equal(new Set(books.map(b=>b.page)).size,3);
+    writeFileSync(record,JSON.stringify({books,files:inventory(),visit:(await state()).shelf.visit}),{flag:'wx'});
+    console.log('PASS primary imports, different marks on page 2 of each independent PDF');
+    return;
+  }
+  const {books,files} = JSON.parse(readFileSync(record));
+  const [,a,b] = books;
+  const unchanged = () => {
+    assert.deepEqual(inventory(),files);
+    if (mode !== 'live') {
+      assert(priorLayout?.length);
+      assert.deepEqual(sidecar(),priorLayout);
+    }
+  };
+  await expect(b);
+  const raw = await shelf();
+  assert.equal(raw.recent,b.id);
+  unchanged();
+  if (mode==='unreadable') {
+    assert.equal((await state()).canFile,false);
+    assert.equal(await get('library-edit-'+a.id).count(),0);
+    assert.match(await get('operation-error').innerText(),/Folder information/);
+    assert(raw.items.every(x=>x.kind==='notebook' && x.parentID===null && x.title!=='Dynamics'));
+    assert.equal((await send({op:'fileNotebook',book:a.id,page:a.page,folder:'',visit:raw.visit,
+      title:'Changed',destination:'root',value:''})).ok,false);
+    assert.equal((await send({op:'openNotebook',book:a.id,page:a.page,folder:b.id,visit:raw.visit,
+      source:'',revision:''})).ok,false);
+    assert.deepEqual((await state()).shelf,raw);
+    await get('library-continue').click();
+    await expect(b);
+    unchanged();
+    console.log('PASS unreadable layout retained, original names visible, folder and edit refused, Continue works');
+    return;
+  }
+  assert(['live','live-cold'].includes(mode));
+  const direct=async (book,folder)=>{
+    const prior=(await state()).shelf;
+    const original=sidecar();
+    await get('library-open-'+book.id).click();
+    await expect(book);
+    const event=requests.findLast(r=>r.op==='openNotebook');
+    assert.deepEqual([event.visit,event.folder,event.book,event.page],[prior.visit,folder,book.id,book.page]);
+    const current=await shelf();
+    assert.equal(current.recent,book.id);
+    const kept=m=>Object.fromEntries(Object.entries(m).filter(([p])=>!p.endsWith('/folio-pdfs/library.plist')));
+    assert.deepEqual(kept(inventory()),kept(files));
+    assert.deepEqual(sidecar(),original);
+  };
+  const locate=(s,title)=>s.items.find(x=>x.kind==='folder' && x.title===title)?.id;
+  const inside=async folder=>{
+    await get('library-open-'+folder).focus();
+    await page.keyboard.press('Enter');
+    await get('library-back').waitFor();
+    assert(await get('library-back').evaluate(el=>el===document.activeElement));
+  };
+  const back=async folder=>{
+    await get('library-back').focus();
+    await page.keyboard.press('Enter');
+    const target=get('library-open-'+folder);
+    await target.waitFor();
+    assert(await target.evaluate(el=>el===document.activeElement));
+  };
+  if (mode==='live') {
+    assert.equal((await state()).canFile,true);
+    assert.equal(await get('library-edit-'+a.id).count(),1,'Missing owner-enabled Edit');
+    await capture('live-root');
+    const peer=JSON.parse(readFileSync(join(out,'peer','books.json')));
+    const foreign=peer.books[1];
+    assert(!books.some(x=>x.id===foreign.id || x.page===foreign.page));
+    const packet={op:'fileNotebook',book:foreign.id,page:foreign.page,visit:peer.visit,
+      folder:'',title:'Dynamics',destination:'new',value:'Studio'};
+    for (const bad of [packet,{...packet,visit:raw.visit},{...packet,book:a.id,page:a.page}]) {
+      assert.equal((await send(bad)).ok,false);
+      assert.deepEqual((await state()).shelf,raw);
+      assert.equal(sidecar(),null);
+    }
+    console.log('PASS foreign store, IDs and visit refused before any metadata write');
+    const start=async book=>{
+      await get('library-edit-'+book.id).focus();
+      await page.keyboard.press('Enter');
+      await get('library-edit-title').waitFor();
+      assert(await get('library-edit-title').evaluate(el=>el===document.activeElement));
+    };
+    const cancel=async book=>{
+      await get('library-edit-cancel').click();
+      await get('library-edit-title').waitFor({state:'detached'});
+      assert(await get('library-edit-'+book.id).evaluate(el=>el===document.activeElement));
+    };
+    const edit=async (book,title,to,folder)=>{
+      const prior=(await state()).shelf;
+      const origin=prior.items.find(item=>item.id===book.id).parentID;
+      await start(book);
+      await get('library-edit-title').fill(title);
+      await get('library-to-'+(to==='folder'?folder:to)).click();
+      if(to==='new') await get('library-edit-folder').fill(folder);
+      if (folder==='Field') await capture('live-editor');
+      await get('library-edit-save').click();
+      await get('library-edit-title').waitFor({state:'detached'});
+      const current=(await state()).shelf;
+      assert(await get('library-title').evaluate(el=>el===document.activeElement),'Late focus on save');
+      assert.notEqual(current.visit,prior.visit);
+      assert.equal(current.recent,prior.recent);
+      assert.deepEqual(current.positions,prior.positions);
+      const item=current.items.find(x=>x.id===book.id);
+      const destination=to==='new'?locate(current,folder):to==='root'?null:folder;
+      assert.equal(item.title,title);
+      assert.equal(item.parentID,destination);
+      const event=requests.findLast(r=>r.op==='fileNotebook');
+      assert.deepEqual(event,{op:'fileNotebook',visit:prior.visit,book:book.id,page:book.page,
+        folder:origin??'',title,destination:to,value:folder});
+      const committed=sidecar();
+      assert(committed?.length);
+      assert.equal((await send(event)).ok,false);
+      assert.deepEqual((await state()).shelf,current);
+      assert.deepEqual(sidecar(),committed);
+      unchanged();
+      return destination;
+    };
+    const fileCount=()=>requests.filter(r=>r.op==='fileNotebook').length;
+    const beforeCancel=fileCount();
+    // Canceling a fresh, unsent draft must leave a separate picker refusal visible.
+    const lostPicker=join(out,'store','replace-origin');
+    writeFileSync(lostPicker,'',{flag:'wx'});
+    try {
+      await get('library-import-pdf').click();
+      await get('operation-error').waitFor();
+      assert.match(await get('operation-error').innerText(),/import this PDF/);
+    } finally { unlinkSync(lostPicker); }
+    await start(a);
+    await get('library-edit-title').fill('Cancelled');
+    // A pending click may span a keyboard cancel and a fresh editor.
+    const save=await get('library-edit-save').boundingBox();
+    await page.mouse.move(save.x+save.width/2,save.y+save.height/2);
+    await page.mouse.down();
+    await get('library-edit-cancel').focus();
+    await page.keyboard.press('Enter');
+    await get('library-edit-title').waitFor({state:'detached'});
+    await start(b);
+    await get('library-edit-title').fill('No retarget');
+    await page.mouse.up();
+    assert.equal(await get('library-edit-title').inputValue(),'No retarget');
+    await cancel(b);
+    assert.match(await get('operation-error').innerText(),/import this PDF/);
+    assert.deepEqual((await state()).shelf,raw);
+    assert.equal(fileCount(),beforeCancel);
+    assert.deepEqual(sidecar(),priorLayout);
+    // An overlong display name reaches the writer's authoritative limit.
+    await start(a);
+    const tooLong='x'.repeat(101);
+    await get('library-edit-title').fill(tooLong);
+    await get('library-edit-save').click();
+    await page.getByRole('alert').filter({hasText:'file this notebook'}).waitFor();
+    assert.equal(fileCount(),beforeCancel+1);
+    assert.equal(await get('library-edit-title').inputValue(),tooLong);
+    assert.deepEqual((await state()).shelf,raw);
+    assert.deepEqual(sidecar(),priorLayout);
+    await cancel(a);
+    console.log('PASS real writer refusal preserves the draft, visit, shelf and original bytes');
+    assert.equal(await get('operation-error').count(),0,'Canceled filing left a warning in Library');
+    await start(b);
+    assert.equal(await get('operation-error').count(),0,'Another notebook inherited a filing warning');
+    await cancel(b);
+    assert.equal(fileCount(),beforeCancel+1,'Cancel must not send a new request');
+    console.log('PASS refusal scoped to its draft, Cancel restores focus and clears only the filing warning');
+    const studio=await edit(a,'Dynamics','new','Studio');
+    const field=await edit(b,'Dynamics','new','Field');
+    assert(studio && field && studio!==field);
+    await edit(books[0],'Field notes','folder',studio);
+    await inside(studio);
+    const beforeConflict=sidecar();
+    await start(a);
+    await get('library-to-'+field).click();
+    assert(await get('library-edit-save').isDisabled());
+    await cancel(a);
+    assert.deepEqual(sidecar(),beforeConflict);
+    await edit(books[0],'Field notes','folder',field);
+    await back(studio);
+    await inside(field);
+    await direct(books[0],field);
+    await inside(field);
+    await direct(b,field);
+    await inside(field);
+    await edit(books[0],'Field notes','root','');
+    await back(field);
+    unchanged();
+    console.log('PASS live edit, cancellation, distinct same-title moves, root return and stale replay');
+    return;
+  }
+  const studio=locate(raw,'Studio'), field=locate(raw,'Field');
+  assert(studio && field && studio!==field);
+  assert.equal(await get('continue-label').innerText(),'Continue in Field');
+  assert.equal(await get('continue-target').innerText(),'Dynamics · Page 2');
+  await capture('live-cold');
+  const target={op:'openNotebook',book:a.id,page:a.page,source:'',revision:'',visit:raw.visit,folder:studio};
+  for(const bad of [{...target,folder:field},{...target,folder:''},{...target,page:b.page},
+                    {...target,visit:JSON.parse(readFileSync(record)).visit}]) {
+    assert.equal((await send(bad)).ok,false);
+    assert.deepEqual((await state()).shelf,raw);
+    unchanged();
+  }
+  await get('library-continue').click();
+  await expect(b);
+  await shelf();
+  unchanged();
+  for(const [folder,book] of [[studio,a],[field,b]]) {
+    await inside(folder);
+    assert.equal(await get('library-name-'+book.id).innerText(),'Dynamics');
+    assert.equal(await get('library-detail-'+book.id).innerText(),'Page 2 of 2');
+    assert.equal(await get('library-open-'+(book===a?b:a).id).count(),0);
+    if (book===a) await capture('live-child');
+    await direct(book,folder);
+    assert.equal(await get('continue-label').innerText(),folder===field?'Continue in Field':'Continue in Studio');
+    await get('library-continue').click();
+    await expect(book);
+    await shelf();
+  }
+  await direct(books[0],'');
+  assert.equal(await get('continue-target').innerText(),'Field notes · Page 1');
+  await get('library-continue').click();
+  await expect(books[0]);
+  await shelf();
+  await inside(field);
+  await direct(b,field);
+  unchanged();
+  console.log('PASS live cold reopen, both folder-child opens, exact Continue and ordinary notebook round trip');
+}

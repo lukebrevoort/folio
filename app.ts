@@ -1,3 +1,4 @@
+import { fileNotebook } from './Library/fileNotebook.ts';
 import { lasso, unavailableSelection, uuid, version } from './lasso.ts';
 import type { Answer, Result, Sources } from './app.contract.d.ts';
 
@@ -7,6 +8,12 @@ const offline = (error: string): Result<'writingState'> => ({
   ready: false,
   selection: unavailableSelection,
   inLibrary: false,
+  canFile: false,
+  thumbnailSession: '',
+  paperStyle: '',
+  paperTicket: '',
+  paperChoosing: false,
+  exportTicket: '',
   swipeAvailable: false,
   fixedPages: false,
   paperArea: {left: 0, top: 0, width: 0, height: 0},
@@ -34,6 +41,7 @@ const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openP
 
 export const sources: Sources = {
   lasso,
+  fileNotebook,
   async importPDF(args, _store, _storage, native) {
     const [visit] = args;
     const refused = { ok: false, error: 'Couldn’t import this PDF. Choose an unlocked PDF up to 16 MB and 100 pages.' };
@@ -46,6 +54,46 @@ export const sources: Sources = {
       // Never expose a picker path, title or provider diagnostic in an error.
     }
     return refused;
+  },
+  async exportPDF(args, _store, _storage, native) {
+    const [ticket, page, book, visit, revision] = args;
+    const denied = 'Couldn’t export this PDF. Check that your changes are saved and try again.';
+    const scope = { book, visit, page, revision };
+    if (!native?.available || args.length !== 5 || !uuid(ticket) || !uuid(page) ||
+        !uuid(book) || !uuid(visit) || !version(revision)) return { ...scope, message: denied };
+    const request = { op: 'exportPDF', ticket, ...scope, source: page, folder: '' };
+    try {
+      // Files owns the destination. Only the exact live request can confirm a copy.
+      const reply = await native.later({ ...request });
+      const receipt = reply.receipt;
+      if (reply.ok === true && reply.error === '' && typeof reply.copied === 'boolean' &&
+          receipt && typeof receipt === 'object' && !Array.isArray(receipt) &&
+          Object.keys(receipt).length === Object.keys(request).length &&
+          Object.entries(request).every(([k,v]) => (receipt as Record<string, unknown>)[k] === v)) {
+        return { ...scope, message: reply.copied ? 'PDF copy saved.' : 'Export canceled.' };
+      }
+    } catch {
+      // Do not expose provider diagnostics, paths or notebook titles.
+    }
+    return { ...scope, message: denied };
+  },
+  async changePaper(args, _store, _storage, native) {
+    const [action, ticket, page, book, visit, revision] = args;
+    const denied = { ok: false, error: 'Paper could not be changed. Reopen Pages and try again.' };
+    if (!native?.available || args.length !== 6 ||
+        !['begin', 'cancel', 'blank', 'ruled', 'grid', 'dot'].includes(action) ||
+        !uuid(ticket) || !uuid(page) || !uuid(book) || !uuid(visit) || !version(revision)) return denied;
+    const request = { op: 'paper', action, ticket, page, book, visit, revision, source: page, folder: '' };
+    try {
+      const reply = await native.later({ ...request });
+      const receipt = reply.receipt;
+      if (reply.ok !== true || reply.error !== '' || !receipt || typeof receipt !== 'object' ||
+          Array.isArray(receipt) || Object.keys(receipt).length !== Object.keys(request).length ||
+          !Object.entries(request).every(([k,v]) => (receipt as Record<string, unknown>)[k] === v)) return denied;
+      return { ok: true, error: '' };
+    } catch {
+      return denied;
+    }
   },
   async stepHistory(args, _store, _storage, native) {
     const [op, page, book, visit, revision, ticket] = args;
