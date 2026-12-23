@@ -114,7 +114,10 @@ final class ThumbnailScheduler {
 
     private func next() -> Task<Void, Never>? {
         guard live else { retire(); return nil }
-        for page in priority where visible.contains(page) && !submitted.contains(page) {
+        // Once selection scrolls away, start at the top of the window.
+        // Distance from a later offscreen selection would put that row last.
+        let order = visible.contains(source.pageID) ? priority : source.order
+        for page in order where visible.contains(page) && !submitted.contains(page) {
             guard let binding = bindings[page] else { continue }
             submitted.insert(page)
             if let task = binding.start() { return task }

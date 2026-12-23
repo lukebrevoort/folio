@@ -1,6 +1,6 @@
 # Thumbnail admission for Pages
 
-This component is unmounted. The current chooser still calls the renderer directly. Run `bash Thumbnails/Tests/scheduling.sh` on Linux with Swift. The test uses the production slot, serial renderer queue, writer and file-backed records. Its draw callback reads synthetic bytes. It checks ordering and cancellation, with no Apple raster or UI timing.
+The Pages chooser uses this component through OrganizerPresentation. Run `bash Thumbnails/Tests/scheduling.sh` on Linux with Swift. The test uses the production slot, serial renderer queue, writer and file-backed records. Its draw callback reads synthetic bytes. It checks ordering and cancellation, with no Apple raster or UI timing.
 
 ## Writer integration
 
@@ -11,4 +11,4 @@ This component is unmounted. The current chooser still calls the renderer direct
 
 Exact 26396c4 documents scrollMetrics and ScrollEvent in docs/contract-grammar.md. See host/apple/Sources/ExactCore/Bridge.swift for scroll dispatch and ExactKit/InlineGeometry.swift for measured metrics. The row helper assumes the current 8 point top inset, 80 point card, 8 point gap and one to six columns. Change it alongside any layout changes, or supply a complete measured set of visible page IDs.
 
-Within a stable set of visible bindings the active page runs first, then nearest neighbors in increasing distance with ties resolved by page order. A refused draw waits for rebind or reentry. Work already begun may finish before another page starts. Repeated rebinding can starve neighbors. The scheduler never caches an archive or owns a second writer. The slot and writer still decide whether committed pixels can be published.
+If the selection is visible, draw it first and then its nearest visible neighbors, breaking ties by page order. If it is offscreen, draw visible cards in document order from the top. A refused draw waits for rebind or reentry. Work already begun may finish before another page starts. Repeated rebinding can starve neighbors. The scheduler never caches an archive or owns a second writer. The slot and writer still decide whether committed pixels can be published.
