@@ -1,0 +1,31 @@
+import type { NativeModule, Result } from '../app.contract.d.ts';
+import { uuid } from '../lasso.ts';
+
+// Register this source only when the writer owns filing. No optimistic
+// renames or folder changes. Exact refreshes the shelf from the writer.
+export async function fileNotebook(
+  args: readonly string[], _store: unknown, _storage: unknown, native?: NativeModule | null,
+): Promise<Result<'write'>> {
+  const [visit, book, page, folder, title, destination, value] = args;
+  const refused = {ok: false, error: 'Couldn’t file this notebook. Check the name and folder.'};
+  if (!native?.available || args.length !== 7 || !args.every(v => typeof v === 'string') ||
+      !uuid(visit) || !uuid(book) || !uuid(page) || (folder !== '' && !uuid(folder)) ||
+      !title.trim() || !(destination === 'root' && value === '' ||
+        destination === 'folder' && uuid(value) || destination === 'new' && value.trim())) return refused;
+
+  const request = {op: 'fileNotebook', visit, book, page, folder, title, destination, value};
+  try {
+    const reply = await native.later({...request});
+    if (reply.ok === false) return refused;
+    const receipt = reply.receipt;
+    if (reply.ok === true && reply.error === '' && typeof reply.nextVisit === 'string' &&
+        uuid(reply.nextVisit) && reply.nextVisit.toLowerCase() !== visit.toLowerCase() &&
+        receipt && typeof receipt === 'object' && !Array.isArray(receipt) &&
+        Object.keys(receipt).length === Object.keys(request).length &&
+        Object.entries(request).every(([k,v]) => Object.hasOwn(receipt,k) &&
+          (receipt as Record<string,unknown>)[k] === v)) return {ok: true, error: ''};
+  } catch {
+    // A lost reply says nothing about whether publication completed.
+  }
+  return {ok:false, error:'Check the Library before trying again. The change couldn’t be confirmed.'};
+}

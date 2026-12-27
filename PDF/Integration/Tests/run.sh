@@ -7,7 +7,7 @@ bun test PDF/Integration/Tests/bridge.test.mjs tests/bridge.test.mjs
 bash -n scripts/run-ios.sh
 # Parse conditional sources on Linux. This cannot type-check Apple APIs.
 swiftc -frontend -parse -target arm64-apple-ios17.0 modules/apple/*.swift PDF/Apple/*.swift \
-    PDF/*.swift PDF/Rendering/*.swift PDF/Library/*.swift Viewport/*.swift Navigation/*.swift
+    PDF/*.swift PDF/Export/*.swift PDF/Rendering/*.swift PDF/Library/*.swift Viewport/*.swift Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift
 for mode in -Onone -O; do
     echo "PDF primary writer $mode"
     bash PDF/Integration/Tests/compile.sh "$d/$mode" "$mode"

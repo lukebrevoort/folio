@@ -13,10 +13,18 @@ UDID = "00000000-1111222233334444"
 DEMO = "com.lukebrevoort.folio.ipaddemo"
 PIN = "26396c4acb2ac22328b0f72f84af28f460e73c75"
 FILES = ("app.contract", "saved-library.contract", "Navigation/NotebookRoutes.swift",
+         "Library/fileNotebook.ts", "Library/NotebookOrganization.swift", "Library/FilingVisit.swift",
          "Navigation/OriginalPageTurns.swift", "Navigation/SavedShelf.swift", "Navigation/WriterNavigation.swift",
          "Viewport/PaperViewport.swift", "Viewport/PageSwipe.swift", "toolbar.contract", "app.json", "app.ts", "assets/folio-app-icon.png",
          "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
          "lasso.contract", "lasso.ts", "modules/apple/InkLasso.swift", "modules/apple/LassoGeometry.swift",
+         "PDF/Geometry.swift", "PDF/Import.swift", "PDF/PageTurns.swift", "PDF/Quartz.swift",
+         "PDF/Library/PDFLibrary.swift", "PDF/Rendering/Underlay.swift", "PDF/Rendering/PDFKitRenderer.swift",
+         "PDF/Apple/PDFPicker.swift", "PDF/Apple/PDFPaper.swift",
+         "PDF/Export/PDFExport.swift", "PDF/Export/AnnotatedPDF.swift", "PDF/Export/PDFCopyPicker.swift",
+         "Paper/NotebookPaper.swift", "Paper/PaperPattern.swift", "Paper/Apple/WriterPaper.swift",
+         "Thumbnails/CommittedThumbnail.swift", "Thumbnails/ThumbnailImage.swift",
+         "Thumbnails/Apple/OrganizerPreview.swift", "Thumbnails/Scheduling/ThumbnailScheduler.swift",
          "Storage/Sources/FolioStorage/PageStore.swift")
 
 

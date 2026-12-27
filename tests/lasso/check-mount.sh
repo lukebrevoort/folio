@@ -26,7 +26,7 @@ if [[ ${1:-} == --entry ]]; then modes=(-Onone); fi
 for mode in "${modes[@]}"; do
     "${SWIFTC:-swiftc}" -swift-version 5 -warnings-as-errors "$mode" -module-cache-path "$scratch/modules" \
       "$scratch/PageStore.swift" modules/apple/{InkPages,InkNotebook,InkLasso,LassoGeometry}.swift \
-      Navigation/*.swift Viewport/{PageSwipe,PaperViewport}.swift Navigation/Tests/Linux/Host.swift \
+      Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift Viewport/{PageSwipe,PaperViewport}.swift Navigation/Tests/Linux/Host.swift \
       tests/lasso/{Marks,LinuxHost,DragHost,Mount}.swift "$scratch/Writer.swift" -o "$scratch/source"
     if [[ ${1:-} == --entry ]]; then
         bash tests/lasso/entry.sh "$scratch"

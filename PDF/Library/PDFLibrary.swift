@@ -4,7 +4,7 @@ import Foundation
 /// A registered PDF has its own fixed page set. Only the active writer owns
 /// its current position. Inactive covers remember the last confirmed UUID.
 @MainActor
-final class PDFLibrary<Background>: NotebookCatalog {
+final class PDFLibrary<Background>: FilingCatalog {
     private struct Entry: Codable {
         let receipt: PDFReceipt
         let title: String
@@ -38,6 +38,8 @@ final class PDFLibrary<Background>: NotebookCatalog {
     var needsLibrary: Bool { document == nil && index.recent != ordinary.originalID }
     var fixedPages: Bool { document != nil }
     var background: Background? { document?.background }
+    // The immutable import and existing writer, only while this document is active.
+    var openedPDF: PDFNotebook? { document?.book }
     var current: OriginalPageTurns {
         guard let book = document?.book else { return ordinary }
         return OriginalPageTurns(originalID: book.package, writer: book.writer)
