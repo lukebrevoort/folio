@@ -288,10 +288,20 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     const ready=()=>page.waitForFunction(()=>document.querySelector('[data-testid="export-notebook-pdf"]:enabled'));
     await ready();
     await get('notebook-pdf-select').click();
+    // Entering selection replaces the browsing cards. The first paint can
+    // still be followed by a pending writer refresh that disables the buttons.
+    await get('notebook-pdf-cancel').waitFor();
+    await currentThumbnails(page,state,7);
+    const chooser=await state();
+    assert(chooser.pdfChoosing && chooser.notebookTicket);
+    assert.deepEqual(chooser.pdfSelection,[]);
     const subset=[x,r,c];
     for(const id of [...subset].reverse()) {
+      const start=requests.length;
       await get('notebook-pdf-toggle-'+id).click();
       await page.waitForFunction(id=>document.querySelector('[data-testid="notebook-pdf-toggle-'+id+'"]')?.getAttribute('aria-pressed')==='true',id);
+      assert.deepEqual(requests.slice(start).filter(r=>r.op==='selectPDF'),
+        [{op:'selectPDF',action:'select',ticket:chooser.notebookTicket,id}]);
     }
     assert.deepEqual((await state()).pdfSelection,subset);
     for(const [key,button] of [['selected','notebook-pdf-export-selected'],['full','export-notebook-pdf']]) {
