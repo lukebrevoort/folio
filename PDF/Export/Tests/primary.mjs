@@ -179,6 +179,7 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
       await toggle(1-i,false);
       assert.deepEqual((await state()).pdfSelection,[ids[i]]);
       assert.deepEqual(identity(await expect(b)),identity(first));
+      await currentThumbnails(page,state,2);
       await shot('selected-'+(i+1));
       const packet={...current,pageIDs:ids[i]};
       await get('pdf-export-selected').click();
