@@ -131,9 +131,10 @@
                     "live": marks(canvas.drawing.strokes), "saved": marks(try Marks.read(stored.ink))]
         case "masks":
             guard let canvas, let id = request["page"] as? String, let page = UUID(uuidString: id),
-                  currentProps["pageId"] == id else { return ["ok": false] }
-            let file = module.context.data.appendingPathComponent("folio-pages/\(page.uuidString).folio-page")
-            let stored = try PropertyListDecoder().decode(StoredPage.self, from: Data(contentsOf: file))
+                  currentProps["pageId"] == id, let directory = module.fixturePaperDirectory(page),
+                  let data = try? Data(contentsOf: directory.appendingPathComponent("folio-pages/\(page.uuidString).folio-page")),
+                  let stored = try? PropertyListDecoder().decode(StoredPage.self, from: data),
+                  stored.id == page else { return ["ok": false] }
             let saved = try Marks.read(stored.ink)
             return ["matches": saved == canvas.drawing.strokes, "masked": saved.map { $0.notch != nil }]
         case "eraseLast":
@@ -234,5 +235,13 @@
         gesture.reset()
         canvas.zoomScale = scale
         canvas.contentSize = size
+    }
+}
+
+// Imported and filed notebooks have their own archive roots.
+extension FolioInkModule {
+    @MainActor fileprivate func fixturePaperDirectory(_ page: UUID) -> URL? {
+        guard selected(page) != nil else { return nil }
+        return notebook?.paperDirectory
     }
 }

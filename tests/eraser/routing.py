@@ -9,7 +9,7 @@ from module import Writer, lecture, snapshot
 
 def check(writer, root, *, fixed, pdf):
     writer.mount([])
-    page = writer.state()
+    page = writer.mark(17, 39, 49)
     assert (page["fixedPages"], page["pdfSheet"]) == (fixed, pdf)
 
     def props(tray):
@@ -40,8 +40,15 @@ def check(writer, root, *, fixed, pdf):
     assert writer.send(**good) == dict(ok=True, error="", receipt=good)
     assert not writer.send(**good)["ok"] and state()["eraserMode"] == "pixel"
     assert snapshot(root) == files
+    assert writer.send(fixture="eraseLast")["ok"]
+    for action, masked in ((None, True), ("undo", False), ("redo", True)):
+        if action:
+            edited = state()
+            assert writer.action(action, edited, ticket=edited[action + "Ticket"])
+        assert state()["eraserMode"] == "pixel"
+        assert writer.send(fixture="masks", page=page["active"]) == {"matches": True, "masked": [masked]}
     print("PASS legacy/opt-in", len(legacy), len(initial), "tray retirement, six invalid packets, "
-          "single-use choice and no writes", "fixed", fixed, "pdf", pdf)
+          "single-use choice without writes, Pixel history", "fixed", fixed, "pdf", pdf)
 
 
 def run(writer, root):
