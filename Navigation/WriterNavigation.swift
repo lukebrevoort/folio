@@ -119,9 +119,33 @@ final class WriterNavigation: NotebookRouteOwner {
         return filing.permitsOpen(visit: visit, folder: nil, book: held.source.book, page: held.source.pageID)
     }
 
+    /// A blank writer needs asynchronous initialization. Fence other Library
+    /// actions until its catalog entry is published and the shelf replaced.
+    func applyFiling(_ request: FilingVisit.Request, admitted: @MainActor () -> Bool) async -> UUID? {
+        guard case let .createNotebook(visit, input) = request else {
+            return fileNotebook(request, admitted: admitted)
+        }
+        guard let books = catalog as? any FilingCatalog, let held = library,
+              let filing = held.filing, canFile(visit: visit),
+              let title = try? filing.blankTitle(input) else { return nil }
+        picking = true
+        defer { picking = false }
+        func live() -> Bool {
+            admitted() && !Task.isCancelled && !routes.busy && !routes.needsRecovery &&
+                !books.needsLibrary && filing.permitsOpen(visit: visit, folder: nil,
+                    book: held.source.book, page: held.source.pageID)
+        }
+        guard live() else { return nil }
+        do {
+            try await books.createBlank(title: title, admitted: live)
+            library = makeLibrary(from: held.source)
+            return filingVisit
+        } catch { return nil }
+    }
+
     /// No suspension between publication of metadata and its replacement visit.
     func fileNotebook(_ request: FilingVisit.Request, admitted: @MainActor () -> Bool) -> UUID? {
-        guard let held = library, let filing = held.filing, canFile(visit: request.edit.visit) else { return nil }
+        guard let held = library, let filing = held.filing, canFile(visit: request.visit) else { return nil }
         do {
             let next = try filing.filing(request, admitted: admitted)
             library = Library(shelf: next.shelf, source: held.source, filing: next)
@@ -167,9 +191,9 @@ final class WriterNavigation: NotebookRouteOwner {
         state["book"] = book.uuidString
         state["visit"] = (library?.shelf.visit ?? writer.paperSession).uuidString
         state["revision"] = writer.active.flatMap { writer.pages.snapshot(for: $0) }.map { String($0.revision) } ?? ""
-        state["shelf"] = library?.shelf.payload ?? ["visit": "", "items": [], "positions": [], "recent": NSNull()]
+        state["shelf"] = library?.shelf.payload ?? ["visit": "", "items": [], "positions": [], "recent": NSNull(), "recoveryBook": NSNull()]
         if catalog?.needsLibrary == true {
-            state["error"] = "The last PDF couldn’t be opened. Choose another notebook."
+            state["error"] = "The last notebook couldn’t be opened. Choose another notebook."
         }
         if let library, binding != nil, library.filing == nil {
             state["error"] = "Folder information couldn’t be read. Showing original notebook names. Editing is unavailable."
@@ -272,7 +296,7 @@ final class WriterNavigation: NotebookRouteOwner {
             if let catalog, catalog.fixedPages {
                 return try await catalog.turn(request, admitted: admitted)
             }
-            return try await original.apply(request, admitted: admitted, decode: decode)
+            return try await current.apply(request, admitted: admitted, decode: decode)
         }
     }
 }
