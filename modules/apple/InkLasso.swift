@@ -133,7 +133,7 @@ final class InkLasso<Archive: LassoArchive> {
     }
 
     private func moveDelta(_ path: String, _ viewport: LassoViewport) throws -> CGSize {
-        let pair = try LassoGeometry.parse(path, viewport)
+        let pair = try LassoGeometry.parse(path, viewport).paper
         guard pair.count == 2, !indices.isEmpty,
               box.insetBy(dx: -8 / viewport.scale, dy: -8 / viewport.scale).contains(pair[0]) else {
             throw LassoError.invalidPath
@@ -174,8 +174,12 @@ final class InkLasso<Archive: LassoArchive> {
 
         switch action {
         case .select:
-            let polygon = try LassoGeometry.parse(path, viewport)
-            guard polygon.count >= 3, LassoGeometry.hasInterior(polygon) else { throw LassoError.invalidPath }
+            let (polygon, enclosesOnScreen) = try LassoGeometry.parse(path, viewport)
+            guard polygon.count >= 3 else { throw LassoError.invalidPath }
+            // A retraced gesture consumed its ticket but selected nothing new.
+            // Reporting an error would resize the paper and retire the prior selection.
+            guard enclosesOnScreen else { return }
+            guard LassoGeometry.hasInterior(polygon) else { throw LassoError.invalidPath }
             let hits = strokes.indices.filter { i in
                 let r = Archive.bounds(strokes[i])
                 return LassoGeometry.contains(CGPoint(x: r.midX, y: r.midY), polygon: polygon)
