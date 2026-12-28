@@ -59,6 +59,40 @@ struct Check {
             }
         }
 
+        // Use a second disposable sidecar to keep the browser fixture unchanged.
+        let foldersRoot = damaged.appendingPathComponent("folders")
+        try FileManager.default.createDirectory(at: foldersRoot, withIntermediateDirectories: false)
+        let folders = Layout(root: foldersRoot)
+        let initial = try folders.read(catalog)
+        let create = Layout.FolderEdit(visit: catalog.visit, folder: nil, title: "  Studio  ")
+        let created = try folders.apply(create, to: initial) { catalog }
+        let studio = created.shelf.items[0]
+        precondition(studio.kind == .folder && studio.parentID == nil && studio.title == "Studio")
+        precondition(studio.pageIDs.isEmpty && Array(created.shelf.items.dropFirst()) == catalog.items)
+        let loaded = try folders.read(catalog)
+        let sidecar = foldersRoot.appendingPathComponent(file.lastPathComponent)
+        let before = try Data(contentsOf: sidecar)
+        for bad in [Layout.FolderEdit(visit: UUID(), folder: studio.id, title: "Old"),
+                    .init(visit: catalog.visit, folder: nil, title: "studio"),
+                    .init(visit: catalog.visit, folder: studio.id, title: "Studio"),
+                    .init(visit: catalog.visit, folder: studio.id, title: "  "),
+                    .init(visit: catalog.visit, folder: original, title: "Book"),
+                    .init(visit: catalog.visit, folder: UUID(), title: "Ghost")] {
+            precondition((try? folders.apply(bad, to: loaded) { catalog }) == nil)
+        }
+        precondition((try? Data(contentsOf: sidecar)) == before)
+        let move = Layout.Edit(visit: catalog.visit, book: recent, from: nil, title: nil, destination: .folder(studio.id))
+        let filed = try folders.apply(move, to: loaded) { catalog }
+        let renameFolder = Layout.FolderEdit(visit: catalog.visit, folder: studio.id, title: "Projects")
+        precondition((try? folders.apply(renameFolder, to: loaded) { catalog }) == nil)
+        let view = try folders.read(catalog)
+        let renamed = try folders.apply(renameFolder, to: view) { catalog }
+        precondition(renamed.shelf.items[0].id == studio.id && renamed.shelf.items[0].title == "Projects")
+        precondition(renamed.shelf.items.dropFirst() == filed.shelf.items.dropFirst())
+        precondition(renamed.shelf.recent == recent && renamed.shelf.positions == catalog.positions)
+        precondition(renamed.shelf.allows(folder: studio.id, book: recent, page: position.pageID))
+        print("PASS empty folder, invalid targets, replay, name conflicts and occupied folder rename")
+
         let filing = Layout.Edit(visit: catalog.visit, book: recent, from: nil, title: "  Dynamics  ",
                                  destination: .newFolder("Studio"))
         refused { _ = try store.apply(filing, to: old) { nil } }
