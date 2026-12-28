@@ -2,7 +2,7 @@
 
 Run `bash Pages/Tests/run.sh` with Swift 6 on PATH. The Linux check uses
 the actual notebook, writer navigation and temporary page store with
-synthetic archives. No UI or durable organization is mounted.
+synthetic archives. This planner check runs without the app UI.
 
 Create one `PageSelection(displayed:fixedPages:)` per displayed, committed
 `NotebookRoutes.Page`. Keep it with the serialized writer. Bind selection
@@ -24,11 +24,35 @@ the first UUID used by the original writer to derive its notebook ID.
 - Trash only inactive, non-first pages. Keep archives and the exact removal
   receipt. The inverse requires the same book and unchanged remaining order.
 
-Before mounting, the owner needs atomic publication of order, reservations
-and trash records. InkNotebook.resume currently reattaches unindexed files.
-Validate source revisions, visit and admission after awaits and immediately
-before publication. Bind restores to a live trash generation. Rotate visits
-on success and reconcile uncertain writes before accepting another command.
+## Writable notebook transaction
+
+Run `bash Pages/Tests/transaction.sh` on Linux with Python 3 and Swift 6.
+It exercises the real PDFLibrary, InkNotebook, InkPages and NotebookPaper
+with synthetic ink in disposable writable notebooks. The test build enables
+`PAGE_TRANSACTION_CHECK` to interrupt separate processes at write boundaries.
+
+Only notebooks created through the Library support organization. The original
+recovery notebook and fixed PDF books refuse it. Pass the selection and
+action to `PDFLibrary.organize(_:admitted:)` under the existing input fence.
+It consumes the selection, keeps the current page and rotates the session on
+success. One trash batch blocks further structural edits, including append,
+until restored. Restore requires the current visit, matching trash generation
+and unchanged remaining order. Trash retains ink and paper under their IDs.
+
+The first reservation advances the catalog to version 3 so older readers
+refuse it. Existing v1/v2 catalogs remain readable. The catalog records the
+original order and intended order with copy IDs before staging any files.
+The atomic writer index replacement commits the new generation. Only then
+does the catalog publish its new checkpoint. Cold recovery accepts only the
+exact old or new order and generation during reconciliation. Ambiguous
+writes fence the writer until reopen. Normal append-prefix and parked
+exact-order checks still apply outside recovery.
+
+On adoption the writer binds its index to the book. Resume ignores unlisted
+files there, including interrupted copies. Those files are retained and can
+consume storage. Legacy discovery elsewhere remains unchanged. Tests cover
+process interruption, lost acknowledgments and corruption controls. They
+do not establish filesystem power-loss durability or native input behavior.
 
 ## Disposable persistence check
 
@@ -41,5 +65,4 @@ current generation, visit and unchanged remaining order. It restores IDs
 at their original positions, including nonadjacent removals.
 
 This exercises atomic file replacement and injected interruptions only.
-The manifest is not the app's notebook format, a power-loss guarantee or
-a migration. Production resume, page files and paper still need integration.
+This separate synthetic manifest does not change the app’s notebook format.
