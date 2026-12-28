@@ -20,7 +20,7 @@ final class OrganizerPresentation {
         if let pdf = library.openedPDF {
             book = ThumbnailBook(imported: pdf)
         } else if library.current.writer !== library.ordinary.writer {
-            guard let registered = ThumbnailBook(registered: library.current, source: source, paper: paper)
+            guard let registered = ThumbnailBook(registered: library.current, source: source, paper: paper, mixed: library.mixedPDFs)
                 else { return nil }
             book = registered
         } else {

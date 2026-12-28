@@ -38,6 +38,10 @@ shape WritingState
   paperChoosing: bool
   exportTicket: string
   notebookTicket: string
+  insertTicket: string
+  insertTitle: string
+  inserting: bool
+  pdfSheet: bool
   pdfChoosing: bool
   pdfSelection: string[]
   swipeAvailable: bool
@@ -102,7 +106,9 @@ component Folio
   resource writing = writingState(host.platform) as shape WritingState else empty()
   mutation operation as shape WriteReply refreshes writing
   mutation exportJob as shape CopyReply refreshes writing
-  derive unavailable = pending(exportJob) or pending(operation) or pending(writing) or not writing.ready
+  mutation insertJob as shape CopyReply refreshes writing
+  derive insertNotice = match insertJob { case some(copy) => copy.book == writing.book and copy.visit == writing.visit and copy.page == writing.active and copy.revision == writing.revision ? copy.message : "", case none => "" }
+  derive unavailable = pending(insertJob) or pending(exportJob) or pending(operation) or pending(writing) or not writing.ready
   derive exportNotice = match exportJob { case some(copy) => copy.book == writing.book and copy.visit == writing.visit and copy.page == writing.active and copy.revision == writing.revision ? copy.message : "", case none => "" }
   // Swift owns the selected IDs. Only the pending confirmation lives here.
   state pagePrompt = ""
@@ -112,7 +118,7 @@ component Folio
   // The paper picker replaces the scroll view. Its return must be
   // measured again, even if the page, visit and column count are unchanged.
   derive gridKey = `${writing.visit}/${gridOpening}/${writing.paperTicket}/${pageColumns}/${viewport.height < 640}`
-  derive gridReady = showingPages and not writing.paperChoosing and gridKey == measuredGrid and not writing.dirty and not writing.failed
+  derive gridReady = showingPages and not writing.inserting and not writing.paperChoosing and gridKey == measuredGrid and not writing.dirty and not writing.failed
   // A column change can remount the cards before the next resize event.
   // Reserve the sequence between measurements to withdraw the old rows.
   derive gridSerial = gridSequence * 2 + (gridReady ? 0 : 1)
@@ -132,7 +138,7 @@ component Folio
   derive paperOpen = showingPages and writing.paperChoosing
   derive copyTicket = writing.fixedPages ? writing.exportTicket : writing.notebookTicket
   derive pickingPDF = showingPages and writing.pdfChoosing
-  derive locked = blocked or unsaved or turning or paperOpen or pickingPDF or organizing
+  derive locked = writing.inserting or blocked or unsaved or turning or paperOpen or pickingPDF or organizing
   derive visit = `${writing.book}/${writing.visit}/${writing.active}/${writing.revision}/${unsaved}`
   derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${selecting}/${writing.selection.ticket}/${writing.tool.color}/${writing.tool.width}`
 
@@ -201,6 +207,10 @@ component Folio
     if selecting and not inputBlocked and ticket != "" and ticket == writing.selection.ticket and (fromButton != lassoHeld)
       retire()
       send operation = lasso(writing.active, name, ticket, path, writing.book, writing.visit, writing.revision)
+
+  action insertDocument(held: string, choice: string)
+    if showingPages and not organizing and not paperOpen and not pickingPDF and not selecting and not turning and not inputBlocked and writing.canvasMounted and held != "" and held == writing.insertTicket and (writing.inserting != (choice == "begin"))
+      send insertJob = insertPDF(held, choice, writing.active, writing.book, writing.visit, writing.revision)
 
   action pickPDF(held: string, actionName: string, id: string)
     if showingPages and not organizing and not paperOpen and writing.canvasMounted and not inputBlocked and not turning and not selecting and held != "" and held == copyTicket and (pickingPDF != (actionName == "begin"))
@@ -387,7 +397,19 @@ component Folio
                     text "Done" font-size=15 font-weight=600 color=lettering()
               else
                 WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
-            if paperOpen
+            if writing.inserting
+              for held in [writing.insertTicket] key=held
+                column role="group" aria-label="Insert PDF" gap=4 padding="8px 12px" background-color=board()
+                  text `Insert PDF into “${writing.insertTitle}” · ${activeTitle} of ${writing.pages.length}` font-weight=600 color=lettering()
+                  text "Choose where to insert all PDF pages. Your current page stays open." color=lettering() font-size=14
+                  row gap=6 flex-wrap="wrap"
+                    button class=WriterAction testId="insert-after" press=insertDocument(held, "after") disabled=inputBlocked background-color=oxide() color=onOxide()
+                      text `After ${activeTitle}`
+                    button class=WriterAction testId="insert-end" press=insertDocument(held, "end") disabled=inputBlocked
+                      text "At end"
+                    button class=WriterAction testId="insert-cancel" press=insertDocument(held, "cancel") disabled=inputBlocked
+                      text "Cancel"
+            else if paperOpen
               column testId="paper-picker" role="group" aria-label="Paper" width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)"
                 for held in [writing.paperTicket] key=held
                   column width="calc(100% - 16px)" max-width=384 align-self="center" margin-bottom=10 padding="0 10px 12px" box-sizing="border-box"
@@ -422,6 +444,10 @@ component Folio
                     row align-items="center" justify-content="space-between" padding="10px 16px 2px" gap=8 flex-wrap="wrap"
                       text "Pages" font-family="Georgia, serif" font-size="min(1.25rem, 23px)" font-weight=600 color=lettering()
                       text `${activeTitle} of ${writing.pages.length}` testId="page-position" font-size="min(0.875rem, 17px)" font-weight=600 font-variant-numeric="tabular-nums" color=oxide()
+                      if not organizing and not pickingPDF and not selecting and writing.insertTicket != ""
+                        for held in [writing.insertTicket] key=held
+                          button class=WriterAction testId="insert-pdf" press=insertDocument(held, "begin") disabled=locked color=oxide() font-size=15
+                            text "Insert PDF"
                       if organizing
                         button class=WriterAction testId="pages-cancel" press=changePages("cancel", "", pageScope) disabled=blocked color=oxide() font-size=15
                           text "Cancel"
@@ -542,12 +568,14 @@ component Folio
                 gridColumns=`${pageColumns}` gridTop=`${gridTop}` gridHeight=`${gridReady ? gridHeight : 0}`
                 inkTool=(selecting ? "lasso" : erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
               if selecting
-                if writing.fixedPages
+                if writing.pdfSheet
                   if writing.canvasMounted
                     view position="absolute" left=writing.paperArea.left top=writing.paperArea.top width=writing.paperArea.width height=writing.paperArea.height overflow="hidden"
                       WriterLasso(selection=writing.selection, disabled=inputBlocked, submit=submitLasso, contactChanged=holdLasso, preview=previewLasso)
                 else
                   WriterLasso(selection=writing.selection, disabled=inputBlocked, submit=submitLasso, contactChanged=holdLasso, preview=previewLasso)
+              if not pending(insertJob) and insertNotice != "" and not selecting and not writing.inserting
+                text insertNotice role="status" testId="insert-notice" position="absolute" bottom=6 align-self="center" background-color=board() color=lettering() padding=8 border-radius=8 pointer-events="none"
         if writing.ready and not writing.inLibrary and writing.error != ""
           text writing.error testId="paper-error" role="alert" color=lettering() padding=8
         if issue != "" and not writing.inLibrary

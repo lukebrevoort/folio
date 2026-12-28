@@ -14,7 +14,7 @@ const offline = (error: string): Result<'writingState'> => ({
   paperTicket: '',
   paperChoosing: false,
   exportTicket: '',
-  notebookTicket: '',
+  notebookTicket: '', insertTicket: '', insertTitle: '', inserting: false, pdfSheet: false,
   pdfChoosing: false,
   pdfSelection: [],
   pageRecovery: false, pageTicket: '', pageSelecting: false, selectedPages: [], pageTrash: '',
@@ -70,6 +70,29 @@ async function exportCopy(args: readonly string[], native?: NativeModule | null,
 export const sources: Sources = {
   lasso,
   fileNotebook,
+  async insertPDF(args, _store, _storage, native) {
+    const [ticket, action, page, book, visit, revision] = args;
+    const scope = { book, visit, page, revision };
+    const failed = { ...scope, message: 'Couldn’t insert PDF.' };
+    if (!native?.available || args.length !== 6 || !uuid(ticket) || !uuid(page) ||
+        !uuid(book) || !uuid(visit) || !version(revision) ||
+        !['begin','cancel','after','end'].includes(action)) return failed;
+    const request = {op: 'insertPDF', ticket, action, ...scope};
+    try {
+      const reply = await native.later({...request});
+      const receipt = reply.receipt;
+      if (reply.ok !== true || reply.error !== '' || !receipt || typeof receipt !== 'object' ||
+          Array.isArray(receipt) || Object.keys(receipt).length !== Object.keys(request).length ||
+          !Object.entries(request).every(([k,v]) => (receipt as Record<string, unknown>)[k] === v)) return failed;
+      if (action === 'begin' || action === 'cancel') return {...scope, message: ''};
+      if (reply.cancelled === true) return {...scope, message: 'Insertion canceled.'};
+      if (reply.cancelled === false && typeof reply.next === 'string' && uuid(reply.next) && reply.next !== visit)
+        return {...scope, visit: reply.next, message: 'PDF inserted.'};
+    } catch {
+      // Files owns the transient input. Keep provider details out of the UI.
+    }
+    return failed;
+  },
   async importPDF(args, _store, _storage, native) {
     const [visit] = args;
     const refused = { ok: false, error: 'Couldn’t import this PDF. Choose an unlocked PDF up to 16 MB and 100 pages.' };

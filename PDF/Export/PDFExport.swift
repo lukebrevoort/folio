@@ -56,7 +56,8 @@ final class PDFExport {
     struct Sheet: Sendable {
         let id: UUID
         let sourceIndex: Int
-        /// Writable sheets have no PDF source. The origin includes negative ink extents.
+        /// Nil only for ordinary notebook paper. Source indices are local to each asset.
+        let asset: UUID?
         let paper: PaperStyle?
         let origin: CGPoint
         let revision: UInt64
@@ -71,19 +72,21 @@ final class PDFExport {
             revision = saved.revision
             ink = saved.ink
             sourceIndex = -1
+            asset = nil
             sourceTransform = []
             size = frame.size
             origin = frame.origin
             self.paper = paper
         }
 
-        fileprivate init(_ page: PDFNotebook.Page, _ saved: InkPages.Snapshot) {
+        fileprivate init(_ page: PDFNotebook.Page, asset: UUID, revision: UInt64, ink: Data) {
+            self.asset = asset
             id = page.id
             paper = nil
             origin = .zero
             sourceIndex = page.sourceIndex
-            revision = saved.revision
-            ink = saved.archive
+            self.revision = revision
+            self.ink = ink
             let geometry = page.geometry
             size = geometry.paperSize
             let origin = geometry.paperPoint(.zero)
@@ -94,10 +97,18 @@ final class PDFExport {
         }
     }
 
+    struct Asset: Sendable {
+        let bytes: Data
+        let geometry: [PDFGeometry]
+    }
+
     struct Snapshot: Sendable {
-        let source: Data
-        let sourcePageCount: Int
+        let assets: [UUID: Asset]
         let sheets: [Sheet]
+
+        // Single-document views used by fixed-PDF verification.
+        var source: Data { assets.count == 1 ? assets.values.first?.bytes ?? Data() : Data() }
+        var sourcePageCount: Int { assets.count == 1 ? assets.values.first?.geometry.count ?? 0 : 0 }
     }
 
     private var active: Request?
@@ -180,12 +191,13 @@ final class PDFExport {
             guard disk.id == page.id, !saved.pending, disk.revision == saved.revision,
                   disk.ink == saved.archive else { throw PDFImportError.mismatch }
             budget -= count
-            sheets.append(Sheet(page, saved))
+            sheets.append(Sheet(page, asset: book.package, revision: saved.revision, ink: saved.archive))
         }
         let source = try await Self.read(directory.appendingPathComponent("source.pdf"), limit: PDFImports.maxBytes)
         guard source == book.source else { throw PDFImportError.mismatch }
         try check()
-        return Snapshot(source: source, sourcePageCount: ids.count, sheets: sheets)
+        let asset = Asset(bytes: source, geometry: book.pages.map(\.geometry))
+        return Snapshot(assets: [book.package: asset], sheets: sheets)
     }
 
     func send(_ request: Request, from book: PDFNotebook, reader: PDFReader,
@@ -205,12 +217,13 @@ final class PDFExport {
     }
 
     private func writable(_ request: Request, writer: InkNotebook, owner: NotebookRoutes.Page,
-                          size: CGSize, bounds: @MainActor (Data) throws -> CGRect?,
+                          size: CGSize, mixed: [UUID: PDFNotebook], reader: PDFReader,
+                          bounds: @MainActor (Data) throws -> CGRect?,
                           admitted: @MainActor () -> Bool) async throws -> Snapshot {
         let ids = request.pageIDs ?? owner.order
         let selected = Set(ids)
         let directory = writer.paperDirectory
-        guard owner.valid, request.expectedOrder == owner.order,
+        guard Set(mixed.keys).isSubset(of: owner.order), owner.valid, request.expectedOrder == owner.order,
               request.package == owner.book, request.page == owner.pageID,
               request.visit == owner.session, request.revision == owner.revision,
               !ids.isEmpty, owner.order.filter(selected.contains) == ids,
@@ -243,7 +256,9 @@ final class PDFExport {
 
         var budget = Self.byteLimit
         var frame = CGRect(origin: .zero, size: size)
+        var assets = [UUID: Asset]()
         var rows = [(StoredPage, PaperStyle)]()
+        var sheets = [UUID: Sheet]()
         for id in ids {
             let file = directory.appendingPathComponent("folio-pages/\(id.uuidString).folio-page")
             let (page, count) = try await Self.savedPage(file, limit: budget)
@@ -257,6 +272,35 @@ final class PDFExport {
                 else { throw PDFImportError.mismatch }
             }
             budget -= count
+            if let document = mixed[id] {
+                // One asset may back several independent overlays, even after
+                // duplicating, moving or restoring an inserted sheet.
+                guard document.writer === writer, document.package == owner.book,
+                      directory.lastPathComponent == owner.book.uuidString,
+                      directory.deletingLastPathComponent().lastPathComponent == "folio-notebooks",
+                      let background = document.background(for: id),
+                      !FileManager.default.fileExists(atPath: directory.appendingPathComponent(
+                          "folio-paper-\(id.uuidString).v1").path)
+                else { throw PDFImportError.mismatch }
+                let key = document.asset
+                if assets[key] == nil {
+                    let file = directory.deletingLastPathComponent().deletingLastPathComponent()
+                        .appendingPathComponent("folio-pdfs/\(key.uuidString)/source.pdf")
+                    let bytes = try await Self.read(file, limit: min(budget, PDFImports.maxBytes))
+                    try check()
+                    guard bytes == document.source else { throw PDFImportError.mismatch }
+                    let geometry = try reader.inspect(bytes)
+                    guard (1...PDFImports.maxPages).contains(geometry.count) else { throw PDFImportError.limit }
+                    assets[key] = Asset(bytes: bytes, geometry: geometry)
+                    budget -= bytes.count
+                }
+                guard let asset = assets[key], asset.bytes == document.source,
+                      asset.geometry.indices.contains(background.sourceIndex),
+                      asset.geometry[background.sourceIndex] == background.geometry
+                else { throw PDFImportError.mismatch }
+                sheets[id] = Sheet(background, asset: key, revision: page.revision, ink: page.ink)
+                continue
+            }
             let location = NotebookRoutes.Page(book: owner.book, pageID: id, session: owner.session,
                                                order: owner.order, revision: page.revision)
             rows.append((page, try NotebookPaper.read(location, in: directory)))
@@ -266,23 +310,29 @@ final class PDFExport {
                 frame = frame.union(ink.integral)
             }
         }
-        // Freeze one size for the copy. Preserve the writer aspect ratio and
+        // Freeze one size for ordinary paper only. Preserve the writer aspect ratio and
         // drawing units even for marks made before a change of orientation.
         let factor = max(frame.width / size.width, frame.height / size.height)
         frame.size = CGSize(width: ceil(size.width * factor), height: ceil(size.height * factor))
         guard frame.width <= 4096, frame.height <= 4096 else { throw PDFImportError.limit }
         guard try await Self.read(index, limit: 1024 * 1024) == data else { throw PDFImportError.mismatch }
         try check()
-        return Snapshot(source: Data(), sourcePageCount: 0, sheets: rows.map { Sheet($0.0, paper: $0.1, frame: frame) })
+        for (page, style) in rows { sheets[page.id] = Sheet(page, paper: style, frame: frame) }
+        let ordered = try ids.map { id in
+            guard let sheet = sheets[id] else { throw PDFImportError.mismatch }
+            return sheet
+        }
+        return Snapshot(assets: assets, sheets: ordered)
     }
 
     func send(_ request: Request, from writer: InkNotebook, owner: NotebookRoutes.Page, size: CGSize,
-              reader: PDFReader, admitted: @MainActor () -> Bool,
+              mixed: [UUID: PDFNotebook] = [:], reader: PDFReader, admitted: @MainActor () -> Bool,
               bounds: @MainActor (Data) throws -> CGRect?,
               render: @MainActor (Snapshot, URL) async throws -> Void,
               present: @MainActor (URL) async throws -> Bool) async throws -> Bool {
         try await deliver(request, reader: reader, capture: {
-            try await writable(request, writer: writer, owner: owner, size: size, bounds: bounds, admitted: admitted)
+            try await writable(request, writer: writer, owner: owner, size: size, mixed: mixed,
+                               reader: reader, bounds: bounds, admitted: admitted)
         }, render: render, present: { file in
             guard admitted() else { throw PDFImportError.unavailable }
             return try await present(file)
