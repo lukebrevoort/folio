@@ -9,7 +9,11 @@ from reportlab.pdfgen.canvas import Canvas
 
 source = PdfReader(io.BytesIO(sys.stdin.buffer.read()))
 writer = PdfWriter()
-for page, layer in zip(source.pages, json.loads(sys.argv[2]), strict=True):
+for layer in json.loads(sys.argv[2]):
+    index = layer["sourceIndex"]
+    if type(index) is not int or not 0 <= index < len(source.pages):
+        raise ValueError("invalid source page")
+    page = source.pages[index]
     width, height = layer["size"]
     target = writer.add_blank_page(width, height)
     target.merge_transformed_page(page, layer["matrix"])

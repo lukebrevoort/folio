@@ -4,6 +4,7 @@ import Foundation
 @main @MainActor
 private struct ExportCheck {
     struct Layer: Encodable {
+        let sourceIndex: Int
         let size: CGSize
         let matrix: [CGFloat]
         let ink: [CGPoint]
@@ -11,7 +12,7 @@ private struct ExportCheck {
 
     static func draw(_ copy: PDFExport.Snapshot, at stage: URL) throws {
         let layers = try copy.sheets.map { sheet in
-            Layer(size: sheet.size, matrix: sheet.sourceTransform,
+            Layer(sourceIndex: sheet.sourceIndex, size: sheet.size, matrix: sheet.sourceTransform,
                   ink: sheet.ink.isEmpty ? [] : try JSONDecoder().decode([CGPoint].self, from: sheet.ink))
         }
         let process = Process(), input = Pipe()
@@ -83,6 +84,86 @@ private struct ExportCheck {
         print("PASS superseded completion and duplicate request refused, fresh copy delivered exactly once")
     }
 
+    static func subsets(_ book: PDFNotebook, _ output: URL) async throws {
+        let exporter = PDFExport()
+        let ids = book.pages.map(\.id)
+        precondition(ids.count == 3 && book.writer.active == ids[1])
+        let owner = NotebookRoutes.Page(book: book.package, pageID: ids[1], session: book.writer.paperSession,
+                                        order: ids, revision: 1)
+        let ticket = UUID().uuidString
+        let legacy: [String: Any] = [
+            "op": "exportPDF", "ticket": ticket, "book": book.package.uuidString,
+            "page": ids[1].uuidString, "source": ids[1].uuidString, "folder": "",
+            "visit": owner.session.uuidString, "revision": "1"
+        ]
+        func decode(_ packet: [String: Any]) -> PDFExport.Request? {
+            PDFExport.Request(packet: packet, ticket: ticket, owner: owner)
+        }
+        precondition(decode(legacy)!.pageIDs == nil)
+        let a = ids[0].uuidString, b = ids[1].uuidString, c = ids[2].uuidString
+        let good = legacy.merging(["pageIDs": "\(a),\(c)"]) { _, new in new }
+        for key in legacy.keys {
+            var bad = good
+            bad.removeValue(forKey: key)
+            precondition(decode(bad) == nil)
+            bad[key] = key == "revision" ? "0" : UUID().uuidString
+            precondition(decode(bad) == nil)
+        }
+        let invalidSelections: [Any] = ["", " ", ",", ",\(a)", "\(a),", "\(a),,\(c)", "\(a), \(b)",
+                                        "\(a),\(a.lowercased())", "\(c),\(a)", UUID().uuidString,
+                                        "\(b),\(UUID().uuidString)", "not-a-page", NSNull(), [a], 0, false]
+        for value in invalidSelections {
+            var bad = good
+            bad["pageIDs"] = value
+            precondition(decode(bad) == nil)
+        }
+        precondition(decode(good.merging(["extra": ""]) { _, new in new }) == nil)
+        let reordered = NotebookRoutes.Page(book: owner.book, pageID: owner.pageID, session: owner.session,
+                                            order: [ids[1], ids[0], ids[2]], revision: 1)
+        let stale = PDFExport.Request(packet: good, ticket: ticket, owner: reordered)!
+        do {
+            _ = try await exporter.send(stale, from: book, reader: testReader, admitted: { true },
+                render: { _, _ in fatalError("Reordered owner rendered") },
+                present: { _ in fatalError("Reordered owner presented") })
+            fatalError("Reordered owner accepted")
+        } catch PDFImportError.mismatch {}
+        print("PASS legacy omission, strict packet scope and selection, stale notebook order refused")
+
+        func request(_ selection: [UUID]) -> PDFExport.Request {
+            PDFExport.Request(package: book.package, page: ids[1], visit: book.writer.paperSession,
+                              revision: 1, pageIDs: selection)
+        }
+        for invalid in [[], [ids[0], ids[0]], [UUID()], [ids[2], ids[0]], [ids[0], UUID()]] {
+            do {
+                _ = try await exporter.send(request(invalid), from: book, reader: testReader, admitted: { true },
+                    render: { _, _ in fatalError("Invalid selection rendered") },
+                    present: { _ in fatalError("Invalid selection presented") })
+                fatalError("Accepted invalid selection")
+            } catch PDFImportError.mismatch {}
+        }
+        for indices in [[1], [0, 2], [1, 2]] {
+            let selection = indices.map { ids[$0] }
+            var packet = legacy
+            packet["pageIDs"] = selection.map(\.uuidString).joined(separator: ",")
+            let job = decode(packet)!
+            packet["pageIDs"] = ""
+            precondition(job.pageIDs == selection)
+            let sent = try await exporter.send(job, from: book, reader: testReader,
+                admitted: { true }, render: { copy, file in
+                    precondition(copy.sourcePageCount == 3 && copy.sheets.map(\.id) == selection)
+                    precondition(copy.sheets.map(\.sourceIndex) == indices)
+                    precondition(copy.sheets.map(\.revision) == indices.map { $0 == 1 ? 1 : 0 })
+                    try draw(copy, at: file)
+                }, present: { file in
+                    let name = indices.map(String.init).joined() + ".pdf"
+                    try FileManager.default.copyItem(at: file, to: output.appendingPathComponent(name))
+                    return true
+                })
+            precondition(sent && book.writer.active == ids[1])
+        }
+        print("PASS rejected empty, duplicate, foreign, reversed and mixed selections")
+    }
+
     static func main() async throws {
         let mode = CommandLine.arguments[1]
         let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
@@ -106,6 +187,10 @@ private struct ExportCheck {
         let first = book.pages[0].id, last = book.pages[1].id
         let original = writer.pages.snapshot(for: last)!
         precondition(writer.active == last && original.revision == 1 && !original.pending)
+        if mode == "subsets" {
+            try await subsets(book, output)
+            return
+        }
         let expected = try arrow(book.pages[1], zoomed: false)
         precondition(original.archive == expected)
         let exporter = PDFExport()

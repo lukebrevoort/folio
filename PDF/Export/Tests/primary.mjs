@@ -145,6 +145,62 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     assert.deepEqual(frozen(),untouched,'Export wrote back to its input');
     return calls[0];
   };
+  if(mode==='export-selected') {
+    await pagesMenu();
+    await ready();
+    const untouched=frozen(), ids=first.pages.map(p=>p.id);
+    const begin=async()=>{
+      await get('pdf-select').click();
+      await get('pdf-cancel').waitFor();
+      assert(await get('pdf-export-selected').isDisabled());
+      assert.equal(await get('export-pdf').count(),0);
+      const live=await state();
+      assert(live.pdfChoosing && live.exportTicket && live.fixedPages);
+      assert.equal(live.pageTicket,'');
+      assert.equal(live.pageSelecting,false);
+      for(const control of ['pages-select','pages-restore','pages-trash','pages-duplicate','pages-move'])
+        assert.equal(await get(control).count(),0);
+      await reject({...ticket(live),op:'organizePages',action:'begin',value:''});
+      assert.deepEqual(identity(await state()),identity(live));
+      assert.deepEqual(live.pdfSelection,[]);
+      return ticket(live);
+    };
+    const toggle=async (index,selected)=>{
+      await get('pdf-toggle-'+ids[index]).click();
+      await page.waitForFunction(([id,pressed])=>document.querySelector('[data-testid="pdf-toggle-'+id+'"]')
+        ?.getAttribute('aria-pressed')===String(pressed),[ids[index],selected]);
+    };
+    const old=await begin();
+    await toggle(1,true);
+    await get('pdf-cancel').click();
+    await ready();
+    await reject({...old,pageIDs:ids[1]});
+    for(const i of [0,1]) {
+      const current=await begin();
+      assert.notEqual(current.ticket,old.ticket);
+      await reject({op:'selectPDF',action:'cancel',ticket:old.ticket,id:''});
+      await toggle(1,true);
+      await toggle(0,true);
+      assert.deepEqual((await state()).pdfSelection,ids);
+      await toggle(1-i,false);
+      assert.deepEqual((await state()).pdfSelection,[ids[i]]);
+      assert.deepEqual(identity(await expect(b)),identity(first));
+      await currentThumbnails(page,state,2);
+      await shot('selected-'+(i+1));
+      const packet={...current,pageIDs:ids[i]};
+      await get('pdf-export-selected').click();
+      await ready();
+      assert.equal(await get('export-notice').innerText(),'PDF copy saved.');
+      assert.deepEqual(requests.findLast(r=>r.op==='exportPDF'),packet);
+      await reject(packet);
+      await counts(i+1,i+1,i+1);
+      assert.deepEqual(identity(await expect(b)),identity(first));
+      assert.deepEqual(frozen(),untouched);
+      renameSync(destination,join(out,'Selected-'+(i+1)+'.pdf'));
+    }
+    console.log('PASS mounted selection, cancel and stale callback, canonical order, single-page copies, replay refused, unchanged active Page 2 and files');
+    return;
+  }
   if(mode==='export-cold') {
     const s=await shelf();
     assert.equal(s.recent,b.id);

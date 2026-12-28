@@ -7,18 +7,55 @@ final class PDFExport {
     @MainActor final class Request {
         let package, page, visit: UUID
         let revision: UInt64
+        /// nil preserves whole-book export. Explicit IDs must follow notebook order.
+        let pageIDs: [UUID]?
+        fileprivate let expectedOrder: [UUID]?
         fileprivate var used = false
 
-        init(package: UUID, page: UUID, visit: UUID, revision: UInt64) {
+        init(package: UUID, page: UUID, visit: UUID, revision: UInt64, pageIDs: [UUID]? = nil) {
             self.package = package
             self.page = page
             self.visit = visit
             self.revision = revision
+            self.pageIDs = pageIDs
+            expectedOrder = nil
+        }
+
+        /// Decode against the issued grant. The module still owns ticket
+        /// consumption and rechecks writer, canvas and input at admission.
+        init?(packet: [String: Any], ticket: String, owner: NotebookRoutes.Page) {
+            guard let fields = packet as? [String: String],
+                  fields.count == (fields["pageIDs"] == nil ? 8 : 9),
+                  fields["ticket"] == ticket, UUID(uuidString: ticket) != nil,
+                  let command = WriterCommand(packet), command.op == "exportPDF",
+                  command.book == owner.book, command.visit == owner.session,
+                  command.page == owner.pageID, command.revision == owner.revision,
+                  owner.valid, owner.order.count <= PDFImports.maxPages else { return nil }
+            if let raw = fields["pageIDs"] {
+                guard !raw.isEmpty, raw.utf8.count <= owner.order.count * 37 - 1 else { return nil }
+                let tokens = raw.split(separator: ",", omittingEmptySubsequences: false)
+                var ids = [UUID]()
+                for token in tokens {
+                    guard token.utf8.count == 36, let id = UUID(uuidString: String(token)) else { return nil }
+                    ids.append(id)
+                }
+                let membership = Set(ids)
+                guard owner.order.filter(membership.contains) == ids else { return nil }
+                pageIDs = ids
+            } else {
+                pageIDs = nil
+            }
+            package = owner.book
+            page = owner.pageID
+            visit = owner.session
+            revision = owner.revision
+            expectedOrder = owner.order
         }
     }
 
     struct Sheet: Sendable {
         let id: UUID
+        let sourceIndex: Int
         let revision: UInt64
         let ink: Data
         let size: CGSize
@@ -28,6 +65,7 @@ final class PDFExport {
 
         fileprivate init(_ page: PDFNotebook.Page, _ saved: InkPages.Snapshot) {
             id = page.id
+            sourceIndex = page.sourceIndex
             revision = saved.revision
             ink = saved.archive
             let geometry = page.geometry
@@ -42,6 +80,7 @@ final class PDFExport {
 
     struct Snapshot: Sendable {
         let source: Data
+        let sourcePageCount: Int
         let sheets: [Sheet]
     }
 
@@ -97,15 +136,24 @@ final class PDFExport {
         }
         try check()
         let order = writer.state(saving: false)["pages"] as? [[String: String]]
-        guard directory.lastPathComponent == book.package.uuidString,
+        guard request.expectedOrder == nil || request.expectedOrder == ids,
+              directory.lastPathComponent == book.package.uuidString,
               (1...PDFImports.maxPages).contains(ids.count), Set(ids).count == ids.count,
               order?.compactMap({ $0["id"] }) == ids.map(\.uuidString),
               book.pages.map(\.sourceIndex) == Array(ids.indices)
         else { throw PDFImportError.mismatch }
 
+        // The active page authenticates the request, not the subset. Never
+        // reinterpret a stale, empty or malformed selection as the full book.
+        let selected = request.pageIDs ?? ids
+        guard !selected.isEmpty, selected.count <= ids.count else { throw PDFImportError.mismatch }
+        let membership = Set(selected)
+        let pages = book.pages.filter { membership.contains($0.id) }
+        guard pages.map(\.id) == selected else { throw PDFImportError.mismatch }
+
         var budget = Self.byteLimit
         var sheets = [Sheet]()
-        for page in book.pages {
+        for page in pages {
             // An already-mounted page can have a cached snapshot even when its
             // underlying archive is unavailable. Never silently emit a blank.
             let file = directory.appendingPathComponent("folio-pages/\(page.id.uuidString).folio-page")
@@ -121,7 +169,7 @@ final class PDFExport {
         let source = try await Self.read(directory.appendingPathComponent("source.pdf"), limit: PDFImports.maxBytes)
         guard source == book.source else { throw PDFImportError.mismatch }
         try check()
-        return Snapshot(source: source, sheets: sheets)
+        return Snapshot(source: source, sourcePageCount: ids.count, sheets: sheets)
     }
 
     /// Stage in a unique private directory, never inside the notebook or at the

@@ -37,6 +37,8 @@ shape WritingState
   paperTicket: string
   paperChoosing: bool
   exportTicket: string
+  pdfChoosing: bool
+  pdfSelection: string[]
   swipeAvailable: bool
   fixedPages: bool
   pageTicket: string
@@ -127,7 +129,8 @@ component Folio
   derive blocked = unavailable or lassoHeld
   derive turning = writing.fingerMode == "swipe"
   derive paperOpen = showingPages and writing.paperChoosing
-  derive locked = blocked or unsaved or turning or paperOpen or organizing
+  derive pickingPDF = showingPages and writing.fixedPages and writing.pdfChoosing
+  derive locked = blocked or unsaved or turning or paperOpen or pickingPDF or organizing
   derive visit = `${writing.book}/${writing.visit}/${writing.active}/${writing.revision}/${unsaved}`
   derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${selecting}/${writing.selection.ticket}/${writing.tool.color}/${writing.tool.width}`
 
@@ -184,7 +187,7 @@ component Folio
   // Only the Simulator writer supplies this capability. The current
   // native surface acknowledges the change before the toolbar switches.
   action switchFinger(ticket: string)
-    if not inputBlocked and not selecting and not paperOpen and not organizing and ticket != "" and ticket == writing.fingerTicket
+    if not inputBlocked and not selecting and not paperOpen and not pickingPDF and not organizing and ticket != "" and ticket == writing.fingerTicket
       pageListVisit = ""
       gridOpening = gridOpening + 1
       gridSequence = gridSequence + 1
@@ -196,6 +199,14 @@ component Folio
     if selecting and not inputBlocked and ticket != "" and ticket == writing.selection.ticket and (fromButton != lassoHeld)
       retire()
       send operation = lasso(writing.active, name, ticket, path, writing.book, writing.visit, writing.revision)
+
+  action pickPDF(held: string, actionName: string, id: string)
+    if showingPages and writing.fixedPages and writing.canvasMounted and not inputBlocked and not turning and not selecting and held != "" and held == writing.exportTicket and (pickingPDF != (actionName == "begin"))
+      send operation = selectPDF(held, actionName, id)
+
+  action exportPicked(held: string, ids: string)
+    if pickingPDF and writing.canvasMounted and not inputBlocked and held != "" and held == writing.exportTicket and ids != "" and ids == writing.pdfSelection.join(",")
+      send exportJob = exportSelectedPDF(held, writing.active, writing.book, writing.visit, writing.revision, ids)
 
   action exportCopy(held: string)
     if showingPages and writing.fixedPages and writing.canvasMounted and not locked and not selecting and held != "" and held == writing.exportTicket
@@ -340,7 +351,7 @@ component Folio
                 text (activeTitle == "" ? "Pages" : activeTitle) font-family="Georgia, serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             // Direct finger drawing and swiping cannot own the same input.
             if writing.ready and writing.canvasMounted and writing.fingerMode != ""
-              WriterKey(scope=writing.fingerTicket, name="finger-mode", label=(turning ? "Draw with a finger" : "Swipe to turn pages"), disabled=(inputBlocked or selecting or paperOpen or organizing), selected=none, menu="", expanded=false, choose=switchFinger)
+              WriterKey(scope=writing.fingerTicket, name="finger-mode", label=(turning ? "Draw with a finger" : "Swipe to turn pages"), disabled=(inputBlocked or selecting or paperOpen or organizing or pickingPDF), selected=none, menu="", expanded=false, choose=switchFinger)
                 text (turning ? "Draw" : "Swipe") font-size=13 font-weight=600 color=oxide()
             else if writing.ready and writing.canvasMounted and not writing.swipeAvailable and not writing.fixedPages and writing.pageTrash == ""
               button press=navigate("newPage", writing.active, visit) disabled=locked min-width=44 min-height=44 testId="new-page" class=WriterAction width=(viewport.width < 480 ? 44 : 92) aria-label="New page" font-size=15 opacity=(locked ? 0.48 : 1)
@@ -424,27 +435,38 @@ component Folio
                     scroll id="folio-page-grid" testId="page-list" resize=measurePages(gridKey) scroll=scrollPages(gridKey) max-height=(viewport.height < 640 ? 100 : 188) scrollTop=(max(0, floor(writing.pages.map(p => p.id).indexOf(writing.active) / columns)) * 88) overscroll-behavior="contain"
                       view display="grid" grid-template-columns=`repeat(${columns}, minmax(0, 1fr))` gap=8 padding="8px 12px 12px" box-sizing="border-box" width="100%"
                         for page in writing.pages key=page.id
-                          button class=WriterAction press=pageCard(page.id, pageScope) disabled=(organizing ? pageGate or trashing or (moving and (page.id == firstPage or writing.selectedPages.includes(page.id))) : locked or page.id == writing.active) testId=`open-page-${page.id}`
-                            aria-current=(page.id == writing.active ? "page" : "false") aria-pressed=(organizing ? some(writing.selectedPages.includes(page.id)) : none)
-                            aria-label=(moving ? `Move before ${page.title}` : organizing ? `Select ${page.title}` : page.id == writing.active ? page.title : `Open ${page.title}`)
-                            position="relative" height=80 flex-direction="column" gap=4 padding="0 3px"
-                            border-style="solid" border-width=(page.id == writing.active ? 2 : 1) border-color=(page.id == writing.active ? oxide() : "light-dark(#D9D2C6, #625A51)")
-                            background-color=(organizing and writing.selectedPages.includes(page.id) ? "light-dark(#DCEDE6, #254639)" : page.id == writing.active ? "light-dark(#EEE6D7, #3D352C)" : chalk())
-                            :disabled
-                              opacity=(page.id == writing.active ? 1 : 0.6)
-                            if writing.thumbnailSession != "" and not unsaved
-                              folio-thumbnail presentation=writing.thumbnailSession bookId=writing.book visitId=writing.visit sourceId=writing.active sourceRevision=writing.revision pageId=page.id
-                                aria-hidden=true pointer-events="none" width=60 height=46 flex-shrink=0
-                            else
-                              svg viewBox="0 0 30 36" width=30 height=36 aria-hidden=true flex-shrink=0
-                                path d="M5 2H18L27 11V32Q27 34 25 34H5Q3 34 3 32V4Q3 2 5 2ZM18 2V9Q18 11 20 11H27" fill=board() stroke=(page.id == writing.active ? oxide() : "light-dark(#83786B, #C3B7A8)") stroke-width=1.6 stroke-linejoin="round"
-                            text page.title font-size="min(0.9375rem, 16px)" font-weight=600 color=(page.id == writing.active ? oxide() : lettering()) text-align="center"
-                            if organizing and writing.selectedPages.includes(page.id)
-                              text "✓" aria-hidden=true position="absolute" top=5 left=5 width=18 height=18 border-radius=9 text-align="center" color="light-dark(#FFFFFF, #133B2C)" background-color="light-dark(#265B47, #B6E8CD)" font-size=14
-                            if page.id == writing.active
-                              row testId="current-page-mark" aria-hidden=true position="absolute" top=5 right=5 width=18 height=18 border-radius=9 align-items="center" justify-content="center" background-color=oxide()
-                                svg viewBox="0 0 16 16" width=14 height=14
-                                  path d="M3 8L6.5 11.5L13 4.5" fill="none" stroke=onOxide() stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
+                          if pickingPDF
+                            for held in [writing.exportTicket] key=held
+                              for picked in [writing.pdfSelection.indexOf(page.id) >= 0] key=picked
+                                button class=WriterAction press=pickPDF(held, picked ? "deselect" : "select", page.id) disabled=inputBlocked testId=`pdf-toggle-${page.id}`
+                                  aria-label=page.title aria-pressed=picked position="relative" height=80 flex-direction="column" gap=4 padding="0 3px"
+                                  background-color=(picked ? oxide() : chalk())
+                                  if writing.thumbnailSession != "" and not unsaved
+                                    folio-thumbnail presentation=writing.thumbnailSession bookId=writing.book visitId=writing.visit sourceId=writing.active sourceRevision=writing.revision pageId=page.id
+                                      aria-hidden=true pointer-events="none" width=60 height=46 flex-shrink=0
+                                  text (picked ? `✓ ${page.title}` : page.title) color=(picked ? onOxide() : lettering()) font-size=15 font-weight=600
+                          else
+                            button class=WriterAction press=pageCard(page.id, pageScope) disabled=(organizing ? pageGate or trashing or (moving and (page.id == firstPage or writing.selectedPages.includes(page.id))) : locked or page.id == writing.active) testId=`open-page-${page.id}`
+                              aria-current=(page.id == writing.active ? "page" : "false") aria-pressed=(organizing ? some(writing.selectedPages.includes(page.id)) : none)
+                              aria-label=(moving ? `Move before ${page.title}` : organizing ? `Select ${page.title}` : page.id == writing.active ? page.title : `Open ${page.title}`)
+                              position="relative" height=80 flex-direction="column" gap=4 padding="0 3px"
+                              border-style="solid" border-width=(page.id == writing.active ? 2 : 1) border-color=(page.id == writing.active ? oxide() : "light-dark(#D9D2C6, #625A51)")
+                              background-color=(organizing and writing.selectedPages.includes(page.id) ? "light-dark(#DCEDE6, #254639)" : page.id == writing.active ? "light-dark(#EEE6D7, #3D352C)" : chalk())
+                              :disabled
+                                opacity=(page.id == writing.active ? 1 : 0.6)
+                              if writing.thumbnailSession != "" and not unsaved
+                                folio-thumbnail presentation=writing.thumbnailSession bookId=writing.book visitId=writing.visit sourceId=writing.active sourceRevision=writing.revision pageId=page.id
+                                  aria-hidden=true pointer-events="none" width=60 height=46 flex-shrink=0
+                              else
+                                svg viewBox="0 0 30 36" width=30 height=36 aria-hidden=true flex-shrink=0
+                                  path d="M5 2H18L27 11V32Q27 34 25 34H5Q3 34 3 32V4Q3 2 5 2ZM18 2V9Q18 11 20 11H27" fill=board() stroke=(page.id == writing.active ? oxide() : "light-dark(#83786B, #C3B7A8)") stroke-width=1.6 stroke-linejoin="round"
+                              text page.title font-size="min(0.9375rem, 16px)" font-weight=600 color=(page.id == writing.active ? oxide() : lettering()) text-align="center"
+                              if organizing and writing.selectedPages.includes(page.id)
+                                text "✓" aria-hidden=true position="absolute" top=5 left=5 width=18 height=18 border-radius=9 text-align="center" color="light-dark(#FFFFFF, #133B2C)" background-color="light-dark(#265B47, #B6E8CD)" font-size=14
+                              if page.id == writing.active
+                                row testId="current-page-mark" aria-hidden=true position="absolute" top=5 right=5 width=18 height=18 border-radius=9 align-items="center" justify-content="center" background-color=oxide()
+                                  svg viewBox="0 0 16 16" width=14 height=14
+                                    path d="M3 8L6.5 11.5L13 4.5" fill="none" stroke=onOxide() stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
                     if organizing
                       column padding="0 12px 8px" gap=4
                         text `${selectedCount} selected` testId="pages-selected-count" role="status" font-size=15 font-weight=600 color=lettering()
@@ -473,12 +495,22 @@ component Folio
                               text "Trash"
                     if writing.fixedPages and not selecting
                       for held in [writing.exportTicket] key=held
-                        button class=WriterAction testId="export-pdf" press=exportCopy(held) disabled=(locked or held == "" or not writing.canvasMounted) aria-label="Export PDF"
-                          min-height=44 margin="0 10px 8px" padding="0 9px" justify-content="flex-start"
-                          svg viewBox="0 0 22 22" width=20 height=20 aria-hidden=true
-                            path d="M11 14V2M6 7L11 2L16 7M4 10H2V19Q2 20 3 20H19Q20 20 20 19V10H18" fill="none" stroke=oxide() stroke-width=1.75 stroke-linecap="round" stroke-linejoin="round"
-                          text (pending(exportJob) ? "Exporting…" : "Export PDF") font-size=15 color=lettering()
-                      if not pending(exportJob) and exportNotice != ""
+                        if pickingPDF
+                          row gap=6 margin="0 10px 8px" justify-content="space-between"
+                            button class=WriterAction testId="pdf-cancel" press=pickPDF(held, "cancel", "") disabled=inputBlocked min-height=44
+                              text "Cancel" color=lettering() font-size=15
+                            for ids in [writing.pdfSelection.join(",")] key=ids
+                              button class=WriterAction testId="pdf-export-selected" press=exportPicked(held, ids) disabled=(inputBlocked or ids == "") min-height=44 opacity=(ids == "" ? 0.6 : 1)
+                                text (pending(exportJob) ? "Exporting…" : `Export (${writing.pdfSelection.length})`) color=oxide() font-size=15 font-weight=600
+                        else
+                          button class=WriterAction testId="pdf-select" press=pickPDF(held, "begin", "") disabled=(locked or held == "" or not writing.canvasMounted) min-height=44 margin="0 10px 4px" justify-content="flex-start"
+                            text "Choose pages to export" color=lettering() font-size=15
+                          button class=WriterAction testId="export-pdf" press=exportCopy(held) disabled=(locked or held == "" or not writing.canvasMounted) aria-label="Export PDF"
+                            min-height=44 margin="0 10px 8px" padding="0 9px" justify-content="flex-start"
+                            svg viewBox="0 0 22 22" width=20 height=20 aria-hidden=true
+                              path d="M11 14V2M6 7L11 2L16 7M4 10H2V19Q2 20 3 20H19Q20 20 20 19V10H18" fill="none" stroke=oxide() stroke-width=1.75 stroke-linecap="round" stroke-linejoin="round"
+                            text (pending(exportJob) ? "Exporting…" : "Export PDF") font-size=15 color=lettering()
+                      if not pickingPDF and not pending(exportJob) and exportNotice != ""
                         text exportNotice role="status" testId="export-notice" margin="0 16px 12px" color=lettering() font-size=14
                     if not organizing and not writing.fixedPages and not selecting and writing.paperStyle != ""
                       for held in [writing.paperTicket] key=held
