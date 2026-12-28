@@ -2,7 +2,7 @@
 // a paper canvas, the PDF drawing surface and a disposable Files destination.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {existsSync, readFileSync, renameSync, statSync, writeFileSync} from 'node:fs';
+import {chmodSync,existsSync, readFileSync, renameSync, statSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const sheets=[
@@ -124,6 +124,28 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
   }
   await open();
   await ready();
+  if(mode==='writable-unsaved') {
+    const held=packet(await state());
+    assert(held.ticket);
+    assert((await send({fixture:'unreported'})).ok);
+    await reject(held);
+    const current=packet(await state());
+    assert(current.ticket && current.ticket!==held.ticket);
+    const folder=join(out,'store','folio-notebooks',book,'folio-pages');
+    const permissions=statSync(folder).mode;
+    try {
+      chmodSync(folder,0o500);
+      assert((await send({fixture:'reportStroke'})).ok);
+      const dirty=await state();
+      assert(dirty.failed && dirty.dirty && dirty.notebookTicket==='');
+      await reject(current);
+      await counts(0,0,0);
+    } finally { chmodSync(folder,permissions); }
+    assert.deepEqual(frozen(),untouched);
+    for(const key of ['selected','full']) assert.equal(hash(join(out,'writable-'+key+'.pdf')),saved[key].hash);
+    console.log('PASS unreported canvas and refused page save prevent export, no staging or file changes');
+    return;
+  }
   const invoke=async (button,expected,notice)=>{
     const start=requests.length;
     await get(button).click();

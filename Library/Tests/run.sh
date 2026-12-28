@@ -141,7 +141,7 @@ if [[ "$mode" == schedule ]]; then
     exit 0
 fi
 if [[ "$mode" == writable ]]; then
-    for phase in seed selected full reopen; do
+    for phase in seed selected full unsaved reopen; do
         "${entry[@]}" '' "writable-$phase" | tee -a "$out/checks.log"
     done
     python3 -B PDF/Export/Tests/inspect_writable.py "$out" | tee -a "$out/checks.log"

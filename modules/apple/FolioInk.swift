@@ -272,7 +272,7 @@ final class FolioInkModule: ExactModule {
         guard surface === sender else { return }
         pageGrant = nil
         notebookCopy = nil
-        if let exporting { exports.copies.cancel(exporting) }
+        if library?.fixedPages == false, let exporting { exports.copies.cancel(exporting) }
         exports.invalidate()
     }
 
@@ -356,6 +356,7 @@ final class FolioInkModule: ExactModule {
             return sheets.accepts(token, action: action, view: view, page: page)
         }
         guard admitted(0) else { return reply.send(refused) }
+        notebookCopy = nil
         navigation.routes.interrupt()
         lockInput()
         enqueue { [self] session in
@@ -987,6 +988,7 @@ final class FolioInkModule: ExactModule {
         navigation?.routes.interrupt()
         retirePreviews()
         #if canImport(UIKit) && canImport(PDFKit)
+        notebookCopy = nil
         sheets?.cancel()
         #endif
         // Stage callback bytes immediately, even if a prior operation is suspended on disk.
