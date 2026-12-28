@@ -1405,7 +1405,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     func fittedViewport(_ id: UUID) -> PaperViewport? {
-        guard supportsTurns, canvasMounted, id == pageID, let canvas,
+        guard supportsTurns, canvasMounted, drawingContactIdle, id == pageID, let canvas,
               previewTurn == nil || (fingerMode == "swipe" && !canvas.drawingGestureRecognizer.isEnabled),
               style["inkTool"] != "lasso", !(canvas.tool is PKLassoTool),
               canvas.bounds.size == bounds.size, !canvas.isZooming, !canvas.isZoomBouncing,
@@ -1543,8 +1543,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var settling = false
     private var settleGeneration = 0
     var allowsTransition: Bool { !usingTool && !settling }
-    // A touch can reach the canvas before the tool delegate begins. History
-    // replaces the canvas, so check the recognizer before locking and on dequeue.
+    // A touch can reach the canvas before the tool delegate begins. Turns and history
+    // can replace the canvas, so check the recognizer on admission and on dequeue.
     var drawingContactIdle: Bool { canvas?.drawingGestureRecognizer.numberOfTouches == 0 }
     private var style: [String: String] = [:]
     private var toolNeedsUpdate = false

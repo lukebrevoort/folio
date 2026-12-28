@@ -120,6 +120,32 @@
             delegate.canvasViewDrawingDidChange(canvas)
             delegate.canvasViewDidEndUsingTool(canvas)
             if request["immediate"] as? Bool == true { swipe(canvas, "left") }
+        case "turnContact":
+            // A drawing recognizer can observe contact before its tool delegate
+            // begins. Isolate each boundary so a later check cannot hide a miss.
+            guard let canvas, let turn = canvas.gestureRecognizers?.first, turn.isEnabled,
+                  let phase = request["phase"] as? String,
+                  ["begin", "move", "release", "queued", "idle"].contains(phase) else { return ["ok": false] }
+            let drawing = canvas.drawingGestureRecognizer
+            let tool = canvas.tool is PKEraserTool ? "eraser" : canvas.tool is PKInkingTool ? "pen" : "other"
+            let touch = UITouch()
+            // Keep both endpoints on the centered fitted sheet, including
+            // an inserted PDF mounted at the smaller Pages tray height.
+            touch.point = CGPoint(x: canvas.bounds.width / 2 + 50, y: canvas.bounds.height / 2)
+            let event = UIEvent(allTouches: [touch])
+            drawing.numberOfTouches = phase == "begin" ? 1 : 0
+            turn.touchesBegan([touch], with: event)
+            touch.point.x -= 50
+            drawing.numberOfTouches = phase == "move" ? 1 : 0
+            turn.touchesMoved([touch], with: event)
+            touch.point.x -= 50
+            drawing.numberOfTouches = phase == "release" ? 1 : 0
+            turn.touchesEnded([touch], with: event)
+            turn.reset()
+            drawing.numberOfTouches = phase == "queued" ? 1 : 0
+            await module.drainFixtureQueue()
+            drawing.numberOfTouches = 0
+            return ["ok": true, "tool": tool]
         case "gesture":
             guard let canvas else { return ["ok": false] }
             swipe(canvas, request["mode"] as! String)
