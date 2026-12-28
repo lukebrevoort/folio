@@ -297,10 +297,41 @@ export async function exercise(mode, host) {
       assert.deepEqual(files,saved.files);
       assert.equal(raw.recent,saved.book);
       assert.equal(raw.items.find(i=>i.id===saved.folder).title,'Lecture notes');
-      await get('library-open-'+saved.folder).click();
+      const {parent,folder}=saved;
+      assert.equal(raw.items.find(i=>i.id===folder).parentID,parent);
+      assert.equal(await get('library-open-'+folder).count(),0);
+      await get('library-open-'+parent).click();
+      assert.equal(await get('folder-move').count(),0);
+      await get('library-open-'+folder).click();
       await get('library-empty').waitFor();
+      assert.equal(await get('library-parent').innerText(),'‹ Course');
       assert.deepEqual(sidecar(),priorLayout);
-      console.log('PASS cold rename, empty folder ID, recent notebook and original bytes');
+      await get('library-back').click();
+      await get('library-back').click();
+      await get('library-edit-'+saved.book).click();
+      assert.match(await get('library-to-'+folder).innerText(),/Course › Lecture notes/);
+      await get('library-to-'+folder).click();
+      await get('library-edit-save').click();
+      await get('library-edit-title').waitFor({state:'detached'});
+      await get('library-open-'+parent).click();
+      await get('library-open-'+folder).click();
+      await get('library-open-'+saved.book).waitFor();
+      await get('folder-move').click();
+      await get('folder-move-root').click();
+      await get('library-open-'+saved.book).waitFor();
+      assert.equal(await get('library-parent').innerText(),'‹ Library');
+      const moved=(await state()).shelf;
+      assert.equal(moved.items.find(i=>i.id===folder).parentID,null);
+      assert.equal(moved.items.find(i=>i.id===saved.book).parentID,folder);
+      assert.deepEqual(moved.positions,raw.positions);
+      assert.equal(moved.recent,saved.book);
+      await get('library-back').click();
+      await get('library-open-'+folder).waitFor();
+      assert.deepEqual(inventory(),files);
+      await get('library-continue').click();
+      const resumed=await mounted();
+      assert.deepEqual([resumed.book,resumed.active],[book.book,book.active]);
+      console.log('PASS cold nested empty folder, move to root with notebook, Continue and original bytes');
       return;
     }
     const begin = async () => {
@@ -347,7 +378,52 @@ export async function exercise(mode, host) {
     await get('library-continue').waitFor();
     assert.deepEqual(inventory(),files);
     assert.equal((await state()).shelf.recent,book.book);
-    writeFileSync(record,JSON.stringify({files,folder,book:book.book}),{flag:'wx'});
+    const create = async title => {
+      await begin();
+      await get('folder-name').fill(title);
+      await get('folder-save').click();
+      await get('folder-action').waitFor();
+      return (await state()).shelf.items.find(i=>i.kind==='folder' && i.title===title).id;
+    };
+    const parent=await create('Course'), hidden=await create('Archived');
+    await get('library-trash-'+hidden).click();
+    await get('trash-confirm').click();
+    await get('trashed-row-'+hidden).waitFor();
+    await get('library-open-'+folder).click();
+    const before=(await state()).shelf, bytes=sidecar();
+    await get('folder-move').click();
+    assert.equal(await get('folder-move-to-'+hidden).count(),0);
+    assert.equal(await get('folder-move-to-'+folder).count(),0);
+    await get('folder-move-cancel').click();
+    await get('folder-move').waitFor();
+    assert(await get('folder-move').evaluate(e=>e===document.activeElement));
+    const move={op:'fileNotebook',visit:before.visit,folder,title:'Lecture notes',destination:'moveFolder',value:parent};
+    for(const invalid of [{value:hidden},{folder:hidden,title:'Archived'},{value:book.book},
+      {title:'Wrong'},{value:folder},{value:''},{book:book.book},{value:'bad'}]){
+      assert.equal((await send({...move,...invalid})).ok,false);
+    }
+    assert.deepEqual((await state()).shelf,before);
+    assert.deepEqual(sidecar(),bytes);
+    await get('folder-move').click();
+    await capture('folder-targets');
+    await get('folder-move-to-'+parent).click();
+    await get('library-empty').waitFor();
+    assert.equal(await get('library-parent').innerText(),'‹ Course');
+    assert.deepEqual(requests.findLast(r=>r.destination==='moveFolder'),move);
+    const nested=(await state()).shelf, metadata=sidecar();
+    assert.notEqual(nested.visit,before.visit);
+    assert.equal(nested.items.find(i=>i.id===folder).parentID,parent);
+    const owner={op:'fileNotebook',visit:nested.visit,folder:parent,title:'Course'};
+    for(const command of [{...move,value:''},{...owner,destination:'moveFolder',value:folder},
+      {...owner,destination:'trashFolder'},{...move,visit:nested.visit}]){
+      assert.equal((await send(command)).ok,false);
+    }
+    assert.deepEqual((await state()).shelf,nested);
+    assert.deepEqual(sidecar(),metadata);
+    assert.deepEqual(inventory(),files);
+    writeFileSync(join(out,'nested.plist'),metadata,{flag:'wx'});
+    writeFileSync(record,JSON.stringify({files,folder,parent,book:book.book}),{flag:'wx'});
+    console.log('PASS folder move, cancel, hidden destination/source, replay, cycle and nonempty parent protection');
     console.log('PASS keyboard create, cancellation, refusal and retry, stale replay, duplicate and stable rename');
     return;
   }

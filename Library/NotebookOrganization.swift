@@ -24,6 +24,12 @@ struct NotebookOrganization {
         let title: String
     }
 
+    struct FolderMove {
+        let visit, id: UUID
+        let title: String
+        let parentID: UUID?
+    }
+
     enum TrashAction: String {
         case trashNotebook, trashFolder, restoreNotebook, restoreFolder
 
@@ -55,7 +61,8 @@ struct NotebookOrganization {
     fileprivate struct Layout: Codable, Equatable {
         struct Folder: Codable, Equatable {
             let id: UUID
-            let title: String
+            var title: String
+            var parentID: UUID? = nil
         }
         struct Placement: Codable, Equatable {
             let title: String?
@@ -75,9 +82,10 @@ struct NotebookOrganization {
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
-            switch try fields.decode(Int.self, forKey: .version) {
-            case 1 where !fields.contains(.trash): break
-            case 2:
+            let version = try fields.decode(Int.self, forKey: .version)
+            switch version {
+            case 1 where !fields.contains(.trash), 3 where !fields.contains(.trash): break
+            case 2, 3:
                 let ids = try fields.decode([UUID].self, forKey: .trash)
                 trash = Set(ids)
                 guard !trash.isEmpty, trash.count == ids.count else { throw Failure.invalid }
@@ -85,6 +93,7 @@ struct NotebookOrganization {
             }
             generation = try fields.decode(UUID.self, forKey: .generation)
             folders = try fields.decode([Folder].self, forKey: .folders)
+            guard (version == 3) == folders.contains(where: { $0.parentID != nil }) else { throw Failure.invalid }
             // v1 stores alternating UUIDs and placements. Decoding straight
             // into a Dictionary silently drops all but the last duplicate.
             var entries = try fields.nestedUnkeyedContainer(forKey: .books)
@@ -98,7 +107,9 @@ struct NotebookOrganization {
         func encode(to encoder: Encoder) throws {
             guard let generation else { throw Failure.invalid }
             var fields = encoder.container(keyedBy: Keys.self)
-            try fields.encode(trash.isEmpty ? 1 : 2, forKey: .version)
+            // Older readers must never silently flatten a nested layout.
+            let nested = folders.contains { $0.parentID != nil }
+            try fields.encode(nested ? 3 : trash.isEmpty ? 1 : 2, forKey: .version)
             if !trash.isEmpty { try fields.encode(trash.sorted { $0.uuidString < $1.uuidString }, forKey: .trash) }
             try fields.encode(generation, forKey: .generation)
             try fields.encode(folders, forKey: .folders)
@@ -145,10 +156,13 @@ struct NotebookOrganization {
         }
         var folders = Set<UUID>(), names = Set<String>()
         var items = [SavedShelf.Item]()
+        // Two folder levels only. Even hidden children require a live root.
+        let roots = Set(layout.folders.filter { $0.parentID == nil && !layout.trash.contains($0.id) }.map(\.id))
         for folder in layout.folders {
-            guard folders.insert(folder.id).inserted, try name(folder.title) == folder.title,
+            guard folder.parentID.map(roots.contains) ?? true,
+                  folders.insert(folder.id).inserted, try name(folder.title) == folder.title,
                   names.insert(folder.title.lowercased()).inserted else { throw Failure.invalid }
-            items.append(.init(id: folder.id, parentID: nil, title: folder.title,
+            items.append(.init(id: folder.id, parentID: folder.parentID, title: folder.title,
                                kind: layout.trash.contains(folder.id) ? .trashedFolder : .folder, pageIDs: []))
         }
         for (id, placement) in layout.books {
@@ -189,7 +203,8 @@ struct NotebookOrganization {
         switch edit.action {
         case .trashFolder:
             // Also protect the original destination of a trashed or missing book.
-            guard !next.books.values.contains(where: { $0.folder == item.id }) else { throw Failure.conflict }
+            guard !next.folders.contains(where: { $0.parentID == item.id }),
+                  !next.books.values.contains(where: { $0.folder == item.id }) else { throw Failure.conflict }
             next.trash.insert(item.id)
         case .trashNotebook:
             guard shown.catalog.positions.contains(where: { $0.notebookID == item.id && $0.reachable })
@@ -201,6 +216,18 @@ struct NotebookOrganization {
         return try publish(next, replacing: shown, current: current)
     }
 
+    func apply(_ edit: FolderMove, to shown: Snapshot, current: () -> SavedShelf?) throws -> Snapshot {
+        var next = shown.layout
+        guard owner == shown.owner, edit.visit == shown.shelf.visit, !next.trash.contains(edit.id),
+              let index = next.folders.firstIndex(where: { $0.id == edit.id && $0.title == edit.title }),
+              current() == shown.catalog else { throw Failure.stale }
+        guard next.folders[index].parentID != edit.parentID else { throw Failure.conflict }
+        // publish projects the whole graph before writing, checking destination,
+        // depth, cycles and all original placements, including those in Trash.
+        next.folders[index].parentID = edit.parentID
+        return try publish(next, replacing: shown, current: current)
+    }
+
     func apply(_ edit: FolderEdit, to shown: Snapshot, current: () -> SavedShelf?) throws -> Snapshot {
         guard owner == shown.owner, edit.visit == shown.shelf.visit,
               current() == shown.catalog else { throw Failure.stale }
@@ -209,7 +236,7 @@ struct NotebookOrganization {
         if let id = edit.folder {
             guard !next.trash.contains(id), let index = next.folders.firstIndex(where: { $0.id == id }) else { throw Failure.stale }
             guard next.folders[index].title != label else { throw Failure.conflict }
-            next.folders[index] = .init(id: id, title: label)
+            next.folders[index].title = label
         } else {
             next.folders.append(.init(id: UUID(), title: label))
         }

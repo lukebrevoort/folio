@@ -26,7 +26,8 @@ fn canOpenLibraryPage(items: LibraryItem[], positions: ReadingPosition[], id: st
 
 // Always show the current folder after a move. A root-level book also
 // needs its location when a same-title neighbor could be confused with it.
-fn libraryLocation(items: LibraryItem[], book: LibraryItem): string = match first(items.filter(row => row.kind == "folder" and some(row.id) == book.parentID)) { case some(folder) => folder.title, case none => book.parentID == none ? "Library" : "" }
+fn folderPath(items: LibraryItem[], folder: LibraryItem): string = match first(items.filter(row => row.kind == "folder" and some(row.id) == folder.parentID)) { case some(parent) => `${parent.title} › ${folder.title}`, case none => folder.title }
+fn libraryLocation(items: LibraryItem[], book: LibraryItem): string = match first(items.filter(row => row.kind == "folder" and some(row.id) == book.parentID)) { case some(folder) => folderPath(items, folder), case none => book.parentID == none ? "Library" : "" }
 fn resumeLocation(items: LibraryItem[], book: LibraryItem, number: number): string = book.parentID != none or items.filter(row => row.kind == "notebook" and row.id != book.id and row.title == book.title and row.pageIDs.length >= number).length > 0 ? libraryLocation(items, book) : ""
 
 fn folderCount(items: LibraryItem[], folder: string): number = items.filter(entry => entry.parentID == some(folder)).length
@@ -42,7 +43,7 @@ shape SavedShelf
 // Even a hidden child needs its original folder for Restore.
 fn canTrash(shelf: SavedShelf, item: LibraryItem): bool = item.kind == "notebook" ? some(item.id) != shelf.recent and some(item.id) != shelf.recoveryBook and canOpenLibraryPage(shelf.items, shelf.positions, item.id, savedPage(shelf.positions, item)) : item.kind == "folder" and folderCount(shelf.items, item.id) == 0
 
-fn reservedInTrash(items: LibraryItem[], kind: string, parent: option<string>, title: string): bool = items.filter(row => row.kind == kind and row.parentID == parent and row.title.toLowerCase() == title.toLowerCase()).length > 0
+fn reservedInTrash(items: LibraryItem[], kind: string, parent: option<string>, title: string): bool = items.filter(row => row.kind == kind and (kind == "trashedFolder" or row.parentID == parent) and row.title.toLowerCase() == title.toLowerCase()).length > 0
 
 style LibraryButton
   appearance="none" box-sizing="border-box" text-align="start" border-radius=8
@@ -95,6 +96,10 @@ component SavedLibrary
   derive heading = match current { case some(folder) => folder.title, case none => "Library" }
   derive childrenHere = items.filter(item => item.parentID == folderID)
   derive edited = childrenHere.filter(item => editVisit == shelf.visit and item.id == editBook and item.kind == "notebook")
+  state moveVisit = ""
+  derive moving = moveVisit != "" and moveVisit == shelf.visit
+  derive targets = items.filter(item => item.kind == "folder" and item.parentID == none and item.id != folderKeyID and some(item.id) != parent)
+  derive canMove = current != none and (parent != none or targets.length > 0) and shelf.items.filter(item => item.parentID == folderID and (item.kind == "folder" or item.kind == "trashedFolder")).length == 0
   state folderVisit = ""
   state folderDraft = ""
   derive folderEditing = folderVisit != "" and folderVisit == shelf.visit
@@ -109,7 +114,7 @@ component SavedLibrary
   state trashID = ""
   derive pendingTrash = childrenHere.filter(item => trashVisit == shelf.visit and item.id == trashID)
   derive confirming = pendingTrash.length == 1
-  derive editing = edited.length == 1 or folderEditing or creating or confirming
+  derive editing = edited.length == 1 or folderEditing or creating or confirming or moving
   derive proposed = folderDraft.trim()
   derive conflict = items.filter(f => f.kind == "folder" and f.id != folderKeyID and f.title.toLowerCase() == proposed.toLowerCase()).length > 0
   derive reservedFolder = reservedInTrash(trashed, "trashedFolder", none, proposed)
@@ -173,6 +178,25 @@ component SavedLibrary
       generation = generation + 1
       focus("library-heading")
       fileNotebook(notebookVisit, "", "", "", notebookName, "createNotebook", "")
+
+  action beginMove(shown: string)
+    if shown == ticket and canFile and canMove and not disabled and not editing
+      moveVisit = shelf.visit
+      generation = generation + 1
+      focus("folder-move-cancel")
+
+  action cancelMove(shown: string)
+    if shown == ticket and moving and not disabled
+      dismissFiling(moveVisit, "")
+      moveVisit = ""
+      generation = generation + 1
+      focus("folder-move")
+
+  action moveFolder(shown: string, target: string)
+    if shown == ticket and moving and canFile and canMove and not disabled and (target == "" ? parent != none : targets.filter(item => item.id == target).length == 1)
+      generation = generation + 1
+      focus("library-heading")
+      fileNotebook(moveVisit, "", "", folderKeyID, heading, "moveFolder", target)
 
   action beginFolder(shown: string)
     if canFile and not disabled and not editing and shown == ticket and (folderID == none or current != none)
@@ -258,13 +282,16 @@ component SavedLibrary
           button press=back(ticket) disabled=disabled key=folderKey(true) id=(match folderID { case some(id) => `library-back-${id}`, case none => "" }) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" class=LibraryButton padding=0 background-color="transparent"
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color=oxide() font-size=labelSize() font-weight=600
         row gap=12 align-items="center" flex-wrap="wrap"
-          text (confirming ? "Move to Trash?" : creating ? "New notebook" : folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+          text (moving ? "Move folder" : confirming ? "Move to Trash?" : creating ? "New notebook" : folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
           if canFile and not editing and folderID == none
             button class=LibraryButton press=beginNotebook(ticket) disabled=disabled id="notebook-action" testId="notebook-action" min-height=46 max-width="100%" padding="8px 14px" background-color=oxide()
               text "New notebook" color=onOxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
           if canFile and not editing and (folderID == none or current != none)
             button class=LibraryButton press=beginFolder(ticket) disabled=disabled id="folder-action" testId="folder-action" min-height=46 padding="8px 14px" background-color=sand()
               text folderAction color=oxide() font-size=labelSize() font-weight=600
+          if canFile and not editing and canMove
+            button class=LibraryButton press=beginMove(ticket) disabled=disabled id="folder-move" testId="folder-move" min-height=46 padding="8px 14px" background-color=sand()
+              text "Move folder" color=oxide() font-size=labelSize() font-weight=600
           if folderID == none and not editing
             button press=choosePDF(ticket) disabled=disabled testId="library-import-pdf" aria-label="Import PDF from Files" class=LibraryButton min-height=46 display="flex" flex-direction="row" align-items="center" justify-content="center" gap=8 padding="8px 14px" background-color=sand() color=oxide()
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
@@ -272,7 +299,19 @@ component SavedLibrary
               text "Import PDF" color=oxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
         if notice != ""
           text notice testId="operation-error" role="alert" color=lettering() padding="12px 16px" background-color=board() border-radius=10 font-size=labelSize() overflow-wrap="anywhere"
-        if confirming
+        if moving
+          column role="group" aria-label="Move folder" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+            text `Move “${heading}” and its contents from ${backTitle}` font-weight=600 color=lettering() overflow-wrap="anywhere"
+            text "Choose a destination. Folders can be two levels deep." color=lettering() overflow-wrap="anywhere"
+            button class=LibraryButton press=cancelMove(ticket) id="folder-move-cancel" testId="folder-move-cancel" disabled=disabled min-height=44 padding=10 background-color="transparent"
+              text "Cancel" color=lettering()
+            if parent != none
+              button class=LibraryButton press=moveFolder(ticket, "") testId="folder-move-root" disabled=(disabled or not canFile) min-height=44 padding=10 background-color=sand()
+                text "Move to Library" color=oxide()
+            for target in targets key=target.id
+              button class=LibraryButton press=moveFolder(ticket, target.id) testId=`folder-move-to-${target.id}` disabled=(disabled or not canFile) min-height=44 padding=10 background-color=sand()
+                text `Move to “${target.title}”` color=oxide() overflow-wrap="anywhere"
+        else if confirming
           for target in pendingTrash key=`${shelf.visit}/${target.id}`
             column testId="trash-confirmation" role="group" aria-label="Move to Trash" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
               text target.title font-size="min(1.25rem, 24px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
@@ -385,7 +424,7 @@ component NotebookFilingEditor
   state newName = ""
   state changes = 0
   derive source = match book.parentID { case some(id) => id, case none => "" }
-  derive folders = shelf.items.filter(item => item.kind == "folder" and item.parentID == none)
+  derive folders = shelf.items.filter(item => item.kind == "folder")
   derive target = selected == "same" ? source : selected
   derive kind = target == "new" ? "new" : target == "" ? "root" : "folder"
   derive value = kind == "new" ? newName.trim() : target
@@ -428,7 +467,7 @@ component NotebookFilingEditor
           text (target == "" ? "✓ Library" : "Library") color=lettering()
         for folder in folders key=folder.id
           button class=LibraryButton testId=`library-to-${folder.id}` press=chooseFolder(folder.id) disabled=disabled aria-pressed=(target == folder.id) min-height=44 padding=10 background-color=(target == folder.id ? sand() : "transparent")
-            text (target == folder.id ? `✓ ${folder.title}` : folder.title) overflow-wrap="anywhere" color=lettering()
+            text (target == folder.id ? `✓ ${folderPath(shelf.items, folder)}` : folderPath(shelf.items, folder)) overflow-wrap="anywhere" color=lettering()
         button class=LibraryButton testId="library-to-new" press=chooseFolder("new") disabled=disabled aria-pressed=(target == "new") min-height=44 padding=10 background-color=(target == "new" ? sand() : "transparent")
           text (target == "new" ? "✓ New folder" : "New folder") color=oxide()
         if kind == "new"
