@@ -110,55 +110,48 @@ named scenario. Examples beyond append recovery:
 - Reserve "held", duplicate q to "held": refuse; duplicate q to "fresh" succeeds,
   and edits to the copy cannot change q's saved ink or paper.
 
-## Chosen-notebook PDF import: proposed, not implemented
+## Import destination acceptance extension
 
-The inspected [PDF integration contract](https://github.com/lukebrevoort/folio/blob/89c07bc7a31d89fd0577486ad8fbae4a8cec489a/PDF/Integration/README.md)
-passes only a Library visit and gives each import a separate UUID.
-[PDF/Import.swift](https://github.com/lukebrevoort/folio/blob/89c07bc7a31d89fd0577486ad8fbae4a8cec489a/PDF/Import.swift)
-publishes a new package. Neither supplies an accepted contract for import into
-a chosen existing notebook. No import transition or executed import test is
-claimed here. Pending the Pages owner's exact contract, review these proposals:
+Current comparison base is main 64001498f88be15ed546bc37cb797dfaf030761d.
+Both new-notebook and chosen-existing-notebook import are accepted user intent.
+The inspected [PDF integration contract](https://github.com/lukebrevoort/folio/blob/64001498f88be15ed546bc37cb797dfaf030761d/PDF/Integration/README.md)
+still specifies new fixed packages. This oracle models an extension, not an
+implemented existing-notebook import path.
 
-| Scenario | Proposed observation; not yet product acceptance |
-| --- | --- |
-| Choose B among same-title B/C, confirm synthetic two-page import | One atomic result targets B by ID; C and its pages remain byte-identical. Insertion position, page IDs and fixed-page policy need owner definition. |
-| Cancel or fail before publication | No imported pages, order change, target replacement or neighbor changes. |
-| Complete from foreign notebook/expired visit or stale destination | Refuse without retargeting; a newly admitted action is the positive control. |
-| Reopen after accepted import | Resolve the same chosen book and committed imported page IDs/order; untouched neighbor bytes remain equal. |
+Run `node verification/formal/crud-identity/import-check.js`.
+Hosted V8: **17 fixed cases passed; six mutants rejected**. Node is a reproduction
+command, not an observed run. The earlier check.js remains 22 cases/15 mutants.
+
+The import oracle checks explicit destination, writer/visit/revision admission,
+save refusal, cancellation/failure then fresh request, atomic visible publication,
+fresh independent IDs, retained handwritten order/content and neighbors, immutable
+source samples and original sheet index/crop/rotation. New-notebook success also
+checks the original notebook order. Reserved ID exclusion is a proposed
+precondition; the oracle has no reservation persistence protocol.
+
+Insertion slot 1 is a proposed parameter, not accepted product policy.
+Writer B admission and destination identity are separate: targeting another
+existing book is not prohibited here. Which destinations the current writer may
+admit, insertion position, metadata, fixed-page eligibility and mixed PDF/ink
+ownership require the Pages owner's contract before production acceptance.
+
+Reopen is JSON copying. Duplicate/reorder/trash/restore/export are direct
+abstract fixture transforms checking provenance preservation, not product action
+implementations. Six mutants admit stale actions, leak partial publication, swap
+indices, alter a neighbor, replace handwriting or ignore reserved IDs.
+Failure flags represent refusal before the abstract atomic publication.
+A fresh request after refusal is not an implementation of Retry or a claim
+about ambiguous writes.
 
 ## Handoff and limits
 
-Pages/Ink must map these abstract guards to the real issuer, writer and
-publication boundary. Production page file retention, copy reservations,
-reopen reconciliation, full Library management and selected export remain
-integration work. Concurrent actors, invalid payload schemas, hierarchical
-folders, trash purge, quota, disk faults and PDF import/encoding remain unverified.
-No primary-app or hardware result follows from this model.
+The earlier e14 source mapping describes the original CRUD model. Current main
+has integrated writable notebook Pages transactions and selected PDF export.
+These model results do not verify either integration. Existing-notebook import
+remains absent from the inspected production contract. No parser, filesystem,
+asynchronous publication, mounted Exact app or native execution is exercised.
+No exhaustive or shortest-counterexample claim is made.
 
-Only this directory is owned by the formal lane. No product APIs, official gate,
+Only this directory is owned by the formal lane. No product APIs, official gates,
 merge settings, real notes or private artifacts change. Main Promotion owns
 the serial merge decision.
-
-## Import extension at main 64001498f88be15ed546bc37cb797dfaf030761d
-
-Run `node verification/formal/crud-identity/import-check.js`.
-Hosted V8: 16 fixed cases passed and five mutants rejected. Both new-notebook
-and chosen-existing-notebook destinations are accepted user intent; current
-PDF/Integration/README.md still specifies new fixed packages. Slot 1 is an explicit
-proposed insertion parameter, not accepted product policy. Owner decisions remain
-for metadata, mixed PDF/ink ownership, destination eligibility and insertion UI.
-
-The independent import oracle covers destination, writer/visit/revision admission,
-save refusal, cancellation/failure then fresh request, atomic visible publication,
-fresh independent IDs, retained handwritten order/content and neighbors, immutable
-source bytes and original sheet index/crop/rotation. Reopen is JSON copying.
-Duplicate/reorder/trash/restore/export are direct abstract fixture transforms that
-check provenance preservation, not product action implementations. Five mutants
-admit stale actions, leak partial publication, swap indices, alter a neighbor or
-replace handwriting. No storage, parser, asynchronous lifecycle, Retry implementation,
-mounted app or native execution is claimed.
-
-The earlier e14 source mapping is historical. Current main integrates writable
-notebook Pages transactions and selected PDF export; broad earlier missing-
-integration statements are not a current audit. Existing-notebook import remains
-absent in the inspected public contract. No exhaustive or shortest-trace claim.
