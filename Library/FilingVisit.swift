@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 protocol FilingCatalog: NotebookCatalog {
     var ordinary: OriginalPageTurns { get }
+    func createBlank(title: String, admitted: @MainActor () -> Bool) async throws
 }
 
 /// Owned by WriterNavigation for one settled Library visit. This value does
@@ -31,11 +32,13 @@ struct FilingVisit {
     enum Request {
         case notebook(Organization.Edit, UUID)
         case folder(Organization.FolderEdit)
+        case createNotebook(UUID, String)
 
         var visit: UUID {
             switch self {
             case .notebook(let edit, _): return edit.visit
             case .folder(let edit): return edit.visit
+            case .createNotebook(let visit, _): return visit
             }
         }
 
@@ -45,6 +48,8 @@ struct FilingVisit {
                   let from = strings["folder"], let title = strings["title"], !title.isEmpty else { return nil }
             if packet.count == 5 {
                 switch strings["destination"] {
+                case "createNotebook" where from.isEmpty:
+                    self = .createNotebook(visit, title)
                 case "createFolder" where from.isEmpty:
                     self = .folder(.init(visit: visit, folder: nil, title: title))
                 case "renameFolder":
@@ -118,6 +123,14 @@ struct FilingVisit {
                                              folder: folder, book: book, page: page)) == true
     }
 
+    func blankTitle(_ input: String) throws -> String {
+        let title = try organization.name(input)
+        guard !shelf.items.contains(where: {
+            $0.kind == .notebook && $0.parentID == nil && $0.title.lowercased() == title.lowercased()
+        }) else { throw Organization.Failure.conflict }
+        return title
+    }
+
     /// The owner rechecks its input fence and picker on each call. The live
     /// navigation object must itself display this exact shelf. Install the
     /// returned visit synchronously after the write, before releasing input.
@@ -131,6 +144,7 @@ struct FilingVisit {
         }
         let next: Organization.Snapshot
         switch request {
+        case .createNotebook: throw Organization.Failure.invalid
         case .folder(let edit):
             next = try organization.apply(edit, to: snapshot, current: liveCatalog)
         case .notebook(let edit, let page):

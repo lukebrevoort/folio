@@ -336,7 +336,7 @@ final class FolioInkModule: ExactModule {
                 changed()
             }
             guard (try? session.get()) === book, filingIdle(owner, book, locks: 1),
-                  let next = owner.fileNotebook(request, admitted: {
+                  let next = await owner.applyFiling(request, admitted: {
                       self.filingIdle(owner, book, locks: 1)
                   }) else { return reply.send(refusal) }
             reply.send(["ok": true, "error": "", "receipt": receipt, "nextVisit": next.uuidString])

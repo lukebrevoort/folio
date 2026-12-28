@@ -75,6 +75,71 @@ private struct Check {
                                        settled: { gate.settled }, decode: { try gate.decode($0) })
         let original = catalog.ordinary.originalID
         switch mode {
+        case "blank":
+            let shelf = await leave(nav)
+            let source = catalog.current.savedPage!
+            let request = FilingVisit.Request.createNotebook(shelf.visit, "Travel")
+            var calls = 0
+            do {
+                try await catalog.createBlank(title: "Cancelled") { calls += 1; return calls == 1 }
+                fatalError("lost admission")
+            } catch PDFImportError.unavailable {}
+            check(calls == 2 && catalog.shelf(visit: shelf.visit) == shelf)
+            gate.refuseDecode = true
+            check(await nav.applyFiling(request, admitted: { true }) == nil)
+            gate.refuseDecode = false
+            check(await nav.applyFiling(request, admitted: { true }) != nil)
+            check(await nav.applyFiling(request, admitted: { true }) == nil)
+            guard case let .library(created)? = nav.committedLocation else { fatalError() }
+            let item = created.items.last!
+            check(created.items.count == 2 && created.recent == original && item.parentID == nil)
+            check(source == catalog.current.savedPage && item.title == "Travel" && item.pageIDs.count == 1)
+            check(await nav.navigate(command(created, item, item.pageIDs[0])) == .selected)
+            check(nav.book == item.id && nav.writer !== catalog.ordinary.writer)
+            check(!catalog.fixedPages && catalog.openedPDF == nil && catalog.background == nil)
+            try await mark(nav, [11])
+            await swipe(nav, .selected)
+            try await mark(nav, [22])
+            check(page(nav).order.count == 2)
+            print("PASS blank late cancellation, decode refusal, root creation, unchanged Continue, append and ink")
+        case "blankCold":
+            let live = page(nav)
+            check(live.book != original && live.order.count == 2 && live.pageID == live.order[1])
+            check(nav.writer.pages.snapshot(for: live.pageID)?.archive == Data([22]))
+            check(await nav.routes.openPage(live.order[0], from: live) == .selected)
+            check(nav.writer.pages.snapshot(for: live.order[0])?.archive == Data([11]))
+            let shelf = await leave(nav)
+            check(await nav.applyFiling(.createNotebook(shelf.visit, "Weather"), admitted: { true }) != nil)
+            guard case let .library(next)? = nav.committedLocation else { fatalError() }
+            check(next.recent == live.book && next.items[1].pageIDs == live.order)
+            let second = next.items[2]
+            check(await nav.navigate(command(next, second, second.pageIDs[0])) == .selected)
+            try await mark(nav, [33])
+            let saved = await leave(nav)
+            check(await nav.importPDF(visit: saved.visit) { file } == .selected)
+            check(catalog.fixedPages && catalog.openedPDF != nil)
+            print("PASS cold append, select Page 1, park writable books and switch to PDF")
+        case "blankBack":
+            check(catalog.fixedPages)
+            let shelf = await leave(nav)
+            let travel = shelf.items.first { $0.title == "Travel" }!
+            check(shelf.positions.first { $0.notebookID == travel.id }?.pageID == travel.pageIDs[0])
+            check(await nav.navigate(command(shelf, travel, travel.pageIDs[0])) == .selected)
+            check(!catalog.fixedPages && catalog.openedPDF == nil)
+            check(nav.writer.pages.snapshot(for: travel.pageIDs[0])?.archive == Data([11]))
+            print("PASS cold PDF back to parked writable book at saved page")
+        case "blankMissing":
+            check(catalog.needsLibrary && nav.inLibrary)
+            guard case let .library(shelf)? = nav.committedLocation else { fatalError() }
+            check(shelf.recent == nil && shelf.items.count == 4)
+            check(await nav.navigate(command(shelf, shelf.items[0], shelf.positions[0].pageID)) == .selected)
+            print("PASS missing writable root left unavailable, explicit recovery to ordinary")
+        case "blankRecovered":
+            let shelf = await leave(nav)
+            let travel = shelf.items.first { $0.title == "Travel" }!
+            check(await nav.navigate(command(shelf, travel, travel.pageIDs[0])) == .selected)
+            check(nav.writer.pages.snapshot(for: travel.pageIDs[0])?.archive == Data([11]))
+            print("PASS recovered position after root restored without reseeding")
         case "ordinary":
             check(nav.book == original && !catalog.fixedPages)
             let shelf = await leave(nav)
