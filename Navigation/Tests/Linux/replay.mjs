@@ -165,6 +165,22 @@ async function run() {
     check(!(await c.send({...newSource,op:'returnToLibrary'})).ok, 'stale displayed revision refused after the edit');
     const neighbor = file(first.active);
     check((await c.state()).pages.length === 1, 'stroke immediately followed by a swipe during settlement created no page');
+    const fit = await custom('viewport');
+    assert.equal(fit.min, 1);
+    assert.equal(fit.max, 8);
+    assert.ok(fit.extent.every(n => n > 0));
+    const zoom = await custom('viewport', {zoom:1.5, x:90, y:60});
+    assert.deepEqual(zoom.extent, fit.extent.map(n => n * 1.5));
+    await gesture('left');
+    assert.deepEqual(await custom('viewport'), zoom);
+    await custom('viewport', {zoom:1, x:0, y:0});
+    assert.ok((await custom('holdTurn')).ok);
+    await custom('viewport', {zoom:2, x:40, y:60});
+    await custom('viewport', {zoom:1, x:0, y:0});
+    assert.ok((await custom('releaseTurn')).ok);
+    const stayed = await c.state();
+    check(stayed.visit === first.visit && stayed.pages.length === 1 && file(first.active).equals(neighbor),
+      'zoomed and interrupted swipes preserved the saved page');
     for (const mode of ['pencil','cancel','zoomed','pan','tall','multi','transient','short','right']) {
       await gesture(mode);
       const current = await c.state();
@@ -176,15 +192,20 @@ async function run() {
     await ink([]);
     const saved = await mark(34);
     await ink([34]);
+    await custom('viewport', {zoom:1.5, x:90, y:60});
     await c.get('undo').click();
     await mounted(saved.active, 0);
     await ink([]);
+    assert.deepEqual(await custom('viewport'), zoom);
     await c.get('redo').click();
     const redone = await mounted(saved.active, 1);
     await ink([34]);
+    assert.deepEqual(await custom('viewport'), zoom);
     check(redone.visit===saved.visit && redone.revision==='3','Undo and Redo retained the original writer and visit');
     const source = file(saved.active);
     await resume(redone, false);
+    assert.deepEqual(await custom('viewport'), fit);
+    await custom('viewport', {zoom:1.5, x:90, y:60});
     await ink([34]);
     await c.get('pages').click();
     await c.get('page-list').waitFor();
@@ -195,6 +216,7 @@ async function run() {
     await c.get('open-page-' + first.active).click();
     await onPage(1);
     await c.get('page-list').waitFor({state:'detached'});
+    assert.deepEqual(await custom('viewport'), fit);
     await ink([17]);
     await gesture('left');
     const back = await onPage(2);
