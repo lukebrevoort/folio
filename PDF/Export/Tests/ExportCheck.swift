@@ -4,6 +4,7 @@ import Foundation
 @main @MainActor
 private struct ExportCheck {
     struct Layer: Encodable {
+        let sourceIndex: Int
         let size: CGSize
         let matrix: [CGFloat]
         let ink: [CGPoint]
@@ -11,7 +12,7 @@ private struct ExportCheck {
 
     static func draw(_ copy: PDFExport.Snapshot, at stage: URL) throws {
         let layers = try copy.sheets.map { sheet in
-            Layer(size: sheet.size, matrix: sheet.sourceTransform,
+            Layer(sourceIndex: sheet.sourceIndex, size: sheet.size, matrix: sheet.sourceTransform,
                   ink: sheet.ink.isEmpty ? [] : try JSONDecoder().decode([CGPoint].self, from: sheet.ink))
         }
         let process = Process(), input = Pipe()
@@ -83,6 +84,40 @@ private struct ExportCheck {
         print("PASS superseded completion and duplicate request refused, fresh copy delivered exactly once")
     }
 
+    static func subsets(_ book: PDFNotebook, _ output: URL) async throws {
+        let exporter = PDFExport()
+        let ids = book.pages.map(\.id)
+        precondition(ids.count == 3 && book.writer.active == ids[1])
+        func request(_ selection: [UUID]) -> PDFExport.Request {
+            PDFExport.Request(package: book.package, page: ids[1], visit: book.writer.paperSession,
+                              revision: 1, pageIDs: selection)
+        }
+        for invalid in [[], [ids[0], ids[0]], [UUID()], [ids[2], ids[0]], [ids[0], UUID()]] {
+            do {
+                _ = try await exporter.send(request(invalid), from: book, reader: testReader, admitted: { true },
+                    render: { _, _ in fatalError("Invalid selection rendered") },
+                    present: { _ in fatalError("Invalid selection presented") })
+                fatalError("Accepted invalid selection")
+            } catch PDFImportError.mismatch {}
+        }
+        for indices in [[1], [0, 2], [1, 2]] {
+            let selection = indices.map { ids[$0] }
+            let sent = try await exporter.send(request(selection), from: book, reader: testReader,
+                admitted: { true }, render: { copy, file in
+                    precondition(copy.sourcePageCount == 3 && copy.sheets.map(\.id) == selection)
+                    precondition(copy.sheets.map(\.sourceIndex) == indices)
+                    precondition(copy.sheets.map(\.revision) == indices.map { $0 == 1 ? 1 : 0 })
+                    try draw(copy, at: file)
+                }, present: { file in
+                    let name = indices.map(String.init).joined() + ".pdf"
+                    try FileManager.default.copyItem(at: file, to: output.appendingPathComponent(name))
+                    return true
+                })
+            precondition(sent && book.writer.active == ids[1])
+        }
+        print("PASS rejected empty, duplicate, foreign, reversed and mixed selections")
+    }
+
     static func main() async throws {
         let mode = CommandLine.arguments[1]
         let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
@@ -106,6 +141,10 @@ private struct ExportCheck {
         let first = book.pages[0].id, last = book.pages[1].id
         let original = writer.pages.snapshot(for: last)!
         precondition(writer.active == last && original.revision == 1 && !original.pending)
+        if mode == "subsets" {
+            try await subsets(book, output)
+            return
+        }
         let expected = try arrow(book.pages[1], zoomed: false)
         precondition(original.archive == expected)
         let exporter = PDFExport()

@@ -1,6 +1,11 @@
 # Export a saved PDF notebook
 
-`PDFExport` prepares one annotated copy of every imported sheet in source order.
+`PDFExport` includes every imported sheet by default. Swift callers can pass
+`pageIDs` to `PDFExport.Request` for a subset in notebook order. Empty lists,
+duplicates, unknown IDs and out-of-order lists are refused. The active page
+still authenticates the request and need not be selected. Each captured
+sheet retains its original PDF page index for background rendering. The
+current app entry point continues to request the whole book.
 The coordinator uses the open writer. It neither opens a second writer nor saves,
 switches pages or rewrites editable drawing archives. A request is single-use,
 including a cancellation before delivery or a refusal while busy.
@@ -28,6 +33,8 @@ Both optimization modes run the real Library, page storage, viewport, capture
 and staging logic. The test uses point data, a Python PDF compositor and a local
 copy callback in place of PencilKit, Quartz and Files. Poppler checks the arrow,
 untouched neighbor and fit versus zoom/pan. PyMuPDF searches for source text.
+The subset fixture checks a marked rotated sheet, two nonadjacent sheets
+excluding the active page, and the last two sheets of a three-page document.
 The oracle must reject an erased arrow, a changed neighbor and image-only text.
 The suite also parses conditional Apple source. SDK type checking and rendering
 on Apple remain open.
