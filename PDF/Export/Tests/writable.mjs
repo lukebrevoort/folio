@@ -38,11 +38,13 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     await get('page-list').waitFor();
   };
   const ready=()=>page.waitForFunction(()=>document.querySelector('[data-testid="export-notebook-pdf"]:enabled'));
-  const displayed=async index=>{
+  const displayed=async (index,expectedID)=>{
+    // A clean mount can still belong to the source until the visit changes.
+    await get('page-list').waitFor({state:'detached'});
     const live=await mounted(), {style,value,x,y,width}=sheets[index];
+    assert.equal(live.active,expectedID);
     assert(!live.fixedPages && !live.failed && live.paperStyle===style && live.visibleStrokeCount===1);
     assert.deepEqual(await send({fixture:'inspect'}),{drawing:[value],input:true});
-    await get('page-list').waitFor({state:'detached'});
     await page.waitForFunction(({style,value,x,y})=>{
       const el=document.querySelector('folio-ink'), c=el?.shadowRoot?.querySelector('canvas');
       if(!c || c.dataset.style!==style || c.width!==el.clientWidth || c.height!==el.clientHeight) return false;
@@ -81,12 +83,12 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
         await get('paper-open').waitFor();
         await get('pages').click();
       }
-      await displayed(i);
+      await displayed(i,ids[i]);
     }
     assert.equal(new Set(ids).size,3);
     await open();
     await get('open-page-'+ids[1]).click();
-    const size=await displayed(1);
+    const size=await displayed(1,ids[1]);
     const middle=await state();
     assert.equal(middle.active,ids[1]);
     await counts(0,0,0);
@@ -98,7 +100,7 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
   const saved=JSON.parse(readFileSync(record)), {book,ids,size}=saved;
   assert.deepEqual([first.book,first.active,first.pages.map(p=>p.id),first.revision],[book,ids[1],ids,saved.revision]);
   assert.notEqual(first.visit,saved.visit);
-  assert.deepEqual(await displayed(1),size);
+  assert.deepEqual(await displayed(1,ids[1]),size);
   assert.deepEqual(files(),saved.files);
   const untouched=frozen();
   const stable=async()=>{
@@ -114,7 +116,7 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     for(const i of [0,2,1]) {
       await open();
       await get('open-page-'+ids[i]).click();
-      assert.deepEqual(await displayed(i),size);
+      assert.deepEqual(await displayed(i,ids[i]),size);
       assert.equal((await state()).active,ids[i]);
     }
     assert.deepEqual(files(),saved.files);
