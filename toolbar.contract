@@ -223,6 +223,10 @@ component WriterKey
     choose(ticket)
     if keyboard and (name == "undo" or name == "redo" or name.startsWith("pen-favorite-"))
       focus(name, preventScroll=true)
+    // A new selection ticket replaces the clipboard buttons. Keep keyboard
+    // focus on their group so Tab reaches the next available action.
+    if keyboard and (name == "lasso-cut" or name == "lasso-copy" or name == "lasso-paste")
+      focus("lasso-tools", preventScroll=true)
 
   view
     WriterControl(scope=scope, name=name, label=label, disabled=disabled, selected=selected, menu=menu, expanded=expanded, choose=run)
@@ -652,7 +656,9 @@ component WriterPalette
               text "Lasso" font-size="min(1rem, 21px)" font-weight=600 color=(selecting ? oxide() : lettering())
         view class=WriterDivider background-color=rule()
         if selecting
-          row testId="lasso-tools" role="group" aria-label="Selection actions" width=controlsWidth justify-content="center" align-items="center" gap=(viewport.width < 360 ? 0 : 4)
+          row id="lasso-tools" testId="lasso-tools" role="group" aria-label="Selection actions" tabindex=-1 width=controlsWidth justify-content="center" align-items="center" gap=(viewport.width < 360 ? 0 : 4)
+            :focus-visible
+              outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=-2
             children
             WriterControl(scope=scope, name="lasso-done", label="Done", disabled=blocked, selected=none, menu="", expanded=false, choose=tool("lasso"))
               text "Done" font-size=14 font-weight=600 color=oxide()

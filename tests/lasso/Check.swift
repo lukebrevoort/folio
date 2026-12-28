@@ -13,12 +13,15 @@ private struct Session {
     let book: InkNotebook
     let canvas = Canvas()
     let lasso: Lasso
-    let view = LassoViewport(offset: CGPoint(x: 10, y: 20), size: CGSize(width: 400, height: 300), scale: 2)
+    let view: LassoViewport
     var page: UUID { book.active! }
     var frame: Lasso.Frame { lasso.frame(in: book, canvas: canvas, viewport: view)! }
     var snapshot: InkPages.Snapshot { book.pages.snapshot(for: page)! }
 
-    init(_ root: URL, _ initial: [Mark]) async throws {
+    init(_ root: URL, _ initial: [Mark],
+         view: LassoViewport = LassoViewport(offset: CGPoint(x: 10, y: 20),
+                                             size: CGSize(width: 400, height: 300), scale: 2)) async throws {
+        self.view = view
         self.root = root
         let book = try InkNotebook(directory: root)
         try await book.resume(blank: Marks.write(initial))
@@ -197,12 +200,60 @@ private enum Check {
         print("PASS separate-process reopen → reselect pasted strokes → move → Undo. Neighbor byte-identical")
     }
 
+    static func fractionalZoom(_ root: URL) async throws {
+        let view = LassoViewport(offset: .zero, size: CGSize(width: 400, height: 300), scale: 1.5)
+        let s = try await Session(root, original, view: view)
+        let page = s.page
+        try await s.book.create(blank: Marks.write(witness))
+        let other = s.page
+        let neighbor = try s.file(other)
+        try s.book.select(page)
+        let move = "30,39 60,54"
+        try await s.send(.select, loop)
+        try check(s.frame.count == 2, "fractional zoom selection")
+        try await s.send(.copy)
+        try await s.send(.move, move, writes: 1)
+        try await history(s, redo: false, expected: original, revision: 2)
+        try await s.send(.select, loop)
+        let selected = s.frame
+        try check(selected.count == 2 && selected.canPaste && s.snapshot.canRedo, "missing setup state")
+
+        // Dividing these collinear samples by 1.5 creates a tiny triangle in paper space.
+        // An error banner resizes the canvas and retires even a preserved selection.
+        // Consume the validated trace without an error, a write or a history step.
+        let before = try s.file(page)
+        try await s.send(.select, "200,220 210,230 220,240 200,220 200,220")
+        try s.verify(original, revision: 2)
+        try check(try s.file(page) == before && s.snapshot.canRedo, "retraced line changed bytes or Redo")
+        let kept = s.frame
+        let drag = s.lasso.drag("\(kept.ticket)/\(move)", in: s.book, canvas: s.canvas, viewport: view)
+        try check(kept.ticket != selected.ticket && kept.canPaste && kept.bounds == selected.bounds &&
+                  drag?.indices == [0, 2],
+                  "collapsed loop lost the selection, changed its order or kept a stale ticket")
+        try await s.refuse(.move, move, ticket: selected.ticket, error: .stale)
+        // A genuinely thin empty loop must still clear the selection.
+        try await s.send(.select, "200,220 210,230 220,240.0000000001 200,220")
+        try check(s.frame.count == 0 && s.frame.canPaste, "thin empty loop or clipboard changed")
+        try await history(s, redo: true, expected: moved, revision: 3)
+        try await s.send(.paste, writes: 1)
+        let shift = 20 / view.scale
+        try s.verify(moved + [Mark("blue", 18 + shift, 24 + shift), Mark("red", 30 + shift, 34 + shift)], revision: 4)
+        try check(try s.file(other) == neighbor, "fractional selection changed neighbor")
+        print("PASS fractional zoom preserves selection order, clipboard, Redo and neighbor after a collapsed loop")
+    }
+
     static func edges(_ root: URL) async throws {
         let s = try await Session(root, original)
         try await s.send(.select, loop)
         let prior = s.frame.ticket
-        for path in ["0,0 0,0 0,0", "0,0 10,10 20,20", "20,20 30,30 25,25 20,20",
-                     "nan,0 10,20 30,40", "-1,0 40,1 1,3", "10,10", "11,13  3,4",
+        let selected = s.frame, before = try s.file(s.page)
+        for path in ["0,0 0,0 0,0", "0,0 10,10 20,20", "20,20 30,30 25,25 20,20"] {
+            try await s.send(.select, path)
+            try check(try s.file(s.page) == before && s.frame.count == 2 && s.frame.bounds == selected.bounds &&
+                      !s.snapshot.canUndo && !s.snapshot.canRedo, "collapsed loop changed selection or history")
+        }
+        for path in ["nan,0 10,20 30,40", "-1,0 40,1 1,3", "10,10", "10,10 20,20", "11,13  3,4",
+                     "0,0 10,10 401,401", "0,0 10,10 nan,nan",
                      String(repeating: "1,1 ", count: 1024) + "0,0"] {
             try await s.refuse(.select, path, ticket: s.frame.ticket, error: .invalidPath)
             try check(s.frame.count == 2, "invalid loop changed selection")
@@ -356,6 +407,7 @@ private enum Check {
                 try await reopen(root)
             } else {
                 try await write(root)
+                try await fractionalZoom(root.appendingPathComponent("fractional"))
                 try await edges(root.appendingPathComponent("edges"))
                 try await transfer(root.appendingPathComponent("transfer"))
                 try await cut(root.appendingPathComponent("cut"))

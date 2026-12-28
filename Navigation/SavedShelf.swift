@@ -4,7 +4,7 @@ import Foundation
 /// The keys match the existing catalog state. A title never selects a notebook.
 struct SavedShelf: Codable, Equatable {
     struct Item: Codable, Equatable {
-        enum Kind: String, Codable { case notebook, folder }
+        enum Kind: String, Codable { case notebook, folder, trashedNotebook, trashedFolder }
         let id: UUID
         let parentID: UUID?
         let title: String
@@ -21,6 +21,8 @@ struct SavedShelf: Codable, Equatable {
     let items: [Item]
     let positions: [Position]
     let recent: UUID?
+    // Explicit fallback when the last opened package cannot be loaded.
+    var recoveryBook: UUID? = nil
 
     /// Reject ambiguous page ownership and disconnected or cyclic folders.
     /// A missing position disables its own cover. Never infer a first page.
@@ -46,6 +48,7 @@ struct SavedShelf: Codable, Equatable {
                   let row = rows[position.notebookID], row.kind == .notebook,
                   !position.reachable || row.pageIDs.contains(position.pageID) else { return false }
         }
+        if let recoveryBook, !books.contains(recoveryBook) { return false }
         return recent.map(books.contains) ?? true
     }
 
@@ -69,6 +72,7 @@ struct SavedShelf: Codable, Equatable {
         let history: [[String: Any]] = positions.map {
             ["notebookID": $0.notebookID.uuidString, "pageID": $0.pageID.uuidString, "reachable": $0.reachable]
         }
-        return ["visit": visit.uuidString, "items": rows, "positions": history, "recent": optional(recent)]
+        return ["visit": visit.uuidString, "items": rows, "positions": history,
+                "recent": optional(recent), "recoveryBook": optional(recoveryBook)]
     }
 }
