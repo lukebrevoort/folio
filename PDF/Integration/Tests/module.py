@@ -65,7 +65,37 @@ def turn_contacts(executable, root):
     w = Writer(executable, root)
 
     def check(kind):
-        before = w.mark(17, 39, 49)
+        fit = w.send(fixture="viewport")
+        assert fit["min"] == fit["scale"] and fit["max"] == 8 * fit["min"], (kind, fit)
+        assert (fit["min"] == 1) == (kind == "ordinary"), (kind, fit)
+        files = snapshot(root)
+        start = w.state()
+        zoom = w.send(fixture="viewport", zoom=1.5 if kind == "ordinary" else 4, x=21, y=32)
+        assert w.state()["canvasMounted"], (kind, fit, zoom)
+        assert w.send(fixture="turnContact", phase="idle")["ok"]
+        assert w.state()["visit"] == start["visit"] and snapshot(root) == files
+        edited = w.mark(17, 39, 49)
+        if kind == "ordinary":
+            pattern = w.send(fixture="paperFrame")
+            assert pattern["ink"] == [[17, 37.5, 41.5, 6, 6]], pattern["ink"]
+            w.send(fixture="props", props=dict(bookId=start["book"], visitId=start["visit"],
+                                               pageId=start["active"], inkTool="eraser"))
+            assert w.send(fixture="eraseLast")["ok"]
+            edited = w.state()
+            assert w.send(fixture="inspect")["drawing"] == []
+            assert w.send(fixture="viewport") == zoom
+            assert w.action("undo", edited, ticket=edited["undoTicket"])
+            edited = w.state()
+            assert w.send(fixture="paperFrame") == pattern
+        for action, expected in (("undo", []), ("redo", [17])):
+            assert w.action(action, edited, ticket=edited[action + "Ticket"])
+            edited = w.state()
+            assert edited["canvasMounted"] and edited["visit"] == start["visit"]
+            assert w.send(fixture="inspect")["drawing"] == expected
+            assert w.send(fixture="viewport") == zoom, (kind, action, zoom, w.send(fixture="viewport"))
+        assert w.send(fixture="viewport", zoom=1, x=fit["offset"][0], y=fit["offset"][1]) == fit
+        before = w.state()
+        print("PASS", kind, "zoomed turn refused, Undo and Redo preserved the transform")
         keys = ("book", "visit", "active", "pages", "revision", "dirty", "failed", "canUndo", "canRedo")
         files = snapshot(root)
         for tool in ("pen", "eraser"):

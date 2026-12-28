@@ -96,6 +96,28 @@
             g.touchesEnded([touch], with: event)
             g.reset()
             finger = nil
+        case "viewport":
+            guard let canvas, let owner = instance?.view as? InkSurface else { return ["ok": false] }
+            // Supply scroll view samples only. The writer owns limits, input
+            // arbitration and the mapping between screen and document points.
+            if let zoom = request["zoom"] as? Double {
+                // Use the canvas minimum directly, including fractional PDF fits.
+                let scale = canvas.minimumZoomScale * zoom
+                let factor = scale / canvas.zoomScale
+                canvas.contentSize = CGSize(width: canvas.contentSize.width * factor,
+                                            height: canvas.contentSize.height * factor)
+                canvas.zoomScale = scale
+                owner.scrollViewDidZoom(canvas)
+            }
+            if let x = request["x"] as? Double, let y = request["y"] as? Double {
+                canvas.contentOffset = CGPoint(x: x, y: y)
+                canvas.bounds.origin = canvas.contentOffset
+                owner.scrollViewDidScroll(canvas)
+            }
+            return ["min": Double(canvas.minimumZoomScale), "max": Double(canvas.maximumZoomScale),
+                    "scale": Double(canvas.zoomScale),
+                    "offset": [Double(canvas.contentOffset.x), Double(canvas.contentOffset.y)],
+                    "extent": [Double(canvas.contentSize.width), Double(canvas.contentSize.height)]]
         case "geometry":
             guard let canvas, let id = request["page"] as? String,
                   let page = UUID(uuidString: id), currentProps["pageId"] == id else { return ["ok": false] }
@@ -107,6 +129,14 @@
             }
             return ["page": stored.id.uuidString, "revision": String(stored.revision),
                     "live": marks(canvas.drawing.strokes), "saved": marks(try Marks.read(stored.ink))]
+        case "eraseLast":
+            guard let canvas, canvas.isUserInteractionEnabled, canvas.drawingGestureRecognizer.isEnabled,
+                  canvas.tool is PKEraserTool, !canvas.drawing.strokes.isEmpty,
+                  let delegate = canvas.delegate else { return ["ok": false] }
+            delegate.canvasViewDidBeginUsingTool(canvas)
+            canvas.drawing.strokes.removeLast()
+            delegate.canvasViewDrawingDidChange(canvas)
+            delegate.canvasViewDidEndUsingTool(canvas)
         case "stroke":
             guard let canvas, canvas.isUserInteractionEnabled, canvas.drawingGestureRecognizer.isEnabled,
                   let delegate = canvas.delegate else {
@@ -169,6 +199,7 @@
         guard gesture.isEnabled else { return }
         let touch = UITouch()
         let event = UIEvent(allTouches: [touch])
+        let size = canvas.contentSize, scale = canvas.zoomScale
         if mode == "pencil" { touch.type = .pencil }
         if mode == "zoomed" { canvas.zoomScale = 2 }
         if mode == "pan" { canvas.contentSize.width = 1600 }
@@ -182,13 +213,13 @@
         if mode == "transient" {
             canvas.zoomScale = 2
             gesture.touchesMoved([touch], with: event)
-            canvas.zoomScale = 1
+            canvas.zoomScale = scale
         }
         if mode == "cancel" { gesture.touchesCancelled([touch], with: event) }
         gesture.touchesEnded([touch], with: event)
         if mode == "duplicate" { gesture.touchesEnded([touch], with: event) }
         gesture.reset()
-        canvas.zoomScale = 1
-        canvas.contentSize = .zero
+        canvas.zoomScale = scale
+        canvas.contentSize = size
     }
 }

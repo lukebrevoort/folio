@@ -41,13 +41,9 @@ esac
   sed -n '/^final class FolioInkModule:/,/^#else$/{ /^#else$/!p; }' "$source" |
     sed -e 's/#if canImport(PDFKit)$/#if true/' -e 's/#if canImport(UIKit) && canImport(PDFKit)$/#if true/'
   cat Navigation/Tests/Linux/Drain.swift
-  # Draw before reporting state. The standard synthetic gesture resets a
-  # unit-sized sheet, so restore the actual PDF canvas dimensions afterward.
   sed -e '/^        switch request\["fixture"\]/i\        if let response = TestPattern.update(instance?.view, request) { await module.drainFixtureQueue(); return response }' \
       -e '/^        switch request\["fixture"\]/i\        if let response = try await TestTiles.update(module, request) { return response }' \
       -e '/^        switch request\["fixture"\]/i\        if let response = await TestDisplay.update(instance?.view, request) { return response }' \
-      -e '/^            swipe(canvas, request\["mode"\]/i\            let size = canvas.contentSize, scale = canvas.zoomScale' \
-      -e '/^            swipe(canvas, request\["mode"\]/a\            canvas.contentSize = size; canvas.zoomScale = scale' \
       -e '/^        switch request\["fixture"\]/i\        if let response = TestExport.update(instance, request) { return response }' \
       Navigation/Tests/Linux/Probe.swift
 } > "$out/Writer.swift"
