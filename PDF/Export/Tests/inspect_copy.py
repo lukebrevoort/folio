@@ -15,18 +15,19 @@ def render(path, number):
     return data, Image.open(BytesIO(data)).convert("RGB")
 
 
-def check(source, copy):
+def check(source, copy, indices=(0, 1)):
     images = []
     with pymupdf.open(copy) as doc:
-        assert len(doc) == 2, "page count"
-        for index, size in enumerate(((280, 380), (420, 310))):
-            page, number = doc[index], str(index + 1)
+        assert len(doc) == len(indices), "page count"
+        for output, index in enumerate(indices):
+            size = ((280, 380), (420, 310))[index]
+            page, number = doc[output], str(output + 1)
             assert page.rotation == 0 and tuple(page.rect) == (0, 0, *size), "geometry"
-            text = "Workshop pages / " + number
+            text = "Workshop pages / " + str(index + 1)
             assert page.get_text().strip() == text and page.search_for(text), "source"
             assert subprocess.check_output(["pdftotext", "-f", number, "-l", number,
                                             str(copy), "-"]).decode().strip() == text, "text"
-            _, before = render(source, number)
+            _, before = render(source, index + 1)
             png, after = render(copy, number)
             assert before.size == after.size == size, "paper"
             change = ImageChops.difference(before, after).getbbox()
@@ -45,6 +46,9 @@ def check(source, copy):
 def main(out):
     assert (out / "store/.synthetic-test").is_file()
     source, copy = out / "Second.pdf", out / "Files/Annotated.pdf"
+    for index in range(2):
+        check(source, out / f"Selected-{index+1}.pdf", (index,))
+    print("PASS single-page copies retain original text, paper, rotation and exact mark isolation")
     for i, data in enumerate(check(source, copy), start=1):
         (out / f"export-page-{i}.png").write_bytes(data)
     print("PASS independent two-page geometry, selectable Studio text, pixel-identical page 1, only red 81x4 on page 2")
