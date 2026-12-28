@@ -33,14 +33,14 @@ fn val(j: &Json) -> Value {
 }
 
 fn field(j: &Json, name: &str) -> Value {
-    if matches!(name, "recent" | "parentID") {
+    if matches!(name, "recent" | "parentID" | "recoveryBook") {
         assert!(j.get(name).is_some());
         return if j[name].is_null() { Value::NONE } else { Value::some(val(&j[name])) };
     }
     match name {
         "paperArea" => record(&j[name], "left top width height"),
         "selection" => record(&j[name], "ticket count canPaste left top right bottom"),
-        "shelf" => record(&j[name], "visit items positions recent"),
+        "shelf" => record(&j[name], "visit items positions recent recoveryBook"),
         "tool" => record(&j[name], "color width custom recents"),
         "pages" | "positions" | "items" => {
             let fields = match name {
@@ -107,8 +107,10 @@ impl DataSource for Writer {
             self.state = reply;
             return Ok(record(
                 &self.state,
-                "selection ready inLibrary canFile thumbnailSession paperStyle paperTicket paperChoosing exportTicket swipeAvailable fixedPages paperArea fingerMode
-                fingerTicket shelf book visit revision canvasMounted visibleStrokeCount error pages active
+                "selection ready inLibrary canFile thumbnailSession paperStyle paperTicket paperChoosing exportTicket
+                notebookTicket insertTicket insertTitle inserting pdfSheet pdfChoosing pdfSelection swipeAvailable fixedPages
+                pageTicket pageSelecting pageRecovery selectedPages pageTrash paperArea fingerMode
+                fingerTicket eraserMode eraserTicket shelf book visit revision canvasMounted visibleStrokeCount error pages active
                 tool dirty failed canUndo canRedo undoTicket redoTicket",
             ));
         }

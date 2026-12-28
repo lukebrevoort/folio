@@ -146,6 +146,11 @@ async function run() {
       assert.equal((await c.state()).inLibrary,false);
       check(reopened.active === saved.active, (cover?'cover':'Continue') + ' exact saved book/page, no canvas on shelf, stale and foreign requests refused');
     };
+    if (mode === 'eraser') {
+      const { exerciseEraser } = await import('../../../tests/eraser/primary.mjs');
+      const restart = async () => { await c.stop(); c = await start(); await c.show(); };
+      return exerciseEraser({current: () => c, first, gesture, mark, file, onPage, recorded, restart});
+    }
     if (mode === 'simulator-policy' || mode === 'combined') {
       const current = () => c;
       const chooseSwipe = mode === 'simulator-policy'

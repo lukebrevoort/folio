@@ -747,6 +747,8 @@ private enum MountCheck {
             let writer = Mounted(m.root.appendingPathComponent("ordinary"))
             try await writer.start(seed: seed)
             try await writer.ordinaryHistory(seed: seed)
+            let eraser = Mounted(m.root.appendingPathComponent("eraser"))
+            try await eraser.eraserModes(seed: seed)
         } catch {
             FileHandle.standardError.write(Data("FAIL \(error)\n".utf8))
             exit(1)

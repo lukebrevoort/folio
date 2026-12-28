@@ -50,8 +50,11 @@ class ExactNativeInstance {
     func destroy() {}
 }
 
-struct UIColor {
-    init(red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 1) {}
+struct UIColor: Equatable {
+    let components: [CGFloat]
+    init(red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 1) {
+        components = [red, green, blue, alpha]
+    }
     static let black = UIColor(), clear = UIColor(alpha: 0)
 }
 struct UndoManager {}
@@ -80,6 +83,7 @@ struct UndoManager {}
     required init?(coder: NSCoder) { nil }
     func didMoveToWindow() {}
     func layoutSubviews() {}
+    func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { isUserInteractionEnabled && !isHidden ? self : nil }
     func addSubview(_ v: UIView) {
         v.parent = self
         v.window = window
@@ -93,23 +97,37 @@ struct UndoManager {}
     var undoManager: UndoManager? { nil }
 }
 protocol PKTool {}
-struct PKInkingTool: PKTool {
+struct PKInkingTool: PKTool, Equatable {
     enum InkType {
         case pen, marker
         var validWidthRange: ClosedRange<CGFloat> { 0.5...12 }
     }
-    init(_ ink: InkType, color: UIColor, width: CGFloat) {}
+    let inkType: InkType, color: UIColor, width: CGFloat
+    init(_ ink: InkType, color: UIColor, width: CGFloat) {
+        inkType = ink
+        self.color = color
+        self.width = width
+    }
 }
 struct PKEraserTool: PKTool {
-    enum Kind { case vector }
-    init(_ kind: Kind) {}
+    enum Kind { case vector, bitmap }
+    let eraserType: Kind
+    init(_ kind: Kind) { eraserType = kind }
 }
 struct PKLassoTool: PKTool {}
 struct PKDrawing: Equatable {
     var strokes: [Mark] = []
     init() {}
     init(data: Data) throws { strokes = try Marks.read(data) }
-    func dataRepresentation() -> Data { try! Marks.write(strokes) }
+    @MainActor static var dropMasks = false
+    @MainActor func dataRepresentation() -> Data {
+        guard Self.dropMasks else { return try! Marks.write(strokes) }
+        return try! Marks.write(strokes.map { mark in
+            var flattened = mark
+            flattened.notch = nil
+            return flattened
+        })
+    }
 }
 typealias PencilLasso = InkLasso<Marks>
 @MainActor protocol PKCanvasViewDelegate: AnyObject {
@@ -134,7 +152,17 @@ typealias PencilLasso = InkLasso<Marks>
     let drawingGestureRecognizer = UIGestureRecognizer(target: nil, action: nil)
     enum Policy { case pencilOnly, anyInput }
     weak var delegate: PKCanvasViewDelegate?
-    var tool: any PKTool = PKInkingTool(.pen, color: .black, width: 3)
+    var refuseEraser = false
+    var refusePen = false
+    private var installed: any PKTool = PKInkingTool(.pen, color: .black, width: 3)
+    var tool: any PKTool {
+        get { installed }
+        set {
+            if refuseEraser && newValue is PKEraserTool { return }
+            if refusePen && newValue is PKInkingTool { return }
+            installed = newValue
+        }
+    }
     var drawingPolicy: Policy = .pencilOnly
     #if NAVIGATION_TEST
     // Navigation controls notification explicitly, including a pending final sample.

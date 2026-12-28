@@ -54,6 +54,8 @@ shape WritingState
   paperArea: PaperArea
   fingerMode: string
   fingerTicket: string
+  eraserMode: string
+  eraserTicket: string
   shelf: SavedShelf
   book: string
   visit: string
@@ -165,6 +167,10 @@ component Folio
       lassoVisit = ""
       erasing = next
       retire()
+
+  action changeEraser(mode: string, ticket: string)
+    if erasing and not selecting and not locked and not showingPages and writing.canvasMounted and ticket != "" and ticket == writing.eraserTicket and mode != writing.eraserMode
+      send operation = setEraserMode(mode, ticket, writing.active, writing.book, writing.visit, writing.revision)
 
   action history(op: string, held: string)
     let ticket = op == "undo" ? writing.undoTicket : writing.redoTicket
@@ -386,7 +392,7 @@ component Folio
                 row testId="swipe-mode" role="status" height=74 justify-content="center" align-items="center" padding="0 14px"
                   text (writing.fixedPages ? "Swipe to turn PDF pages. Tap Draw to write." : writing.pageTrash != "" ? "Swipe to turn pages. Restore pages before adding more." : "Swipe to turn pages. Swipe left on the last page to add one. Tap Draw to write.") color=lettering() font-size=15
               else
-                WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, selecting=selecting, mounted=writing.canvasMounted, lassoReady=(writing.selection.ticket != ""), color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), useLasso=toggleLasso, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+                WriterPalette(scope=scope, visit=visit, disabled=locked, erasing=erasing, eraserMode=writing.eraserMode, eraserTicket=writing.eraserTicket, changeEraser=changeEraser, selecting=selecting, mounted=writing.canvasMounted, lassoReady=(writing.selection.ticket != ""), color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), useLasso=toggleLasso, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
                   // A paper contact can briefly lock the toolbar without changing
                   // the selection ticket. Retire any clipboard press held across it.
                   for controls in [scope] key=controls

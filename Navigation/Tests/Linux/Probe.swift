@@ -129,12 +129,25 @@
             }
             return ["page": stored.id.uuidString, "revision": String(stored.revision),
                     "live": marks(canvas.drawing.strokes), "saved": marks(try Marks.read(stored.ink))]
+        case "masks":
+            guard let canvas, let id = request["page"] as? String, let page = UUID(uuidString: id),
+                  currentProps["pageId"] == id else { return ["ok": false] }
+            let file = module.context.data.appendingPathComponent("folio-pages/\(page.uuidString).folio-page")
+            let stored = try PropertyListDecoder().decode(StoredPage.self, from: Data(contentsOf: file))
+            let saved = try Marks.read(stored.ink)
+            return ["matches": saved == canvas.drawing.strokes, "masked": saved.map { $0.notch != nil }]
         case "eraseLast":
             guard let canvas, canvas.isUserInteractionEnabled, canvas.drawingGestureRecognizer.isEnabled,
-                  canvas.tool is PKEraserTool, !canvas.drawing.strokes.isEmpty,
+                  let eraser = canvas.tool as? PKEraserTool, !canvas.drawing.strokes.isEmpty,
                   let delegate = canvas.delegate else { return ["ok": false] }
             delegate.canvasViewDidBeginUsingTool(canvas)
-            canvas.drawing.strokes.removeLast()
+            // Supply the drawing sample for the installed tool, never the requested UI label.
+            if eraser.eraserType == .bitmap {
+                let index = canvas.drawing.strokes.count - 1
+                canvas.drawing.strokes[index].notch = CGRect(x: 1, y: 1, width: 2, height: 2)
+            } else {
+                canvas.drawing.strokes.removeLast()
+            }
             delegate.canvasViewDrawingDidChange(canvas)
             delegate.canvasViewDidEndUsingTool(canvas)
         case "stroke":
