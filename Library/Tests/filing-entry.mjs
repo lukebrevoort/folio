@@ -9,6 +9,69 @@ export async function exercise(mode, host) {
   const layout = join(out,'store','folio-library-layout.plist');
   const sidecar = () => existsSync(layout) ? readFileSync(layout) : null;
   const priorLayout = sidecar();
+  if (mode === 'folders' || mode === 'folders-cold') {
+    const book = await mounted();
+    const raw = await shelf();
+    const files = inventory();
+    if (mode === 'folders-cold') {
+      const saved = JSON.parse(readFileSync(record));
+      assert.deepEqual(files,saved.files);
+      assert.equal(raw.recent,saved.book);
+      assert.equal(raw.items.find(i=>i.id===saved.folder).title,'Lecture notes');
+      await get('library-open-'+saved.folder).click();
+      await get('library-empty').waitFor();
+      assert.deepEqual(sidecar(),priorLayout);
+      console.log('PASS cold rename, empty folder ID, recent notebook and original bytes');
+      return;
+    }
+    const begin = async () => {
+      await get('folder-action').press('Enter');
+      await get('folder-name').waitFor();
+      assert(await get('folder-name').evaluate(e=>e===document.activeElement));
+    };
+    await begin();
+    await get('folder-name').fill('Discard');
+    await get('folder-cancel').click();
+    assert.deepEqual(sidecar(),priorLayout);
+    await begin();
+    assert(await get('folder-save').isDisabled());
+    const long='x'.repeat(101);
+    await get('folder-name').fill(long);
+    await get('folder-save').click();
+    await get('operation-error').waitFor();
+    assert.equal(await get('folder-name').inputValue(),long);
+    assert.deepEqual((await state()).shelf,raw);
+    assert.deepEqual(sidecar(),priorLayout);
+    await get('folder-name').fill('Lecture');
+    await get('folder-save').click();
+    await get('folder-action').waitFor();
+    const created=(await state()).shelf;
+    const folder=created.items.find(i=>i.kind==='folder' && i.title==='Lecture').id;
+    assert.notEqual(created.visit,raw.visit);
+    const replay=requests.findLast(r=>r.destination==='createFolder');
+    assert.equal((await send(replay)).ok,false);
+    assert.deepEqual((await state()).shelf,created);
+    await begin();
+    await get('folder-name').fill('lecture');
+    assert(await get('folder-save').isDisabled());
+    await get('folder-cancel').click();
+    await get('library-open-'+folder).click();
+    await get('library-empty').waitFor();
+    await begin();
+    assert.equal(await get('folder-name').inputValue(),'Lecture');
+    await get('folder-name').fill('Lecture notes');
+    await get('folder-save').click();
+    await get('library-empty').waitFor();
+    assert.equal(await get('library-title').innerText(),'Lecture notes');
+    await capture('empty-folder');
+    await get('library-back').click();
+    await get('library-continue').waitFor();
+    assert.deepEqual(inventory(),files);
+    assert.equal((await state()).shelf.recent,book.book);
+    writeFileSync(record,JSON.stringify({files,folder,book:book.book}),{flag:'wx'});
+    console.log('PASS keyboard create, cancellation, refusal and retry, stale replay, duplicate and stable rename');
+    return;
+  }
   const drawing = async value => assert.deepEqual(await send({fixture:'inspect'}),{drawing:[value],input:true});
   const expect = async book => {
     const saved = await mounted();

@@ -18,6 +18,12 @@ struct NotebookOrganization {
         let destination: Destination
     }
 
+    struct FolderEdit {
+        let visit: UUID
+        let folder: UUID? // nil creates an empty root folder
+        let title: String
+    }
+
     struct Snapshot {
         let shelf: SavedShelf
         fileprivate let owner: UUID
@@ -138,6 +144,21 @@ struct NotebookOrganization {
         return try read(current).layout == shown.layout
     }
 
+    func apply(_ edit: FolderEdit, to shown: Snapshot, current: () -> SavedShelf?) throws -> Snapshot {
+        guard owner == shown.owner, edit.visit == shown.shelf.visit,
+              current() == shown.catalog else { throw Failure.stale }
+        var next = shown.layout
+        let label = try name(edit.title)
+        if let id = edit.folder {
+            guard let index = next.folders.firstIndex(where: { $0.id == id }) else { throw Failure.stale }
+            guard next.folders[index].title != label else { throw Failure.conflict }
+            next.folders[index] = .init(id: id, title: label)
+        } else {
+            next.folders.append(.init(id: UUID(), title: label))
+        }
+        return try publish(next, replacing: shown, current: current)
+    }
+
     /// The owner supplies its current, settled, unadorned catalog on this
     /// visit. Nil means navigation, import or recovery owns the Library.
     func apply(_ edit: Edit, to shown: Snapshot, current: () -> SavedShelf?) throws -> Snapshot {
@@ -159,9 +180,6 @@ struct NotebookOrganization {
             destination = id
         case .newFolder(let raw):
             let label = try name(raw)
-            guard !next.folders.contains(where: { $0.title.lowercased() == label.lowercased() }) else {
-                throw Failure.conflict
-            }
             let folder = Layout.Folder(id: UUID(), title: label)
             next.folders.append(folder)
             destination = folder.id
@@ -173,6 +191,15 @@ struct NotebookOrganization {
               }) else { throw Failure.conflict }
         next.books[book.id] = .init(title: edit.title == nil ? next.books[book.id]?.title : title,
                                     folder: destination)
+        return try publish(next, replacing: shown, current: current)
+    }
+
+    private func publish(_ layout: Layout, replacing shown: Snapshot,
+                         current: () -> SavedShelf?) throws -> Snapshot {
+        var next = layout
+        guard Set(next.folders.map { $0.title.lowercased() }).count == next.folders.count else {
+            throw Failure.conflict
+        }
         next.generation = UUID()
         let source = shown.catalog
         let rotated = SavedShelf(visit: UUID(), items: source.items, positions: source.positions, recent: source.recent)
