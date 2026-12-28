@@ -10,7 +10,7 @@ Base e14cbd11017ff2de94502a1451e67fd52d15a7c2, tree
 822828f397ece6730f49d4a5b87b935ebf4d5841.
 
 This is a product-independent deterministic model of proposed owner contracts.
-It checks 13 fixed scenarios and rejects six naive model variants. It is not
+It checks 14 fixed scenarios and rejects six naive model variants. It is not
 exhaustive exploration, minimal-counterexample search, production execution or
 an integration proof. The exact source executes in hosted V8. No mounted Exact,
 Swift, native, filesystem atomicity or clean-checkout result is claimed.
@@ -24,6 +24,7 @@ Swift, native, filesystem atomicity or clean-checkout result is claimed.
 - Page operations affect synthetic notebook B. Captured selection contains IDs,
   never row indices. Any mutation advances generation and invalidates old actions.
   Selection resolves in current book order; duplicate IDs/foreign IDs are invalid.
+  Empty duplicate/delete/recover/export selections refuse with no state change.
 - Reorder requires an exact permutation and preserves active page and payloads.
   Duplicate deep-copies payload to fresh IDs immediately after each original.
 - Delete retains tombstones. Deleting the active page refuses: navigate explicitly

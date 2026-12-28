@@ -6,6 +6,7 @@ function seed(){return {generation:0,next:10,folders:{F:"Studio"},books:{B:{titl
 function selected(s,ids){if(new Set(ids).size!==ids.length||ids.some(id=>!s.books.B.order.includes(id)))throw Error("selection");return s.books.B.order.filter(id=>ids.includes(id));}
 function apply(s,a,mutant=""){
  const n=cp(s);
+ if(["duplicate","delete","recover","export"].includes(a.op)&&!a.ids.length)return n;
  if(a.generation!==undefined&&a.generation!==s.generation&&mutant!=="stale")return n;
  if((a.cancel||a.fail)&&mutant!=="partial")return n;
  switch(a.op){
@@ -44,6 +45,7 @@ function run(mutant=""){
  test("selected export resolves book order, immutable, read only",()=>{const s=seed();let n=apply(s,{op:"export",ids:["r","p"]},mutant);ok(eq(n.exports[0],[{id:"p",payload:s.pages.p},{id:"r",payload:s.pages.r}]),"export identity/order");ok(n.writes===0&&eq(n.pages,s.pages),"export write");const snapshot=cp(n.exports);n=apply(n,{op:"navigate",page:"q",saved:{ink:[7]}},mutant);n=apply(n,{op:"reorder",ids:["r","q","p"]},mutant);ok(eq(n.exports,snapshot),"snapshot mutated");});
  test("failed export does not publish",()=>{const s=seed();ok(eq(apply(s,{op:"export",ids:["q"],fail:true},mutant),s),"failed publication");});
  test("serialized reopen preserves live and deleted identity",()=>{let s=apply(seed(),{op:"reorder",ids:["r","p","q"]},mutant);s=apply(s,{op:"delete",ids:["q"]},mutant);const reopened=JSON.parse(JSON.stringify(s));ok(eq(reopened,s),"reopen");const n=apply(reopened,{op:"recover",ids:["q"]},mutant);ok(eq(n.books.B.order,["r","p","q"])&&eq(n.pages.q,{ink:[2]})&&eq(n.pages.z,{ink:[9]}),"reopen recovery");});
+ test("empty selected operations refuse with no effect",()=>{for(const op of ["duplicate","delete","recover","export"]){const s=seed();ok(eq(apply(s,{op,ids:[]},mutant),s),"empty selection changed state");}});
  return results;
 }
 const good=run();if(good.some(x=>!x.pass))throw Error(JSON.stringify(good));
