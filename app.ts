@@ -14,6 +14,7 @@ const offline = (error: string): Result<'writingState'> => ({
   paperTicket: '',
   paperChoosing: false,
   exportTicket: '',
+  notebookTicket: '',
   pdfChoosing: false,
   pdfSelection: [],
   pageRecovery: false, pageTicket: '', pageSelecting: false, selectedPages: [], pageTrash: '',
