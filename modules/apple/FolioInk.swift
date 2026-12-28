@@ -246,7 +246,7 @@ final class FolioInkModule: ExactModule {
         view.updateInput()
         enqueue { [self] session in
             defer { picker = nil; unlockInput(); changed() }
-            func admitted() -> Bool {
+            @MainActor func admitted() -> Bool {
                 self.picker === selectedFile && self.surface === view &&
                     self.matches(copy, owner, locks: 1) && view.idleForPageAction &&
                     canvas.drawing == drawing
