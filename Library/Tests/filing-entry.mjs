@@ -109,6 +109,8 @@ export async function exercise(mode, host) {
     await drawing(book,one,42);
     let s = await shelf();
     assert.equal(s.recent,book);
+    assert.equal(s.recoveryBook,first.book);
+    await protectedRow(s,first.book,'trashNotebook');
     await protectedRow(s,book,'trashNotebook');
     await get('library-open-'+first.book).click();
     await drawing(first.book,first.active,17);

@@ -112,6 +112,11 @@ private struct Check {
             check(await nav.applyFiling(.createNotebook(shelf.visit, "Weather"), admitted: { true }) != nil)
             guard case let .library(next)? = nav.committedLocation else { fatalError() }
             check(next.recent == live.book && next.items[1].pageIDs == live.order)
+            check(next.recoveryBook == original)
+            let removeRecovery = FilingVisit.Request.trash(.init(visit: next.visit, id: original,
+                title: next.items[0].title, action: .trashNotebook))
+            check(await nav.applyFiling(removeRecovery, admitted: { true }) == nil)
+            check(nav.committedLocation == .library(next))
             let second = next.items[2]
             check(await nav.navigate(command(next, second, second.pageIDs[0])) == .selected)
             try await mark(nav, [33])
@@ -131,7 +136,7 @@ private struct Check {
         case "blankMissing":
             check(catalog.needsLibrary && nav.inLibrary)
             guard case let .library(shelf)? = nav.committedLocation else { fatalError() }
-            check(shelf.recent == nil && shelf.items.count == 4)
+            check(shelf.recent == nil && shelf.items.count == 4 && shelf.recoveryBook == original)
             check(await nav.navigate(command(shelf, shelf.items[0], shelf.positions[0].pageID)) == .selected)
             print("PASS missing writable root left unavailable, explicit recovery to ordinary")
         case "blankRecovered":

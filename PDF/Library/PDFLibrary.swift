@@ -196,7 +196,8 @@ final class PDFLibrary<Background>: FilingCatalog {
             }
         }
         let recent = live != nil || saved != nil || index.recent == ordinary.originalID ? index.recent : nil
-        return SavedShelf(visit: visit, items: items, positions: positions, recent: recent)
+        return SavedShelf(visit: visit, items: items, positions: positions, recent: recent,
+                          recoveryBook: ordinary.originalID)
     }
 
     private func valid(_ next: Index, _ live: Document?, _ notebook: OriginalPageTurns?) -> Bool {

@@ -92,8 +92,9 @@ cannot qualify native Files, touch, keyboard or PencilKit rendering.
 
 ## Recoverable Library Trash
 
-From the Library, open another book before moving the current notebook to
-Trash. Confirm the move, or cancel to leave the shelf unchanged. Empty folders
+The original notebook is the permanent recovery destination when another
+book is missing. It cannot be trashed. For other notebooks, open another
+book before moving the current one to Trash. Confirm the move, or cancel to leave the shelf unchanged. Empty folders
 are eligible only when no placement still references them, including a book
 awaiting restoration. Restore from the root Library to the original folder.
 There is no purge or recursive delete.

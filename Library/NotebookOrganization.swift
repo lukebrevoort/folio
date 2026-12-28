@@ -163,7 +163,8 @@ struct NotebookOrganization {
                                kind: hidden ? .trashedNotebook : .notebook, pageIDs: hidden ? [] : book.pageIDs))
         }
         let visible = catalog.positions.filter { !layout.trash.contains($0.notebookID) }
-        let shelf = SavedShelf(visit: catalog.visit, items: items, positions: visible, recent: catalog.recent)
+        let shelf = SavedShelf(visit: catalog.visit, items: items, positions: visible,
+                               recent: catalog.recent, recoveryBook: catalog.recoveryBook)
         guard shelf.isValid else { throw Failure.invalid }
         return Snapshot(shelf: shelf, owner: owner, catalog: catalog, layout: layout)
     }
@@ -182,7 +183,8 @@ struct NotebookOrganization {
         guard owner == shown.owner, edit.visit == shown.shelf.visit,
               let item = shown.shelf.items.first(where: { $0.id == edit.id }),
               item.kind == edit.action.expected, item.title == edit.title,
-              item.id != shown.catalog.recent, current() == shown.catalog else { throw Failure.stale }
+              item.id != shown.catalog.recent, item.id != shown.catalog.recoveryBook,
+              current() == shown.catalog else { throw Failure.stale }
         var next = shown.layout
         switch edit.action {
         case .trashFolder:
@@ -257,7 +259,8 @@ struct NotebookOrganization {
         }
         next.generation = UUID()
         let source = shown.catalog
-        let rotated = SavedShelf(visit: UUID(), items: source.items, positions: source.positions, recent: source.recent)
+        let rotated = SavedShelf(visit: UUID(), items: source.items, positions: source.positions,
+                                 recent: source.recent, recoveryBook: source.recoveryBook)
         let result = try project(rotated, next)
         let bytes = try PropertyListEncoder().encode(next)
         guard bytes.count <= maxBytes else { throw Failure.invalid }

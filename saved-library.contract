@@ -37,9 +37,10 @@ shape SavedShelf
   items: LibraryItem[]
   positions: ReadingPosition[]
   recent: option<string>
+  recoveryBook: option<string>
 
 // Even a hidden child needs its original folder for Restore.
-fn canTrash(shelf: SavedShelf, item: LibraryItem): bool = item.kind == "notebook" ? some(item.id) != shelf.recent and canOpenLibraryPage(shelf.items, shelf.positions, item.id, savedPage(shelf.positions, item)) : item.kind == "folder" and folderCount(shelf.items, item.id) == 0
+fn canTrash(shelf: SavedShelf, item: LibraryItem): bool = item.kind == "notebook" ? some(item.id) != shelf.recent and some(item.id) != shelf.recoveryBook and canOpenLibraryPage(shelf.items, shelf.positions, item.id, savedPage(shelf.positions, item)) : item.kind == "folder" and folderCount(shelf.items, item.id) == 0
 
 fn reservedInTrash(items: LibraryItem[], kind: string, parent: option<string>, title: string): bool = items.filter(row => row.kind == kind and row.parentID == parent and row.title.toLowerCase() == title.toLowerCase()).length > 0
 
