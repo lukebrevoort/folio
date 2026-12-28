@@ -107,9 +107,16 @@ impl Transport {
         let mut values = vec![record(frame, &[
             "ticket", "count", "canPaste", "left", "top", "right", "bottom",
         ])];
-        for name in ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing",
-                     "exportTicket", "pdfChoosing", "pdfSelection", "swipeAvailable", "fixedPages",
-                     "pageTicket", "pageSelecting", "pageRecovery", "selectedPages", "pageTrash"] {
+        let fields = ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing",
+                     "exportTicket", "notebookTicket", "insertTicket", "insertTitle", "inserting", "pdfSheet",
+                     "pdfChoosing", "pdfSelection", "swipeAvailable", "fixedPages",
+                     "pageTicket", "pageSelecting", "pageRecovery", "selectedPages", "pageTrash"];
+        // Adjacent tickets can both be empty strings. Check names before packing.
+        let declared = include_str!("../../app.contract").split_once("shape WritingState\n").unwrap().1
+            .lines().skip(1).take_while(|line| !line.trim_start().starts_with("paperArea:"))
+            .map(|line| line.trim().split_once(':').unwrap().0).collect::<Vec<_>>();
+        assert_eq!(declared, fields, "WritingState field order");
+        for name in fields {
             values.push(field(&reply[name]));
         }
         values.push(record(&reply["paperArea"], &["left", "top", "width", "height"]));

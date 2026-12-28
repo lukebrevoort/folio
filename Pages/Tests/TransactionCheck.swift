@@ -17,7 +17,7 @@ struct TransactionCheck {
     let cat: Catalog
     do {
       cat = try await PDFLibrary(
-        root: root, blank: Data(), reader: testReader,
+        root: root, blank: mode == "changedBlank" ? Data([43]) : Data(), reader: testReader,
         decode: { _ in }, prepare: { _ in false })
     } catch {
       if mode == "deny" {
@@ -110,6 +110,81 @@ struct TransactionCheck {
     let writer = cat.current.writer
     let shown = cat.current.savedPage!
     precondition(cat.canOrganizePages && !cat.pageOrderNeedsRecovery)
+    func replaceCatalog(_ label: String) throws {
+      if fault == "replace-" + label || (fault == "replace-rollback" && label == "ready") {
+        try Data("external replacement".utf8).write(
+          to: root.appendingPathComponent("folio-pdfs/library.plist"), options: .atomic)
+        if fault == "replace-rollback" { throw PDFImportError.unavailable }
+      }
+    }
+    if mode == "budget" {
+      do {
+        try await cat.insertPDF(from: root.appendingPathComponent("end.pdf"), after: shown, atEnd: true) { true }
+        fatalError("Accepted more than 64 MiB of assets")
+      } catch PDFImportError.limit {
+        precondition(cat.current.savedPage == shown)
+      }
+      return
+    }
+    if mode == "anchor" {
+      let first = shown.order[0]
+      _ = try await writer.pages.open(first)
+      try writer.select(first)
+      return
+    }
+    if mode == "mixed" || mode == "changedBlank" {
+      let live = cat.mixedPDFs
+      let ids = shown.order.filter { live[$0] != nil }
+      precondition(ids.count == live.count)
+      for id in ids {
+        let pdf = live[id]!
+        precondition(pdf.writer === writer && pdf.package == shown.book && pdf.asset != shown.book)
+        precondition(cat.mixedPDF(for: id)?.source == pdf.source && cat.mixedBackground(for: id) != nil)
+        let page = pdf.background(for: id)!
+        print(id, pdf.asset, page.sourceIndex, page.geometry.clockwise)
+      }
+      return
+    }
+    if mode == "insert" || mode == "end" {
+      let start = cat.catalogGeneration
+      var permit = true
+      cat.orderCheckpoint = { label in
+        try replaceCatalog(label)
+        if fault == label { _exit(77) }
+        if fault == "throw-" + label { throw PDFImportError.unavailable }
+        if fault == "cancel" && label == "ready" { permit = false }
+      }
+      let source = root.appendingPathComponent(mode + ".pdf")
+      do {
+        let result = try await cat.insertPDF(from: source, after: shown, atEnd: mode == "end") {
+          permit && cat.catalogGeneration == start
+        }
+        let saved = cat.current.savedPage!
+        precondition(fault == "none" && saved.session != shown.session && saved.pageID == shown.pageID)
+        precondition(saved.revision == shown.revision && saved.book == shown.book && result.count == 2)
+        precondition(saved.order[mode == "end" ? shown.order.count : 1] == result.first)
+        precondition(cat.catalogGeneration != start && cat.mixedPDFs[result.first] != nil)
+        do {
+          try await cat.insertPDF(from: source, after: shown, atEnd: false) { true }
+          fatalError("Reused visit accepted")
+        } catch PDFImportError.unavailable {}
+      } catch {
+        if fault == "cancel" { precondition(cat.current.savedPage == shown) }
+        else if fault.hasPrefix("throw-") || fault.hasPrefix("replace-") { precondition(cat.pageOrderNeedsRecovery && writer.active == nil) }
+        else { throw error }
+      }
+      return
+    }
+    if mode == "markCopy" {
+      let copy = shown.order[2]
+      let first = shown.order[1]
+      _ = try await writer.pages.open(copy)
+      let edit = writer.pages.replace(Data([77]), on: copy)!
+      let persisted = try await writer.pages.persist(edit)
+      let source = try await writer.pages.loadSaved(first)
+      precondition(persisted && source.ink.isEmpty)
+      return
+    }
     if mode == "refuse" {
       let draft = PageSelection(displayed: shown, fixedPages: false)!
       precondition(draft.toggle(shown.order[1]))
@@ -159,6 +234,7 @@ struct TransactionCheck {
     }
     do {
       cat.orderCheckpoint = { stage in
+        try replaceCatalog(stage)
         if fault == "throw-" + stage { throw PDFImportError.unavailable }
         if stage == fault { _exit(77) }
         if fault == "cancel" && stage == "ready" { admitted = false }
@@ -167,7 +243,7 @@ struct TransactionCheck {
       precondition(fault == "none" && mode != "stale")
       precondition(cat.current.savedPage!.session != shown.session)
     } catch {
-      if fault.hasPrefix("throw-") {
+      if fault.hasPrefix("throw-") || fault.hasPrefix("replace-") {
         precondition(
           cat.pageOrderNeedsRecovery && writer.active == nil && cat.current.savedPage == nil)
         do {

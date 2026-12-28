@@ -12,7 +12,8 @@ final class PDFKitRenderer {
 
     init(_ notebook: PDFNotebook) throws {
         guard let source = PDFDocument(data: notebook.source), !source.isLocked, !source.isEncrypted,
-              source.pageCount == notebook.pages.count else { throw PDFImportError.unsupported }
+              (notebook.mixedAsset == nil ? source.pageCount == notebook.pages.count :
+                Set(notebook.pages.map(\.sourceIndex)) == Set(0..<source.pageCount)) else { throw PDFImportError.unsupported }
         // Reject an unsupported source page before the Library transaction
         // advances Continue. No bitmap allocation or second page rotation.
         for page in notebook.pages {

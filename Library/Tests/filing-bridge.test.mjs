@@ -100,3 +100,19 @@ test('Trash and Restore bind the Library visit, operation, exact item ID and tit
     ]) expect((await send(fields,reply)).ok).toBe(false);
   }
 });
+
+test('moveFolder binds source, destination and visit without notebook fields',async()=>{
+  for(const value of ['',crypto.randomUUID()]){
+    const fields=[visit,'','',folder,'Studio','moveFolder',value];
+    const packet={op:'fileNotebook',visit,folder,title:'Studio',destination:'moveFolder',value};
+    expect((await send(fields,r=>{expect(r).toEqual(packet);return accepted(r)})).ok).toBe(true);
+    for(const change of [{folder:book},{value:page},{visit:page},{book}]){
+      expect((await send(fields,r=>accepted({...r,...change}))).ok).toBe(false);
+    }
+    let calls=0;
+    for(const bad of [fields.with(1,book),fields.with(2,page),fields.with(3,''),fields.with(6,'x'),fields.with(6,folder.toUpperCase())]){
+      expect((await send(bad,r=>{calls++;return accepted(r)})).ok).toBe(false);
+    }
+    expect(calls).toBe(0);
+  }
+});

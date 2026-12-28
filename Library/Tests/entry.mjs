@@ -265,6 +265,8 @@ try {
     const {exercise} = filingCase.startsWith('organizer')
       ? await import('../../Thumbnails/Tests/primary.mjs')
       : filingCase.startsWith('pages') ? await import('../../Pages/Tests/primary.mjs')
+      : filingCase.startsWith('mixed-') ? await import('../../PDF/Export/Tests/mixed.mjs')
+      : filingCase.startsWith('writable-') ? await import('../../PDF/Export/Tests/writable.mjs')
       : filingCase.startsWith('export') ? await import('../../PDF/Export/Tests/primary.mjs')
       : filingCase.startsWith('schedule-') ? await import('../../Thumbnails/Tests/viewport.mjs')
       : filingCase.startsWith('paper') ? await import('../../Paper/Tests/primary.mjs')
