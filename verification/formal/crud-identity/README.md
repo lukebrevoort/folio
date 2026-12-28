@@ -138,3 +138,27 @@ No primary-app or hardware result follows from this model.
 Only this directory is owned by the formal lane. No product APIs, official gate,
 merge settings, real notes or private artifacts change. Main Promotion owns
 the serial merge decision.
+
+## Import extension at main 64001498f88be15ed546bc37cb797dfaf030761d
+
+Run `node verification/formal/crud-identity/import-check.js`.
+Hosted V8: 16 fixed cases passed and five mutants rejected. Both new-notebook
+and chosen-existing-notebook destinations are accepted user intent; current
+PDF/Integration/README.md still specifies new fixed packages. Slot 1 is an explicit
+proposed insertion parameter, not accepted product policy. Owner decisions remain
+for metadata, mixed PDF/ink ownership, destination eligibility and insertion UI.
+
+The independent import oracle covers destination, writer/visit/revision admission,
+save refusal, cancellation/failure then fresh request, atomic visible publication,
+fresh independent IDs, retained handwritten order/content and neighbors, immutable
+source bytes and original sheet index/crop/rotation. Reopen is JSON copying.
+Duplicate/reorder/trash/restore/export are direct abstract fixture transforms that
+check provenance preservation, not product action implementations. Five mutants
+admit stale actions, leak partial publication, swap indices, alter a neighbor or
+replace handwriting. No storage, parser, asynchronous lifecycle, Retry implementation,
+mounted app or native execution is claimed.
+
+The earlier e14 source mapping is historical. Current main integrates writable
+notebook Pages transactions and selected PDF export; broad earlier missing-
+integration statements are not a current audit. Existing-notebook import remains
+absent in the inspected public contract. No exhaustive or shortest-trace claim.

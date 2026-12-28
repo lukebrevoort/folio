@@ -1,0 +1,62 @@
+"use strict";
+// Synthetic acceptance proposals; not product import execution.
+const cp=x=>JSON.parse(JSON.stringify(x));
+const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const seed=()=>({visit:1,revision:0,writes:0,books:{B:["p","q"],C:["z"]},pages:{p:{ink:[1]},q:{ink:[2]},z:{ink:[9]}},source:{bytes:[7,8],sheets:[0,1],geometry:[{crop:[1,2,30,40],rotation:0},{crop:[2,1,40,30],rotation:90}]},trash:{}});
+function request(s,destination){return {destination,visit:s.visit,revision:s.revision,writer:"B",slot:1,ids:["i0","i1"],source:cp(s.source)};}
+function publish(s,a,m=""){
+ const n=cp(s),d=a.destination;
+ if((a.visit!==s.visit||a.revision!==s.revision||a.writer!=="B")&&m!=="stale")return n;
+ if(a.cancel||a.fail||a.saveRefused){if(m==="partial"){n.pages.leak={ink:[]};}return n;}
+ if(!d||!["new","existing"].includes(d.kind)||d.kind==="existing"&&!s.books[d.book])return n;
+ if(new Set(a.ids).size!==2||a.ids.some(id=>s.pages[id]||s.trash[id]))return n;
+ const book=d.kind==="new"?d.book:d.book;
+ if(d.kind==="new"&&s.books[book])return n;
+ const order=d.kind==="new"?[]:cp(s.books[book]);
+ if(d.kind==="existing"&&(!Number.isInteger(a.slot)||a.slot<1||a.slot>order.length))return n;
+ const records=a.ids.map((id,i)=>[id,{ink:[],source:cp(a.source.bytes),geometry:cp(a.source.geometry[i]),sheet:m==="sheet"?1-i:a.source.sheets[i]}]);
+ for(const [id,p] of records)n.pages[id]=p;
+ order.splice(d.kind==="new"?0:a.slot,0,...a.ids);
+ n.books[book]=order;n.visit++;n.revision++;n.writes++;
+ if(m==="neighbor")n.pages.z.ink=[];
+ if(m==="replace")n.pages.p.ink=[];
+ return n;
+}
+function run(m=""){
+ const failures=[];let count=0;
+ function test(name,f){count++;try{f();}catch(e){failures.push(name+": "+e.message);}}
+ const ok=(v,x)=>{if(!v)throw Error(x);};
+ for(const destination of [{kind:"new",book:"N"},{kind:"existing",book:"B"}]){
+ test(destination.kind+" accepts explicit target and retains neighbors",()=>{
+ const s=seed(),a=request(s,destination),n=publish(s,a,m);
+ ok(n.writes===1&&eq(n.pages.p,s.pages.p)&&eq(n.pages.q,s.pages.q)&&eq(n.pages.z,s.pages.z),"atomic content");
+ ok(eq(n.books.C,s.books.C)&&eq(n.books[destination.book],destination.kind==="new"?["i0","i1"]:["p","i0","i1","q"]),"target order");
+ ok(eq(n.pages.i0.source,[7,8])&&n.pages.i0.sheet===0&&n.pages.i1.sheet===1&&eq(n.pages.i1.geometry,a.source.geometry[1]),"provenance");
+ a.source.bytes[0]=99;ok(n.pages.i0.source[0]===7,"immutable capture");
+ n.pages.i0.ink.push(5);ok(n.pages.i1.ink.length===0,"independent identities");
+ });
+ for(const flag of ["cancel","fail","saveRefused"])test(destination.kind+" "+flag+" then fresh request",()=>{
+ const s=seed(),a=request(s,destination);
+ ok(eq(publish(s,{...a,[flag]:true},m),s),"partial publication");
+ ok(publish(s,request(s,destination),m).writes===1,"fresh refused");
+ });
+ for(const delta of [{visit:0},{revision:9},{writer:"C"}])test(destination.kind+" stale "+JSON.stringify(delta),()=>{
+ const s=seed();ok(eq(publish(s,{...request(s,destination),...delta},m),s),"stale admitted");
+ });
+ }
+ test("invalid destination and reused IDs",()=>{const s=seed();for(const destination of [null,{kind:"existing",book:"absent"},{kind:"new",book:"B"}])ok(eq(publish(s,request(s,destination),m),s),"destination");ok(eq(publish(s,{...request(s,{kind:"new",book:"N"}),ids:["p","i1"]},m),s),"reused ID");});
+ test("reopen and provenance through abstract organize/export",()=>{
+ let s=publish(seed(),request(seed(),{kind:"existing",book:"B"}),m);
+ const original=cp(s.pages.i0);s=cp(s);s.visit++;
+ s.pages.copy=cp(s.pages.i0);s.books.B=["p","q","i1","copy","i0"];
+ s.trash.i0=s.pages.i0;delete s.pages.i0;s.books.B.pop();
+ const exported=s.books.B.filter(id=>["copy","i1"].includes(id)).map(id=>cp(s.pages[id]));
+ ok(exported[0].sheet===1&&eq(exported[1],original),"export provenance");
+ s.pages.i0=s.trash.i0;delete s.trash.i0;s.books.B.push("i0");
+ ok(eq(s.pages.i0,original)&&eq(s.pages.p,{ink:[1]})&&eq(s.pages.z,{ink:[9]}),"reopen/restore");
+ });
+ return {count,failures};
+}
+const good=run();if(good.failures.length)throw Error(JSON.stringify(good));
+const mutants={};for(const m of ["stale","partial","sheet","neighbor","replace"]){const r=run(m);if(!r.failures.length)throw Error("surviving "+m);mutants[m]=r.failures;}
+console.log(JSON.stringify({positive:good.count,mutants},null,2));

@@ -25,15 +25,15 @@ extension PDFExport {
     private static func render(_ copy: Snapshot, at url: URL) async throws {
         guard let provider = CGDataProvider(data: copy.source as CFData),
               let source = CGPDFDocument(provider), !source.isEncrypted,
-              source.numberOfPages == copy.sheets.count,
+              source.numberOfPages == copy.sourcePageCount,
               let pdf = CGContext(url as CFURL, mediaBox: nil, nil)
         else { throw PDFImportError.unavailable }
         defer { pdf.closePDF() }
 
-        for (index, sheet) in copy.sheets.enumerated() {
+        for sheet in copy.sheets {
             try Task.checkCancellation()
             try autoreleasepool {
-                guard let page = source.page(at: index + 1) else { throw PDFImportError.mismatch }
+                guard let page = source.page(at: sheet.sourceIndex + 1) else { throw PDFImportError.mismatch }
                 var box = CGRect(origin: .zero, size: sheet.size)
                 pdf.beginPage(mediaBox: &box)
                 defer { pdf.endPage() }

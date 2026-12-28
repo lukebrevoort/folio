@@ -20,6 +20,18 @@ final class ThumbnailBook {
         pdf = nil
     }
 
+    // Library-created books use a registered UUID, independent of the first
+    // page. Require the committed visit and its matching directory together.
+    init?(registered: OriginalPageTurns, source: NotebookRoutes.Page, paper: CGSize) {
+        guard registered.savedPage == source, registered.originalID == source.book,
+              registered.writer.paperDirectory.lastPathComponent == source.book.uuidString else { return nil }
+        id = source.book
+        writer = registered.writer
+        session = source.session
+        self.paper = paper
+        pdf = nil
+    }
+
     // Only the receipt-validated, already-open import. Never reopen or bind a canvas.
     init(imported: PDFNotebook) {
         id = imported.package

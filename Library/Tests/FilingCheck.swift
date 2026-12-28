@@ -6,6 +6,116 @@ import Foundation
 /// Further edits deliberately exercise only the separate metadata model.
 @main @MainActor
 private struct FilingCheck {
+    // One fresh ordinary notebook with no imported PDF or filed books.
+    static func checkFolders() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("folders-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let file = root.appendingPathComponent("folio-library-layout.plist")
+        let catalog = try await PDFLibrary(root: root, blank: Data(), reader: testReader,
+                                           decode: { _ in }, prepare: { PDFUnderlay($0) })
+        let nav = try WriterNavigation(writer: catalog.ordinary.writer, catalog: catalog,
+                                       settled: { true }, decode: { _ in })
+        guard case let .page(source)? = nav.committedLocation,
+              await nav.routes.returnToLibrary(from: source) == .selected,
+              case let .library(first)? = nav.committedLocation else { fatalError("Expected Library") }
+        let packet = ["op": "fileNotebook", "visit": first.visit.uuidString, "folder": "",
+                      "title": "Studio", "destination": "createFolder"]
+        for key in packet.keys {
+            precondition(FilingVisit.Request(packet.filter { $0.key != key }) == nil)
+        }
+        for (key, value) in [("book", source.book.uuidString), ("page", source.pageID.uuidString),
+                             ("value", ""), ("folder", source.book.uuidString), ("title", ""),
+                             ("visit", "old"), ("op", "openNotebook"), ("destination", "renameFolder"),
+                             ("destination", "new")] {
+            precondition(FilingVisit.Request(packet.merging([key: value]) { _, v in v }) == nil)
+        }
+        var mixed: [String: Any] = packet
+        mixed["title"] = 12
+        precondition(FilingVisit.Request(mixed) == nil)
+        let create = FilingVisit.Request(packet)!
+        var calls = 0
+        let blocked = nav.fileNotebook(create) { calls += 1; return calls == 1 }
+        precondition(blocked == nil && calls == 2 && nav.filingVisit == first.visit)
+        precondition(!FileManager.default.fileExists(atPath: file.path))
+        guard let visit = nav.fileNotebook(create, admitted: { true }),
+              case let .library(second)? = nav.committedLocation,
+              let folder = second.items.first(where: { $0.kind == .folder }) else { fatalError("Missing folder") }
+        precondition(second.visit == visit && visit != first.visit && folder.title == "Studio")
+        precondition(folder.parentID == nil && folder.pageIDs.isEmpty && second.items.count == first.items.count + 1)
+        precondition(nav.fileNotebook(create) { true } == nil && nav.filingVisit == visit)
+        var rename = ["op": "fileNotebook", "visit": visit.uuidString, "folder": folder.id.uuidString,
+                      "title": "Sketches", "destination": "renameFolder"]
+        let edit = FilingVisit.Request(rename)!
+        rename["folder"] = "invalid"
+        precondition(FilingVisit.Request(rename) == nil)
+        rename["folder"] = source.book.uuidString
+        let bytes = try Data(contentsOf: file)
+        precondition(nav.fileNotebook(FilingVisit.Request(rename)!) { true } == nil)
+        precondition(nav.filingVisit == visit && (try? Data(contentsOf: file)) == bytes)
+        guard let fresh = nav.fileNotebook(edit, admitted: { true }),
+              case let .library(last)? = nav.committedLocation else { fatalError("Missing renamed folder") }
+        precondition(fresh != visit && last.visit == fresh && nav.fileNotebook(edit) { true } == nil)
+        precondition(last.items.first?.id == folder.id && last.items.first?.title == "Sketches")
+        precondition(last.items.filter { $0.kind == .notebook } == first.items)
+        precondition(last.recent == first.recent && last.positions == first.positions)
+        let reloaded = try NotebookOrganization(root: root).read(catalog.shelf(visit: fresh))
+        precondition(reloaded.shelf == last)
+        var blank = packet
+        blank["destination"] = "createNotebook"
+        blank["visit"] = fresh.uuidString
+        blank["folder"] = folder.id.uuidString
+        precondition(FilingVisit.Request(blank) == nil)
+        blank["folder"] = ""
+        let add = FilingVisit.Request(blank)!
+        var admissions = 0
+        let denied = await nav.applyFiling(add) { admissions += 1; return admissions == 1 }
+        precondition(denied == nil && admissions > 1 && nav.committedLocation == .library(last))
+        guard let next = await nav.applyFiling(add, admitted: { true }), next != fresh,
+              case let .library(created)? = nav.committedLocation,
+              let book = created.items.first(where: { $0.title == "Studio" }) else {
+            fatalError("Missing blank notebook")
+        }
+        precondition(book.pageIDs.count == 1 && book.id != source.book && created.recent == last.recent)
+        let replay = await nav.applyFiling(add) { true }
+        blank["visit"] = next.uuidString
+        blank["title"] = " studio "
+        let duplicate = await nav.applyFiling(FilingVisit.Request(blank)!) { true }
+        precondition(replay == nil && duplicate == nil && nav.committedLocation == .library(created))
+        precondition(catalog.current.savedPage == source && catalog.shelf(visit: next).items.count == 2)
+        let beforeTrash = try Data(contentsOf: file)
+        let remove = FilingVisit.Request.trash(.init(visit: next, id: book.id, title: book.title, action: .trashNotebook))
+        let wrong = FilingVisit.Request.trash(.init(visit: next, id: book.id, title: book.title, action: .trashFolder))
+        precondition(nav.fileNotebook(wrong) { true } == nil)
+        var checks = 0
+        let veto = nav.fileNotebook(remove) { checks += 1; return checks == 1 }
+        precondition(veto == nil && checks == 2 && nav.filingVisit == next)
+        precondition((try? Data(contentsOf: file)) == beforeTrash)
+        guard let deleted = nav.fileNotebook(remove, admitted: { true }),
+              case let .library(hidden)? = nav.committedLocation else { fatalError("Missing Trash") }
+        let item = hidden.items.first { $0.id == book.id }!
+        precondition(item.kind == .trashedNotebook && item.pageIDs.isEmpty)
+        precondition(!hidden.allows(folder: nil, book: book.id, page: book.pageIDs[0]))
+        precondition(hidden.recent == source.book && hidden.positions == last.positions)
+        precondition(nav.fileNotebook(remove) { true } == nil)
+        let restore = FilingVisit.Request.trash(.init(visit: deleted, id: book.id, title: book.title, action: .restoreNotebook))
+        let savedTrash = try Data(contentsOf: file)
+        var dict = try PropertyListSerialization.propertyList(from: savedTrash, format: nil) as! [String: Any]
+        precondition(dict["version"] as? Int == 2)
+        dict["trash"] = [book.id.uuidString, book.id.uuidString.lowercased()]
+        let damaged = try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
+        try damaged.write(to: file, options: .atomic)
+        precondition(nav.fileNotebook(restore) { true } == nil)
+        precondition((try? Data(contentsOf: file)) == damaged)
+        try savedTrash.write(to: file, options: .atomic)
+        guard let restored = nav.fileNotebook(restore, admitted: { true }),
+              case let .library(recovered)? = nav.committedLocation else { fatalError("Missing restored notebook") }
+        precondition(restored != deleted && recovered.items == created.items && recovered.positions == created.positions)
+        precondition(recovered.recent == created.recent && nav.fileNotebook(restore) { true } == nil)
+        print("PASS Trash owner loss, wrong kind, hidden open, replay, damaged metadata refusal and exact restoration")
+        print("PASS blank root only, ownership loss, retry, stale replay, name collision and preserved Continue")
+        print("PASS strict folder packets, owner loss, Retry, replay, empty folder identity and reopened projection")
+    }
+
     static func main() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         precondition(FileManager.default.fileExists(atPath: root.appendingPathComponent(".synthetic-test").path))
@@ -48,8 +158,9 @@ private struct FilingCheck {
             let bytes = try? Data(contentsOf: file)
             if let request = FilingVisit.Request(rawRequest) {
                 if (try? owner.filing(request, admitted: admission)) != nil { fatalError("Unexpected owner edit") }
-                if request.page == view.shelf.positions.first(where: { $0.notebookID == request.edit.book })?.pageID,
-                   (try? storage.apply(request.edit, to: view) { catalog.shelf(visit: view.shelf.visit) }) != nil {
+                guard case let .notebook(edit, page) = request else { fatalError("Expected notebook packet") }
+                if page == view.shelf.positions.first(where: { $0.notebookID == edit.book })?.pageID,
+                   (try? storage.apply(edit, to: view) { catalog.shelf(visit: view.shelf.visit) }) != nil {
                     fatalError("Accepted invalid filing")
                 }
             }
@@ -57,8 +168,8 @@ private struct FilingCheck {
         }
         func fileBook(_ packet: [String: String]) throws {
             let held = view.shelf
-            let request = FilingVisit.Request(packet)!
-            let next = try storage.apply(request.edit, to: view) { catalog.shelf(visit: held.visit) }
+            guard case let .notebook(edit, _)? = FilingVisit.Request(packet) else { fatalError("Expected notebook") }
+            let next = try storage.apply(edit, to: view) { catalog.shelf(visit: held.visit) }
             precondition(next.shelf.visit != held.visit && next.shelf.positions == raw.positions)
             precondition(next.shelf.recent == raw.recent && catalog.shelf(visit: raw.visit) == raw)
             for item in raw.items {
@@ -71,6 +182,7 @@ private struct FilingCheck {
             view.shelf.items.first(where: { $0.kind == .folder && $0.title == name })!.id
         }
         if CommandLine.arguments[2] == "seed" {
+            try await checkFolders()
             precondition(raw == view.shelf && !FileManager.default.fileExists(atPath: file.path))
             let otherRoot = FileManager.default.temporaryDirectory.appendingPathComponent("unrelated-\(UUID())")
             try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: false)

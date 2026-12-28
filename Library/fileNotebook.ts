@@ -7,13 +7,25 @@ export async function fileNotebook(
   args: readonly string[], _store: unknown, _storage: unknown, native?: NativeModule | null,
 ): Promise<Result<'write'>> {
   const [visit, book, page, folder, title, destination, value] = args;
-  const refused = {ok: false, error: 'Couldn’t file this notebook. Check the name and folder.'};
+  const folderEdit = destination === 'createFolder' || destination === 'renameFolder';
+  const trash = destination === 'trashNotebook' || destination === 'trashFolder';
+  const restore = destination === 'restoreNotebook' || destination === 'restoreFolder';
+  const standalone = trash || restore || folderEdit || destination === 'createNotebook';
+  const refused = {ok: false, error: trash ? 'Couldn’t move this item to Trash.' :
+    restore ? 'Couldn’t restore this item. Check the name and folder.' :
+    destination === 'createNotebook' ?
+    'Couldn’t create this notebook. Check the name and try again.' : folderEdit ? 'Couldn’t save this folder. Check the name and try again.' : 'Couldn’t file this notebook. Check the name and folder.'};
   if (!native?.available || args.length !== 7 || !args.every(v => typeof v === 'string') ||
-      !uuid(visit) || !uuid(book) || !uuid(page) || (folder !== '' && !uuid(folder)) ||
-      !title.trim() || !(destination === 'root' && value === '' ||
+      !uuid(visit) || !title.trim()) return refused;
+  if (standalone) {
+    if (book !== '' || page !== '' || value !== '' ||
+        (trash || restore || destination === 'renameFolder' ? !uuid(folder) : folder !== '')) return refused;
+  } else if (!uuid(book) || !uuid(page) || (folder !== '' && !uuid(folder)) ||
+      !(destination === 'root' && value === '' ||
         destination === 'folder' && uuid(value) || destination === 'new' && value.trim())) return refused;
 
-  const request = {op: 'fileNotebook', visit, book, page, folder, title, destination, value};
+  const request = standalone ? {op: 'fileNotebook', visit, folder, title, destination} :
+    {op: 'fileNotebook', visit, book, page, folder, title, destination, value};
   try {
     const reply = await native.later({...request});
     if (reply.ok === false) return refused;
