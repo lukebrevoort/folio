@@ -79,3 +79,24 @@ test('new root notebook carries only the title, visit and explicit root identity
     ok:false,error:'Couldn’t create this notebook. Check the name and try again.'
   });
 });
+
+test('Trash and Restore bind the Library visit, operation, exact item ID and title', async()=>{
+  for(const destination of ['trashNotebook','trashFolder','restoreNotebook','restoreFolder']) {
+    const id=destination.endsWith('Folder') ? folder : book;
+    const fields=[visit,'','',id,'Field notes',destination,''];
+    const sent=[];
+    expect(await send(fields,r=>{sent.push(r);return accepted(r)})).toEqual({ok:true,error:''});
+    expect(sent).toEqual([{op:'fileNotebook',visit,folder:id,title:'Field notes',destination}]);
+    let calls=0;
+    for(const bad of [fields.with(0,'bad'),fields.with(1,book),fields.with(2,page),fields.with(3,''),
+      fields.with(3,'bad'),fields.with(4,' '),fields.with(5,'delete'),fields.with(6,'x'),[...fields,'']]) {
+      expect((await send(bad,r=>{calls++;return accepted(r)})).ok).toBe(false);
+    }
+    expect(calls).toBe(0);
+    for(const reply of [
+      r=>accepted({...r,folder:page}),r=>accepted({...r,destination:'renameFolder'}),
+      r=>accepted({...r,visit:nextVisit}),r=>accepted({...r,title:'Other'}),r=>accepted({...r,book}),
+      r=>({...accepted(r),nextVisit:visit}),()=>({ok:false}),()=>{throw Error('lost reply')}
+    ]) expect((await send(fields,reply)).ok).toBe(false);
+  }
+});

@@ -4,7 +4,7 @@ import Foundation
 /// The keys match the existing catalog state. A title never selects a notebook.
 struct SavedShelf: Codable, Equatable {
     struct Item: Codable, Equatable {
-        enum Kind: String, Codable { case notebook, folder }
+        enum Kind: String, Codable { case notebook, folder, trashedNotebook, trashedFolder }
         let id: UUID
         let parentID: UUID?
         let title: String

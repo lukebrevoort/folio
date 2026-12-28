@@ -9,6 +9,161 @@ export async function exercise(mode, host) {
   const layout = join(out,'store','folio-library-layout.plist');
   const sidecar = () => existsSync(layout) ? readFileSync(layout) : null;
   const priorLayout = sidecar();
+  if (mode === 'trash' || mode === 'trash-cold') {
+    const current = async () => (await state()).shelf;
+    const row = (s,id) => s.items.find(item=>item.id===id);
+    const packet = (s,id,destination) => ({
+      op:'fileNotebook',visit:s.visit,folder:id,title:row(s,id).title,destination
+    });
+    const archives = () => Object.fromEntries(Object.entries(inventory()).filter(([p])=>p.endsWith('.folio-page')));
+    const drawing = async (book,active,value) => {
+      const writer = await mounted();
+      assert.deepEqual([writer.book,writer.active,writer.revision],[book,active,'1']);
+      assert.deepEqual(await send({fixture:'inspect'}),{drawing:[value],input:true});
+    };
+    const refused = async (s,command) => {
+      const before = inventory(), metadata = sidecar();
+      assert.equal((await send(command)).ok,false);
+      assert.deepEqual(await current(),s);
+      assert.deepEqual(sidecar(),metadata);
+      assert.deepEqual(inventory(),before);
+    };
+    const protectedRow = async (s,id,destination) => {
+      await get('library-open-'+id).waitFor();
+      assert.equal(await get('library-trash-'+id).count(),0);
+      await refused(s,packet(s,id,destination));
+    };
+    const action = async (s,id,destination) => {
+      const trash = destination.startsWith('trash');
+      const before = inventory(), start = requests.length;
+      if (trash) {
+        await get('library-trash-'+id).click();
+        await get('trash-confirm').click();
+        await get('trash-confirmation').waitFor({state:'detached'});
+      } else {
+        await get('library-restore-'+id).click();
+        await get('trashed-row-'+id).waitFor({state:'detached'});
+      }
+      assert.deepEqual(requests.slice(start).filter(r=>r.op==='fileNotebook'),[packet(s,id,destination)]);
+      const next = await current();
+      assert.notEqual(next.visit,s.visit);
+      assert.equal(next.recent,s.recent);
+      const item = row(next,id);
+      assert.equal(item.title,row(s,id).title);
+      assert.equal(item.parentID,row(s,id).parentID);
+      assert.equal(item.kind,trash ? 'trashed'+destination.slice(5) : destination.slice(7).toLowerCase());
+      if (trash) assert.deepEqual(item.pageIDs,[]);
+      assert.deepEqual(inventory(),before);
+      return next;
+    };
+    const screenshots = async name => {
+      await capture('trash-'+name);
+      await page.setViewportSize({width:1024,height:768});
+      await page.emulateMedia({colorScheme:'light'});
+    };
+    if (mode === 'trash-cold') {
+      const {original,book,one,folder,empty,files,visit} = JSON.parse(readFileSync(record));
+      await drawing(original.book,original.page,17);
+      let s = await shelf();
+      assert.notEqual(s.visit,visit);
+      assert.equal(s.recent,original.book);
+      assert.deepEqual(archives(),files);
+      assert.deepEqual(sidecar(),priorLayout);
+      assert.equal(row(s,book).kind,'trashedNotebook');
+      assert.equal(row(s,book).parentID,folder);
+      assert.deepEqual(row(s,book).pageIDs,[]);
+      assert.equal(row(s,empty).kind,'trashedFolder');
+      await protectedRow(s,folder,'trashFolder');
+      s = await action(s,empty,'restoreFolder');
+      await get('library-open-'+empty).click();
+      await get('library-empty').waitFor();
+      await get('library-back').click();
+      s = await action(s,book,'restoreNotebook');
+      assert.deepEqual(row(s,book).pageIDs,[one]);
+      assert.equal(row(s,book).parentID,folder);
+      assert.equal(s.positions.find(p=>p.notebookID===book).pageID,one);
+      assert.equal(await get('library-trash').count(),0);
+      await get('library-open-'+folder).click();
+      await get('library-open-'+book).waitFor();
+      await screenshots('restored');
+      await get('library-open-'+book).click();
+      await drawing(book,one,42);
+      assert.deepEqual(archives(),files);
+      console.log('PASS cold protected Continue, restored empty folder and nested notebook, same mark and archive bytes');
+      return;
+    }
+
+    const first = await mounted(), original = {book:first.book,page:first.active};
+    assert((await send({fixture:'stroke',value:17,x:39,y:49})).ok);
+    await drawing(first.book,first.active,17);
+    await shelf();
+    await get('notebook-action').click();
+    await get('notebook-name').fill('Field sketches');
+    await get('notebook-save').click();
+    await get('notebook-action').waitFor();
+    const created = (await current()).items.find(i=>i.title==='Field sketches');
+    const book = created.id, [one] = created.pageIDs;
+    await get('library-open-'+book).click();
+    await mounted();
+    assert((await send({fixture:'stroke',value:42,x:71,y:92})).ok);
+    await drawing(book,one,42);
+    let s = await shelf();
+    assert.equal(s.recent,book);
+    await protectedRow(s,book,'trashNotebook');
+    await get('library-open-'+first.book).click();
+    await drawing(first.book,first.active,17);
+    s = await shelf();
+    assert.equal(s.recent,first.book);
+    const files = archives();
+    assert.equal(Object.keys(files).length,2);
+    await get('library-edit-'+book).click();
+    await get('library-to-new').click();
+    await get('library-edit-folder').fill('Studio');
+    await get('library-edit-save').click();
+    await get('library-edit-title').waitFor({state:'detached'});
+    s = await current();
+    const folder = row(s,book).parentID;
+    assert.equal(row(s,folder).title,'Studio');
+    await protectedRow(s,folder,'trashFolder');
+    await get('library-open-'+folder).click();
+    const before = inventory(), metadata = sidecar();
+    await get('library-trash-'+book).click();
+    await get('trash-confirmation').waitFor();
+    assert(await get('trash-cancel').evaluate(e=>e===document.activeElement));
+    await screenshots('confirm');
+    await get('trash-cancel').click();
+    await get('library-open-'+book).waitFor();
+    assert.deepEqual(await current(),s);
+    assert.deepEqual(inventory(),before);
+    assert.deepEqual(sidecar(),metadata);
+    const stale = packet(s,book,'trashNotebook');
+    const open = {op:'openNotebook',book,page:one,folder,visit:s.visit,revision:'',source:''};
+    s = await action(s,book,'trashNotebook');
+    await get('library-empty').waitFor();
+    assert.equal(await get('library-open-'+book).count(),0);
+    await refused(s,stale);
+    await refused(s,open);
+    await refused(s,{...open,visit:s.visit});
+    await get('library-back').click();
+    await protectedRow(s,folder,'trashFolder');
+    await get('folder-action').click();
+    await get('folder-name').fill('Spare');
+    await get('folder-save').click();
+    await get('folder-action').waitFor();
+    s = await current();
+    const empty = s.items.find(i=>i.title==='Spare').id;
+    s = await action(s,empty,'trashFolder');
+    await get('trashed-row-'+book).waitFor();
+    await get('trashed-row-'+empty).waitFor();
+    assert.equal(s.recent,first.book);
+    assert.deepEqual(archives(),files);
+    assert.equal(await get('library-trash-count').innerText(),'2');
+    await get('library-trash').scrollIntoViewIfNeeded();
+    await screenshots('root');
+    writeFileSync(record,JSON.stringify({original,book,one,folder,empty,files,visit:s.visit}),{flag:'wx'});
+    console.log('PASS protected recent and occupied folders, cancellation, stale replay, denied opens and two Trash rows');
+    return;
+  }
   if (mode === 'notebooks' || mode === 'notebooks-cold') {
     const title = 'Field sketches';
     const screenshots = async label => {

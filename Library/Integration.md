@@ -89,3 +89,24 @@ a folder change during PDF loading and an unreadable layout. The latter
 must preserve the damaged bytes and still allow original root access.
 Run the existing navigation and PDF regressions as well. These checks
 cannot qualify native Files, touch, keyboard or PencilKit rendering.
+
+## Recoverable Library Trash
+
+From the Library, open another book before moving the current notebook to
+Trash. Confirm the move, or cancel to leave the shelf unchanged. Empty folders
+are eligible only when no placement still references them, including a book
+awaiting restoration. Restore from the root Library to the original folder.
+There is no purge or recursive delete.
+
+The five-field filing request carries the displayed visit, item UUID in the
+existing folder slot, title and typed action. A rename, lost writer admission
+or stale generation invalidates the request. Trashed items reserve their names
+within their original parent and kind for filing edits. They have no openable
+page or position in the projected shelf. The backing catalog and ink remain
+unchanged. The layout stores the UUID set in version 2 while Trash is nonempty
+and returns to version 1 when the last item is restored. Previous readers
+treat version 2 as unavailable metadata and can show the underlying notebooks
+under their original names. Trash is recoverable organization, not erasure.
+
+Run `bash Library/Tests/run.sh --trash` for the mounted synthetic lifecycle
+and `bash Library/Tests/run.sh --filing` for the owner and metadata controls.

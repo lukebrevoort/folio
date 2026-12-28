@@ -82,6 +82,36 @@ private struct FilingCheck {
         let duplicate = await nav.applyFiling(FilingVisit.Request(blank)!) { true }
         precondition(replay == nil && duplicate == nil && nav.committedLocation == .library(created))
         precondition(catalog.current.savedPage == source && catalog.shelf(visit: next).items.count == 2)
+        let beforeTrash = try Data(contentsOf: file)
+        let remove = FilingVisit.Request.trash(.init(visit: next, id: book.id, title: book.title, action: .trashNotebook))
+        let wrong = FilingVisit.Request.trash(.init(visit: next, id: book.id, title: book.title, action: .trashFolder))
+        precondition(nav.fileNotebook(wrong) { true } == nil)
+        var checks = 0
+        let veto = nav.fileNotebook(remove) { checks += 1; return checks == 1 }
+        precondition(veto == nil && checks == 2 && nav.filingVisit == next)
+        precondition((try? Data(contentsOf: file)) == beforeTrash)
+        guard let deleted = nav.fileNotebook(remove, admitted: { true }),
+              case let .library(hidden)? = nav.committedLocation else { fatalError("Missing Trash") }
+        let item = hidden.items.first { $0.id == book.id }!
+        precondition(item.kind == .trashedNotebook && item.pageIDs.isEmpty)
+        precondition(!hidden.allows(folder: nil, book: book.id, page: book.pageIDs[0]))
+        precondition(hidden.recent == source.book && hidden.positions == last.positions)
+        precondition(nav.fileNotebook(remove) { true } == nil)
+        let restore = FilingVisit.Request.trash(.init(visit: deleted, id: book.id, title: book.title, action: .restoreNotebook))
+        let savedTrash = try Data(contentsOf: file)
+        var dict = try PropertyListSerialization.propertyList(from: savedTrash, format: nil) as! [String: Any]
+        precondition(dict["version"] as? Int == 2)
+        dict["trash"] = [book.id.uuidString, book.id.uuidString.lowercased()]
+        let damaged = try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
+        try damaged.write(to: file, options: .atomic)
+        precondition(nav.fileNotebook(restore) { true } == nil)
+        precondition((try? Data(contentsOf: file)) == damaged)
+        try savedTrash.write(to: file, options: .atomic)
+        guard let restored = nav.fileNotebook(restore, admitted: { true }),
+              case let .library(recovered)? = nav.committedLocation else { fatalError("Missing restored notebook") }
+        precondition(restored != deleted && recovered.items == created.items && recovered.positions == created.positions)
+        precondition(recovered.recent == created.recent && nav.fileNotebook(restore) { true } == nil)
+        print("PASS Trash owner loss, wrong kind, hidden open, replay, damaged metadata refusal and exact restoration")
         print("PASS blank root only, ownership loss, retry, stale replay, name collision and preserved Continue")
         print("PASS strict folder packets, owner loss, Retry, replay, empty folder identity and reopened projection")
     }
