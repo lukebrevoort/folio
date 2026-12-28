@@ -191,7 +191,7 @@ final class WriterNavigation: NotebookRouteOwner {
         state["book"] = book.uuidString
         state["visit"] = (library?.shelf.visit ?? writer.paperSession).uuidString
         state["revision"] = writer.active.flatMap { writer.pages.snapshot(for: $0) }.map { String($0.revision) } ?? ""
-        state["shelf"] = library?.shelf.payload ?? ["visit": "", "items": [], "positions": [], "recent": NSNull()]
+        state["shelf"] = library?.shelf.payload ?? ["visit": "", "items": [], "positions": [], "recent": NSNull(), "recoveryBook": NSNull()]
         if catalog?.needsLibrary == true {
             state["error"] = "The last notebook couldn’t be opened. Choose another notebook."
         }
