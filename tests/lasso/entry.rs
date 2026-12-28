@@ -107,7 +107,8 @@ impl Transport {
         let mut values = vec![record(frame, &[
             "ticket", "count", "canPaste", "left", "top", "right", "bottom",
         ])];
-        for name in ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing", "exportTicket", "swipeAvailable", "fixedPages"] {
+        for name in ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing", "exportTicket", "swipeAvailable", "fixedPages",
+                     "pageTicket", "pageSelecting", "pageRecovery", "selectedPages", "pageTrash"] {
             values.push(field(&reply[name]));
         }
         values.push(record(&reply["paperArea"], &["left", "top", "width", "height"]));
@@ -115,8 +116,8 @@ impl Transport {
             values.push(field(&reply[name]));
         }
         assert_eq!(reply["inLibrary"], false);
-        assert_eq!(reply["shelf"], json!({"visit":"", "items":[], "positions":[], "recent":null}));
-        values.push(Value::record(vec![Value::str(""), Value::list(vec![]), Value::list(vec![]), Value::NONE]));
+        assert_eq!(reply["shelf"], json!({"visit":"", "items":[], "positions":[], "recent":null, "recoveryBook":null}));
+        values.push(Value::record(vec![Value::str(""), Value::list(vec![]), Value::list(vec![]), Value::NONE, Value::NONE]));
         for name in ["book", "visit", "revision", "canvasMounted", "visibleStrokeCount", "error"] {
             values.push(field(&reply[name]));
         }
