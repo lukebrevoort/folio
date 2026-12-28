@@ -20,7 +20,7 @@ struct WriterCommand {
         if op == "openNotebook" {
             guard source.isEmpty, version.isEmpty, folder.isEmpty || UUID(uuidString: folder) != nil else { return nil }
         } else {
-            guard ["returnToLibrary", "openPage", "newPage", "saveTool", "undo", "redo", "retry", "lasso", "fingerInput", "paper", "exportPDF"].contains(op),
+            guard ["returnToLibrary", "openPage", "newPage", "saveTool", "undo", "redo", "retry", "lasso", "fingerInput", "paper", "exportPDF", "organizePages"].contains(op),
                   let id = UUID(uuidString: source), folder.isEmpty, op == "openPage" || id == page,
                   let value = UInt64(version), String(value) == version else { return nil }
         }
@@ -41,11 +41,16 @@ protocol NotebookCatalog: AnyObject {
     var current: OriginalPageTurns { get }
     var fixedPages: Bool { get }
     var needsLibrary: Bool { get }
+    var pageOrderNeedsRecovery: Bool { get }
     func shelf(visit: UUID) -> SavedShelf
     func open(book: UUID, page: UUID, admitted: @MainActor () -> Bool) async throws
     func addPDF(from file: URL, admitted: @MainActor () -> Bool) async throws
     func turn(_ request: NotebookRoutes.Request, admitted: @MainActor () -> Bool)
         async throws -> NotebookRoutes.Acknowledgment
+}
+
+extension NotebookCatalog {
+    var pageOrderNeedsRecovery: Bool { false }
 }
 
 /// One route queue for pages, Library and Continue. The Files picker owns
@@ -100,7 +105,7 @@ final class WriterNavigation: NotebookRouteOwner {
 
     private func makeLibrary(from source: NotebookRoutes.Page) -> Library {
         let visit = UUID()
-        if let binding, let filing = try? FilingVisit(binding, owner: self, source: source, visit: visit) {
+        if catalog?.pageOrderNeedsRecovery != true, let binding, let filing = try? FilingVisit(binding, owner: self, source: source, visit: visit) {
             return Library(shelf: filing.shelf, source: source, filing: filing)
         }
         // A damaged layout must never be reset or used to authorize a folder.
@@ -202,19 +207,24 @@ final class WriterNavigation: NotebookRouteOwner {
             state["ready"] = false
             state["error"] = "Page change could not be confirmed. Reopen Folio before continuing."
         }
+        state["pageRecovery"] = catalog?.pageOrderNeedsRecovery == true
+        if catalog?.pageOrderNeedsRecovery == true {
+            state["ready"] = inLibrary
+            state["error"] = "Page changes need recovery. Check available storage and reopen Folio. If this continues, keep the notebook files intact."
+        }
         return state
     }
 
     /// Check both on admission and when the command reaches the writer queue.
     func accepts(_ command: WriterCommand) -> Bool {
-        guard !picking, !routes.busy, !routes.needsRecovery else { return false }
+        guard catalog?.pageOrderNeedsRecovery != true, !picking, !routes.busy, !routes.needsRecovery else { return false }
         if let library {
             guard command.op == "openNotebook", command.visit == library.shelf.visit,
                   library.source == current.savedPage else { return false }
             return permitsOpen(library, folder: UUID(uuidString: command.folder), book: command.book, page: command.page)
         }
         guard command.op != "openNotebook", command.book == book,
-              (command.op != "newPage" && command.op != "paper") || catalog?.fixedPages != true,
+              (command.op != "newPage" && command.op != "paper" && command.op != "organizePages") || catalog?.fixedPages != true,
               command.op != "exportPDF" || catalog?.fixedPages == true,
               command.visit == writer.paperSession,
               let source = writer.active, command.source == source,
@@ -225,7 +235,7 @@ final class WriterNavigation: NotebookRouteOwner {
     enum ImportResult { case selected, cancelled, refused }
 
     func canImport(visit: UUID) -> Bool {
-        !picking && catalog != nil && !routes.busy && !routes.needsRecovery &&
+        !picking && catalog != nil && catalog?.pageOrderNeedsRecovery != true && !routes.busy && !routes.needsRecovery &&
             library?.shelf.visit == visit && committedLocation != nil
     }
 
@@ -293,6 +303,8 @@ final class WriterNavigation: NotebookRouteOwner {
             library = nil
             return .selected
         case .openPage, .append:
+            // A trash batch can only be restored against its exact remaining order.
+            if case .append = request, current.writer.deleted != nil { return .refused }
             if let catalog, catalog.fixedPages {
                 return try await catalog.turn(request, admitted: admitted)
             }
