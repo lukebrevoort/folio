@@ -216,7 +216,7 @@ final class WriterNavigation: NotebookRouteOwner {
     }
 
     /// Check both on admission and when the command reaches the writer queue.
-    func accepts(_ command: WriterCommand) -> Bool {
+    func accepts(_ command: WriterCommand, writableExportFrom origin: NotebookRoutes.Page? = nil) -> Bool {
         guard catalog?.pageOrderNeedsRecovery != true, !picking, !routes.busy, !routes.needsRecovery else { return false }
         if let library {
             guard command.op == "openNotebook", command.visit == library.shelf.visit,
@@ -225,7 +225,8 @@ final class WriterNavigation: NotebookRouteOwner {
         }
         guard command.op != "openNotebook", command.book == book,
               (command.op != "newPage" && command.op != "paper" && command.op != "organizePages") || catalog?.fixedPages != true,
-              command.op != "exportPDF" || catalog?.fixedPages == true,
+              command.op != "exportPDF" || catalog?.fixedPages == true ||
+                  (catalog?.fixedPages == false && origin != nil && current.savedPage == origin),
               command.visit == writer.paperSession,
               let source = writer.active, command.source == source,
               let live = writer.pages.snapshot(for: source), live.revision == command.revision else { return false }

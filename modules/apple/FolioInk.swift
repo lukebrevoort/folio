@@ -142,6 +142,118 @@ final class FolioInkModule: ExactModule {
     @MainActor private var previews: OrganizerPresentation?
     @MainActor private var sheets: PaperChoices?
 
+    // Writable pages have no immutable PDF source. Use a distinct, one-use
+    // grant tied to the last full writing frame and the exact saved order.
+    private struct NotebookCopy {
+        let ticket = UUID().uuidString
+        let page: NotebookRoutes.Page
+        let size: CGSize
+        let tray: String
+        let edits: [InkPages.Edit?]
+        weak var canvas: PKCanvasView?
+        var choice: PageSelection?
+    }
+    @MainActor private var notebookCopy: NotebookCopy?
+
+    @MainActor
+    private func matches(_ copy: NotebookCopy, _ owner: WriterNavigation, locks: Int) -> Bool {
+        guard !closed, !Task.isCancelled, !lassoBusy, savingPage == nil, inputLocks == locks,
+              !organizerBlocksInput, sheets?.isChoosing != true, !owner.routes.busy,
+              !owner.routes.needsRecovery, navigation === owner, let notebook, let library,
+              !library.fixedPages, owner.writer === notebook, library.current.writer === notebook,
+              owner.committedLocation == .page(copy.page), let canvas = copy.canvas,
+              surface?.organizerCanvas === canvas, surface?.copySize == copy.size,
+              surface?.copyTray == copy.tray else { return false }
+        return copy.edits == copy.page.order.map { notebook.pages.snapshot(for: $0)?.latest }
+    }
+
+    @MainActor
+    private func presentNotebookCopy(_ state: inout [String: Any], _ owner: WriterNavigation) {
+        guard let surface, let size = surface.copySize, let canvas = surface.organizerCanvas,
+              library?.fixedPages == false, case .page(let page)? = owner.committedLocation,
+              page.order.count <= PDFImports.maxPages else {
+            notebookCopy = nil
+            return
+        }
+        if notebookCopy.map({ matches($0, owner, locks: 0) }) != true {
+            let copy = NotebookCopy(page: page, size: size, tray: surface.copyTray,
+                edits: page.order.map { owner.writer.pages.snapshot(for: $0)?.latest }, canvas: canvas)
+            notebookCopy = matches(copy, owner, locks: 0) ? copy : nil
+        }
+        guard let copy = notebookCopy else { return }
+        state["notebookTicket"] = copy.ticket
+        if let choice = copy.choice {
+            state["pdfChoosing"] = true
+            state["pdfSelection"] = choice.selection.map(\.uuidString)
+        }
+    }
+
+    @MainActor
+    private func chooseNotebookCopy(_ fields: [String: String], _ owner: WriterNavigation) -> Bool {
+        guard var copy = notebookCopy, fields.count == 4, fields["ticket"] == copy.ticket,
+              let id = fields["id"], matches(copy, owner, locks: 0),
+              copy.canvas?.isUserInteractionEnabled == true else { return false }
+        switch fields["action"] {
+        case "begin":
+            guard id.isEmpty, copy.choice == nil,
+                  let choice = PageSelection(displayed: copy.page, fixedPages: false) else { return false }
+            copy.choice = choice
+            notebookCopy = copy
+            owner.routes.interrupt()
+        case "select", "deselect":
+            guard let choice = copy.choice, let uuid = UUID(uuidString: id),
+                  choice.selection.contains(uuid) == (fields["action"] == "deselect"),
+                  choice.toggle(uuid) else { return false }
+        case "cancel":
+            guard id.isEmpty, let choice = copy.choice else { return false }
+            choice.cancel()
+            notebookCopy = nil
+        default: return false
+        }
+        return true
+    }
+
+    @MainActor
+    private func exportNotebook(_ packet: [String: Any], reply: ExactReply) {
+        let refused: [String: Any] = ["ok": false, "error": "Couldn’t export this notebook."]
+        guard let copy = notebookCopy, packet["ticket"] as? String == copy.ticket else {
+            return reply.send(refused)
+        }
+        notebookCopy = nil
+        guard let owner = navigation, let writer = notebook, let canvas = copy.canvas,
+              let command = WriterCommand(packet), let fields = packet as? [String: String],
+              let job = PDFExport.Request(packet: packet, ticket: copy.ticket, owner: copy.page),
+              job.pageIDs == copy.choice?.selection,
+              let saved = selected(copy.page.pageID), let drawing = try? decodeDrawing(saved.archive) else {
+            changed()
+            return reply.send(refused)
+        }
+        func admitted(_ locks: Int) -> Bool {
+            matches(copy, owner, locks: locks) && owner.accepts(command, writableExportFrom: copy.page) &&
+                surface?.idleForPageAction == true && canvas.drawing == drawing
+        }
+        guard admitted(0), canvas.isUserInteractionEnabled else {
+            changed()
+            return reply.send(refused)
+        }
+        exporting = job
+        owner.routes.interrupt()
+        // Do not capture, flush or otherwise edit the canvas on export.
+        inputLocks += 1
+        canvas.isUserInteractionEnabled = false
+        enqueue { [self] session in
+            defer { exporting = nil; unlockInput(); changed() }
+            guard (try? session.get()) === writer, admitted(1) else { return reply.send(refused) }
+            do {
+                let copied = try await exports.copies.sendToFiles(job, from: writer, owner: copy.page,
+                                                                  size: copy.size, in: context) { admitted(1) }
+                reply.send(["ok": true, "error": "", "copied": copied, "receipt": fields])
+            } catch {
+                reply.send(refused)
+            }
+        }
+    }
+
     @MainActor private lazy var exports = PDFExportHost()
     @MainActor private var exporting: PDFExport.Request?
 
@@ -159,14 +271,18 @@ final class FolioInkModule: ExactModule {
     fileprivate func retireExport(_ sender: InkSurface?) {
         guard surface === sender else { return }
         pageGrant = nil
+        notebookCopy = nil
+        if let exporting { exports.copies.cancel(exporting) }
         exports.invalidate()
     }
 
     @MainActor
     private func selectPDF(_ packet: [String: Any], reply: ExactReply) {
         guard let fields = packet as? [String: String], let navigation,
-              surface?.idleForPageAction == true, surface?.pdfCanvas?.isUserInteractionEnabled == true,
-              exports.update(fields, on: exportMount(navigation)) else {
+              surface?.idleForPageAction == true,
+              (library?.fixedPages == true
+                ? surface?.pdfCanvas?.isUserInteractionEnabled == true && exports.update(fields, on: exportMount(navigation))
+                : chooseNotebookCopy(fields, navigation)) else {
             changed()
             return reply.send(["ok": false, "error": "Couldn’t select PDF pages."])
         }
@@ -501,12 +617,14 @@ final class FolioInkModule: ExactModule {
         state["selectedPages"] = [String]()
         state["pageSelecting"] = false
         state["pageTrash"] = ""
+        state["notebookTicket"] = ""
         state["exportTicket"] = ""
         state["pdfChoosing"] = false
         state["pdfSelection"] = [String]()
         #if canImport(UIKit) && canImport(PDFKit)
         if library?.pageOrderNeedsRecovery != true {
             presentPages(&state, navigation)
+            presentNotebookCopy(&state, navigation)
         }
         state["thumbnailSession"] = previewStamp()
         state["exportTicket"] = exports.ticket(for: exportMount(navigation)) ?? ""
@@ -605,6 +723,9 @@ final class FolioInkModule: ExactModule {
                 return
             }
             #if canImport(UIKit) && canImport(PDFKit)
+            if notebookCopy?.choice != nil, !["selectPDF", "exportPDF"].contains(request["op"] as? String ?? "") {
+                return reply.send(["ok": false, "error": "Finish selecting pages for export first."])
+            }
             if request["op"] as? String == "organizePages", library?.pageOrderNeedsRecovery != true {
                 organizePages(request, reply: reply)
                 return
@@ -620,7 +741,8 @@ final class FolioInkModule: ExactModule {
                 return
             }
             if request["op"] as? String == "exportPDF" {
-                exportPDF(request, reply: reply)
+                if library?.fixedPages == false { exportNotebook(request, reply: reply) }
+                else { exportPDF(request, reply: reply) }
                 return
             }
             #endif
@@ -1025,6 +1147,16 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var paper: PDFPaper?
     fileprivate private(set) var underlay: NotebookUnderlay?
 
+    // A tray changes the writing area's height. Freeze the visible page size
+    // from before it opened. After a window resize, reopen Pages to remeasure.
+    private var fullPaper: CGSize = .zero
+    private var sheetWindow = ""
+    private(set) var copyTray = ""
+    var copySize: CGSize? {
+        guard !copyTray.isEmpty, fullPaper.width > 0, fullPaper.height > 0 else { return nil }
+        return fullPaper
+    }
+
     var organizerCanvas: PKCanvasView? { canvasMounted ? canvas : nil }
 
     var pdfCanvas: PKCanvasView? { paper?.visible == true && canvasMounted ? canvas : nil }
@@ -1322,6 +1454,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         #if canImport(UIKit) && canImport(PDFKit)
+        if copyTray.isEmpty && !bounds.isEmpty { fullPaper = bounds.size }
         paper?.resize(to: bounds)
         underlay?.frame = bounds
         #endif
@@ -1466,6 +1599,15 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         updateInput()
         sample = props["lassoDrag"]
         #if canImport(UIKit) && canImport(PDFKit)
+        let tray = props["pageTray"] ?? ""
+        let window = props["sheetWindow"] ?? ""
+        if tray != copyTray || window != sheetWindow {
+            if tray.isEmpty { fullPaper = bounds.size }
+            else if window != sheetWindow { fullPaper = .zero }
+            copyTray = tray
+            sheetWindow = window
+            if module.library?.fixedPages == false { module.canvasChanged() }
+        }
         module.measurePages(props, on: self)
         #endif
     }

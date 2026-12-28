@@ -28,13 +28,16 @@ import Foundation
         let size: CGSize
         let matrix: [CGFloat]
         let marks: [Mark]
+        let paper: String?
+        let origin: CGPoint
     }
 
     static func render(_ copy: PDFExport.Snapshot, at url: URL) throws {
         renders += 1
         stage = url.deletingLastPathComponent()
         let layers = try copy.sheets.map {
-            Layer(sourceIndex: $0.sourceIndex, size: $0.size, matrix: $0.sourceTransform, marks: try Marks.read($0.ink))
+            Layer(sourceIndex: $0.sourceIndex, size: $0.size, matrix: $0.sourceTransform,
+                  marks: try Marks.read($0.ink), paper: $0.paper?.rawValue, origin: $0.origin)
         }
         let process = Process(), input = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -54,10 +57,24 @@ import Foundation
 extension PDFExport {
     func sendToFiles(_ request: Request, from book: PDFNotebook, in context: ExactModuleContext,
                      admitted: @MainActor () -> Bool) async throws -> Bool {
+        try await send(request, from: book, reader: testReader, admitted: admitted,
+                       render: { try TestExport.render($0, at: $1) }, present: picker(context))
+    }
+
+    func sendToFiles(_ request: Request, from writer: InkNotebook, owner: NotebookRoutes.Page,
+                     size: CGSize, in context: ExactModuleContext,
+                     admitted: @MainActor () -> Bool) async throws -> Bool {
+        try await send(request, from: writer, owner: owner, size: size, reader: testReader, admitted: admitted,
+                       bounds: { data in
+                           let box = try Marks.read(data).reduce(CGRect.null) { $0.union($1.box) }
+                           return box.isNull ? nil : box
+                       }, render: { try TestExport.render($0, at: $1) }, present: picker(context))
+    }
+
+    private func picker(_ context: ExactModuleContext) -> @MainActor (URL) async throws -> Bool {
         let fm = FileManager.default, root = context.data
         precondition(fm.fileExists(atPath: root.appendingPathComponent(".synthetic-test").path))
-        return try await send(request, from: book, reader: testReader, admitted: admitted,
-                              render: { try TestExport.render($0, at: $1) }) { file in
+        return { file in
             TestExport.offers += 1
             if TestExport.cancel {
                 TestExport.cancel = false

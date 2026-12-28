@@ -56,6 +56,9 @@ final class PDFExport {
     struct Sheet: Sendable {
         let id: UUID
         let sourceIndex: Int
+        /// Writable sheets have no PDF source. The origin includes negative ink extents.
+        let paper: PaperStyle?
+        let origin: CGPoint
         let revision: UInt64
         let ink: Data
         let size: CGSize
@@ -63,8 +66,21 @@ final class PDFExport {
         /// Neither canvas zoom nor a screen origin participates in this map.
         let sourceTransform: [CGFloat]
 
+        fileprivate init(_ saved: StoredPage, paper: PaperStyle, frame: CGRect) {
+            id = saved.id
+            revision = saved.revision
+            ink = saved.ink
+            sourceIndex = -1
+            sourceTransform = []
+            size = frame.size
+            origin = frame.origin
+            self.paper = paper
+        }
+
         fileprivate init(_ page: PDFNotebook.Page, _ saved: InkPages.Snapshot) {
             id = page.id
+            paper = nil
+            origin = .zero
             sourceIndex = page.sourceIndex
             revision = saved.revision
             ink = saved.archive
@@ -172,19 +188,120 @@ final class PDFExport {
         return Snapshot(source: source, sourcePageCount: ids.count, sheets: sheets)
     }
 
-    /// Stage in a unique private directory, never inside the notebook or at the
-    /// user's destination. Present must finish the copy or cancellation before returning.
     func send(_ request: Request, from book: PDFNotebook, reader: PDFReader,
               admitted: @MainActor () -> Bool,
               render: @MainActor (Snapshot, URL) async throws -> Void,
               present: @MainActor (URL) async throws -> Bool) async throws -> Bool {
+        try await deliver(request, reader: reader, capture: { try await capture(request, book, admitted) },
+                          render: render, present: present)
+    }
+
+    // Never infer membership from archive filenames. Deleted sheets can still
+    // exist on disk for Restore, and interrupted copies may also be present.
+    private struct SavedOrder: Decodable {
+        let active, pendingCreation, orderOwner, orderGeneration: UUID?
+        let order: [UUID]
+        let deleted: InkNotebook.Deleted?
+    }
+
+    private func writable(_ request: Request, writer: InkNotebook, owner: NotebookRoutes.Page,
+                          size: CGSize, bounds: @MainActor (Data) throws -> CGRect?,
+                          admitted: @MainActor () -> Bool) async throws -> Snapshot {
+        let ids = request.pageIDs ?? owner.order
+        let selected = Set(ids)
+        let directory = writer.paperDirectory
+        guard owner.valid, request.expectedOrder == owner.order,
+              request.package == owner.book, request.page == owner.pageID,
+              request.visit == owner.session, request.revision == owner.revision,
+              !ids.isEmpty, owner.order.filter(selected.contains) == ids,
+              (1...PDFImports.maxPages).contains(owner.order.count),
+              (1...4096).contains(size.width), (1...4096).contains(size.height),
+              !FileManager.default.fileExists(atPath: directory.appendingPathComponent("source.pdf").path),
+              !FileManager.default.fileExists(atPath: directory.appendingPathComponent("source.plist").path)
+        else { throw PDFImportError.mismatch }
+
+        let generation = writer.orderGeneration
+        let edits = owner.order.map { writer.pages.snapshot(for: $0)?.latest }
+        func check() throws {
+            try Task.checkCancellation()
+            try writer.ensureSaved()
+            guard active === request, admitted(), writer.canChangeOrder,
+                  writer.orderOwner == nil || writer.orderOwner == owner.book,
+                  generation == writer.orderGeneration,
+                  OriginalPageTurns(originalID: owner.book, writer: writer).savedPage == owner,
+                  owner.order.map({ writer.pages.snapshot(for: $0)?.latest }) == edits
+            else { throw PDFImportError.unavailable }
+        }
+        try check()
+        let index = directory.appendingPathComponent("folio-notebook.plist")
+        let data = try await Self.read(index, limit: 1024 * 1024)
+        try check()
+        let disk = try PropertyListDecoder().decode(SavedOrder.self, from: data)
+        guard disk.active == owner.pageID, disk.order == owner.order, disk.pendingCreation == nil,
+              disk.orderOwner == writer.orderOwner, disk.orderGeneration == generation,
+              disk.deleted == writer.deleted else { throw PDFImportError.mismatch }
+
+        var budget = Self.byteLimit
+        var frame = CGRect(origin: .zero, size: size)
+        var rows = [(StoredPage, PaperStyle)]()
+        for id in ids {
+            let file = directory.appendingPathComponent("folio-pages/\(id.uuidString).folio-page")
+            let (page, count) = try await Self.savedPage(file, limit: budget)
+            try check()
+            let verified = try await writer.pages.loadSaved(id)
+            try check()
+            guard page.id == id, page.revision == verified.revision, page.ink == verified.ink
+            else { throw PDFImportError.mismatch }
+            if let saved = writer.pages.snapshot(for: id) {
+                guard !saved.pending, saved.revision == page.revision, saved.archive == page.ink
+                else { throw PDFImportError.mismatch }
+            }
+            budget -= count
+            let location = NotebookRoutes.Page(book: owner.book, pageID: id, session: owner.session,
+                                               order: owner.order, revision: page.revision)
+            rows.append((page, try NotebookPaper.read(location, in: directory)))
+            if let ink = try bounds(page.ink) {
+                guard !ink.isEmpty, [ink.minX, ink.minY, ink.maxX, ink.maxY].allSatisfy(\.isFinite)
+                else { throw PDFImportError.mismatch }
+                frame = frame.union(ink.integral)
+            }
+        }
+        // Freeze one size for the copy. Preserve the writer aspect ratio and
+        // drawing units even for marks made before a change of orientation.
+        let factor = max(frame.width / size.width, frame.height / size.height)
+        frame.size = CGSize(width: ceil(size.width * factor), height: ceil(size.height * factor))
+        guard frame.width <= 4096, frame.height <= 4096 else { throw PDFImportError.limit }
+        guard try await Self.read(index, limit: 1024 * 1024) == data else { throw PDFImportError.mismatch }
+        try check()
+        return Snapshot(source: Data(), sourcePageCount: 0, sheets: rows.map { Sheet($0.0, paper: $0.1, frame: frame) })
+    }
+
+    func send(_ request: Request, from writer: InkNotebook, owner: NotebookRoutes.Page, size: CGSize,
+              reader: PDFReader, admitted: @MainActor () -> Bool,
+              bounds: @MainActor (Data) throws -> CGRect?,
+              render: @MainActor (Snapshot, URL) async throws -> Void,
+              present: @MainActor (URL) async throws -> Bool) async throws -> Bool {
+        try await deliver(request, reader: reader, capture: {
+            try await writable(request, writer: writer, owner: owner, size: size, bounds: bounds, admitted: admitted)
+        }, render: render, present: { file in
+            guard admitted() else { throw PDFImportError.unavailable }
+            return try await present(file)
+        })
+    }
+
+    /// Stage in a unique private directory, never inside the notebook or at the
+    /// user's destination. Present must finish the copy or cancellation before returning.
+    private func deliver(_ request: Request, reader: PDFReader,
+                         capture: @MainActor () async throws -> Snapshot,
+                         render: @MainActor (Snapshot, URL) async throws -> Void,
+                         present: @MainActor (URL) async throws -> Bool) async throws -> Bool {
         guard !request.used else { throw PDFImportError.unavailable }
         // A refused delivery must not spring back to life when another job finishes.
         request.used = true
         guard active == nil else { throw PDFImportError.unavailable }
         active = request
         defer { if active === request { active = nil } }
-        let copy = try await capture(request, book, admitted)
+        let copy = try await capture()
         let files = FileManager.default
         let folder = files.temporaryDirectory.appendingPathComponent("Folio-" + UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

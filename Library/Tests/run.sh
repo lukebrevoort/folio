@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash Library/Tests/run.sh [matched-base-commit | --pages | --trash | --notebooks | --folders | --filing | --thumbnails | --paper | --export | --schedule]
+# Usage: bash Library/Tests/run.sh [matched-base-commit | --writable | --pages | --trash | --notebooks | --folders | --filing | --thumbnails | --paper | --export | --schedule]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${EXACT_ROOT:?Use the clean pinned Exact checkout with the JS compiler}"
@@ -14,6 +14,7 @@ out=$(cd "$out" && pwd -P)
 echo "Disposable Library run $out"
 git rev-parse HEAD HEAD^{tree} > "$out/revision"
 mode=presentation
+if [[ ${1:-} == --writable ]]; then mode=writable; shift; test "$#" = 0; fi
 if [[ ${1:-} == --pages ]]; then mode=pages; shift; test "$#" = 0; fi
 if [[ ${1:-} == --schedule ]]; then mode=schedule; shift; test "$#" = 0; fi
 if [[ ${1:-} == --export ]]; then mode=export; shift; test "$#" = 0; fi
@@ -34,7 +35,7 @@ build() {
     fi
     if grep -q 'folio-thumbnail' "$source/app.json"; then
         cp Navigation/Tests/Linux/module.js "$source/modules/web/ink.js"
-        if [[ "$mode" == pages || "$mode" == schedule || "$mode" == export || "$mode" == paper || "$mode" == thumbnails ]]; then
+        if [[ "$mode" == writable || "$mode" == pages || "$mode" == schedule || "$mode" == export || "$mode" == paper || "$mode" == thumbnails ]]; then
             cp Thumbnails/Tests/module.js "$source/modules/web/previews.js"
             cp Paper/Tests/module.js "$source/modules/web/index.js"
         else
@@ -137,6 +138,14 @@ if [[ "$mode" == schedule ]]; then
     touch "$out/ordinary/store/.synthetic-test"
     node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out/ordinary" "$out/primary/site" '' schedule-paper | tee -a "$out/checks.log"
     (cd "$out"; sha256sum schedule-*.png ordinary/schedule-*.png primary/app.plan checks.log revision > checksums.sha256)
+    exit 0
+fi
+if [[ "$mode" == writable ]]; then
+    for phase in seed selected full reopen; do
+        "${entry[@]}" '' "writable-$phase" | tee -a "$out/checks.log"
+    done
+    python3 -B PDF/Export/Tests/inspect_writable.py "$out" | tee -a "$out/checks.log"
+    (cd "$out"; sha256sum writable-{selected,full}.pdf primary/app.plan checks.log revision > checksums.sha256)
     exit 0
 fi
 if [[ "$mode" == export ]]; then
