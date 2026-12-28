@@ -48,7 +48,7 @@ cp "$root/Navigation/"{NotebookRoutes,OriginalPageTurns,SavedShelf,WriterNavigat
 cp "$root/Viewport/"{PageSwipe,PaperViewport}.swift "$stage/modules/apple/"
 cp "$root/PDF/"{Geometry,Import,PageTurns,Quartz}.swift "$stage/modules/apple/"
 cp "$root/PDF/Library/PDFLibrary.swift" "$stage/modules/apple/"
-cp "$root/PDF/Export/"{PDFExport,AnnotatedPDF,PDFCopyPicker}.swift "$stage/modules/apple/"
+cp "$root/PDF/Export/"{PDFExport,PDFExportHost,SelectedPDFGrant,AnnotatedPDF,PDFCopyPicker}.swift "$stage/modules/apple/"
 cp "$root/Paper/"{NotebookPaper,PaperPattern}.swift "$root/Paper/Apple/WriterPaper.swift" "$stage/modules/apple/"
 cp "$root/Thumbnails/Scheduling/ThumbnailScheduler.swift" "$stage/modules/apple/"
 cp "$root/Thumbnails/"{CommittedThumbnail,ThumbnailImage}.swift "$root/Thumbnails/Apple/OrganizerPreview.swift" "$stage/modules/apple/"
