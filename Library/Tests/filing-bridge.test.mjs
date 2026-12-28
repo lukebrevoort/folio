@@ -54,3 +54,28 @@ test('standalone folder commands bind exact visits and never carry a notebook',a
     expect(calls).toBe(0);
   }
 });
+
+test('new root notebook carries only the title, visit and explicit root identity',async()=>{
+  const fields=[visit,'','','','Dynamics','createNotebook',''];
+  const packet={op:'fileNotebook',visit,folder:'',title:'Dynamics',destination:'createNotebook'};
+  const sent=[];
+  expect(await send(fields,r=>{sent.push(r);return accepted(r)})).toEqual({ok:true,error:''});
+  expect(sent).toEqual([packet]);
+  let calls=0;
+  for(const bad of [fields.with(0,'bad'),fields.with(1,book),fields.with(2,page),fields.with(3,folder),
+    fields.with(4,'  '),fields.with(4,null),fields.with(6,'x'),fields.slice(0,6),[...fields,'']]) {
+    expect((await send(bad,r=>{calls++;return accepted(r)})).ok).toBe(false);
+  }
+  expect(calls).toBe(0);
+  for(const bad of [
+    r=>accepted({...r,book:''}),r=>accepted({...r,folder}),r=>accepted({...r,title:'Other'}),
+    r=>accepted({...r,destination:'createFolder'}),r=>accepted({...r,visit:nextVisit}),
+    r=>({...accepted(r),nextVisit:visit.toUpperCase()}),r=>({...accepted(r),nextVisit:'bad'}),
+    ()=>({ok:true,error:'',nextVisit}),()=>{throw Error('lost reply')}
+  ]) {
+    expect((await send(fields,bad)).ok).toBe(false);
+  }
+  expect(await send(fields,()=>({ok:false}))).toEqual({
+    ok:false,error:'Couldn’t create this notebook. Check the name and try again.'
+  });
+});

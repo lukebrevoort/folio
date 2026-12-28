@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash Library/Tests/run.sh [matched-base-commit | --folders | --filing | --thumbnails | --paper | --export | --schedule]
+# Usage: bash Library/Tests/run.sh [matched-base-commit | --notebooks | --folders | --filing | --thumbnails | --paper | --export | --schedule]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${EXACT_ROOT:?Use the clean pinned Exact checkout with the JS compiler}"
@@ -18,6 +18,7 @@ if [[ ${1:-} == --schedule ]]; then mode=schedule; shift; test "$#" = 0; fi
 if [[ ${1:-} == --export ]]; then mode=export; shift; test "$#" = 0; fi
 if [[ ${1:-} == --paper ]]; then mode=paper; shift; test "$#" = 0; fi
 if [[ ${1:-} == --thumbnails ]]; then mode=thumbnails; shift; test "$#" = 0; fi
+if [[ ${1:-} == --notebooks ]]; then mode=notebooks; shift; test "$#" = 0; fi
 if [[ ${1:-} == --folders ]]; then mode=folders; shift; test "$#" = 0; fi
 if [[ ${1:-} == --filing ]]; then mode=filing; shift; test "$#" = 0; fi
 inputs=(app.contract app.ts app.json lasso.ts lasso.contract toolbar.contract saved-library.contract assets/folio-app-icon.png)
@@ -76,6 +77,14 @@ mkdir "$out/store"
 touch "$out/store/.synthetic-test"
 python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, "PDF/Tests"); from fixture import lecture; lecture(Path(sys.argv[1]), "Reference pages")' "$out/store/Lecture.pdf"
 entry=(node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out" "$out/primary/site")
+if [[ "$mode" == notebooks ]]; then
+    bun test Library/Tests/filing-bridge.test.mjs
+    for phase in notebooks notebooks-cold; do
+        "${entry[@]}" '' "$phase" | tee -a "$out/checks.log"
+    done
+    (cd "$out"; sha256sum notebook-*.png books.json primary/app.plan checks.log revision > checksums.sha256)
+    exit 0
+fi
 if [[ "$mode" == folders ]]; then
     bun test Library/Tests/filing-bridge.test.mjs
     for phase in folders folders-cold; do

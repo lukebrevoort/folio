@@ -91,7 +91,13 @@ component SavedLibrary
   state folderVisit = ""
   state folderDraft = ""
   derive folderEditing = folderVisit != "" and folderVisit == shelf.visit
-  derive editing = edited.length == 1 or folderEditing
+  state notebookVisit = ""
+  state notebookDraft = ""
+  derive creating = notebookVisit != "" and notebookVisit == shelf.visit and folderID == none
+  derive notebookName = notebookDraft.trim()
+  derive duplicateName = childrenHere.filter(item => item.kind == "notebook" and item.title.toLowerCase() == notebookName.toLowerCase()).length > 0
+  derive validNotebook = notebookName != "" and not duplicateName
+  derive editing = edited.length == 1 or folderEditing or creating
   derive proposed = folderDraft.trim()
   derive conflict = items.filter(f => f.kind == "folder" and f.id != folderKeyID and f.title.toLowerCase() == proposed.toLowerCase()).length > 0
   derive validFolder = proposed != "" and not conflict and (folderID == none or proposed != heading)
@@ -101,6 +107,31 @@ component SavedLibrary
   derive backTitle = match first(items.filter(item => some(item.id) == parent and item.kind == "folder")) { case some(folder) => folder.title, case none => "Library" }
   derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == shelf.recent and canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)))
   derive locationLabel = match first(recent) { case some(book) => resumeLocation(items, book, resumeNumber(positions, book)), case none => "" }
+
+  action beginNotebook(shown: string)
+    if canFile and not disabled and not editing and folderID == none and shown == ticket
+      notebookVisit = shelf.visit
+      notebookDraft = ""
+      generation = generation + 1
+      focus("notebook-name")
+
+  action changeNotebookName(value: string)
+    notebookDraft = value
+    generation = generation + 1
+
+  action cancelNotebook(shown: string)
+    if creating and not disabled and shown == ticket
+      dismissFiling(notebookVisit, "")
+      notebookVisit = ""
+      notebookDraft = ""
+      generation = generation + 1
+      focus("notebook-action")
+
+  action createNotebook(shown: string)
+    if creating and canFile and validNotebook and not disabled and shown == ticket
+      generation = generation + 1
+      focus("library-heading")
+      fileNotebook(notebookVisit, "", "", "", notebookName, "createNotebook", "")
 
   action beginFolder(shown: string)
     if canFile and not disabled and not editing and shown == ticket and (folderID == none or current != none)
@@ -186,7 +217,10 @@ component SavedLibrary
           button press=back(ticket) disabled=disabled key=folderKey(true) id=(match folderID { case some(id) => `library-back-${id}`, case none => "" }) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" class=LibraryButton padding=0 background-color="transparent"
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color=oxide() font-size=labelSize() font-weight=600
         row gap=12 align-items="center" flex-wrap="wrap"
-          text (folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+          text (creating ? "New notebook" : folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+          if canFile and not editing and folderID == none
+            button class=LibraryButton press=beginNotebook(ticket) disabled=disabled id="notebook-action" testId="notebook-action" min-height=46 max-width="100%" padding="8px 14px" background-color=oxide()
+              text "New notebook" color=onOxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
           if canFile and not editing and (folderID == none or current != none)
             button class=LibraryButton press=beginFolder(ticket) disabled=disabled id="folder-action" testId="folder-action" min-height=46 padding="8px 14px" background-color=sand()
               text folderAction color=oxide() font-size=labelSize() font-weight=600
@@ -197,7 +231,18 @@ component SavedLibrary
               text "Import PDF" color=oxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
         if notice != ""
           text notice testId="operation-error" role="alert" color=lettering() padding="12px 16px" background-color=board() border-radius=10 font-size=labelSize() overflow-wrap="anywhere"
-        if folderEditing
+        if creating
+          column role="group" aria-label="New notebook" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+            text "Notebook name" font-weight=600 color=lettering()
+            input type="text" aria-label="Notebook name" id="notebook-name" testId="notebook-name" disabled=disabled input=changeNotebookName value=notebookDraft min-width=0 min-height=44
+            if duplicateName
+              text "A notebook here already has that name." role="status" color=lettering()
+            row gap=8 flex-wrap="wrap"
+              button class=LibraryButton press=cancelNotebook(ticket) testId="notebook-cancel" disabled=disabled min-height=44 padding=10 background-color="transparent"
+                text "Cancel" color=lettering()
+              button class=LibraryButton press=createNotebook(ticket) testId="notebook-save" disabled=(disabled or not validNotebook or not canFile) min-height=44 max-width="100%" padding="10px 16px" background-color=oxide()
+                text "Create notebook" color=onOxide() font-weight=600 overflow-wrap="anywhere"
+        else if folderEditing
           column role="group" aria-label=folderAction gap=12 background-color=board() padding=16 border-radius=8 min-width=0
             text "Folder name" font-weight=600 color=lettering()
             input type="text" aria-label="Folder name" id="folder-name" testId="folder-name" disabled=disabled input=changeFolderName value=folderDraft min-width=0 min-height=44
