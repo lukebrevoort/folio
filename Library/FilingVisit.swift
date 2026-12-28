@@ -27,17 +27,19 @@ struct FilingVisit {
         }
     }
 
-    /// Folder-only requests identify the folder directly. Never infer a
+    /// Standalone edits carry the item UUID in the folder slot. Never infer a
     /// notebook or page from a title, the current writer, or Continue.
     enum Request {
         case notebook(Organization.Edit, UUID)
         case folder(Organization.FolderEdit)
         case createNotebook(UUID, String)
+        case trash(Organization.TrashEdit)
 
         var visit: UUID {
             switch self {
             case .notebook(let edit, _): return edit.visit
             case .folder(let edit): return edit.visit
+            case .trash(let edit): return edit.visit
             case .createNotebook(let visit, _): return visit
             }
         }
@@ -47,6 +49,11 @@ struct FilingVisit {
                   let visit = strings["visit"].flatMap(UUID.init(uuidString:)),
                   let from = strings["folder"], let title = strings["title"], !title.isEmpty else { return nil }
             if packet.count == 5 {
+                if let raw = strings["destination"], let action = Organization.TrashAction(rawValue: raw),
+                   let id = UUID(uuidString: from) {
+                    self = .trash(.init(visit: visit, id: id, title: title, action: action))
+                    return
+                }
                 switch strings["destination"] {
                 case "createNotebook" where from.isEmpty:
                     self = .createNotebook(visit, title)
@@ -126,7 +133,7 @@ struct FilingVisit {
     func blankTitle(_ input: String) throws -> String {
         let title = try organization.name(input)
         guard !shelf.items.contains(where: {
-            $0.kind == .notebook && $0.parentID == nil && $0.title.lowercased() == title.lowercased()
+            ($0.kind == .notebook || $0.kind == .trashedNotebook) && $0.parentID == nil && $0.title.lowercased() == title.lowercased()
         }) else { throw Organization.Failure.conflict }
         return title
     }
@@ -145,6 +152,9 @@ struct FilingVisit {
         let next: Organization.Snapshot
         switch request {
         case .createNotebook: throw Organization.Failure.invalid
+        case .trash(let edit):
+            guard edit.id != source.book else { throw Organization.Failure.stale }
+            next = try organization.apply(edit, to: snapshot, current: liveCatalog)
         case .folder(let edit):
             next = try organization.apply(edit, to: snapshot, current: liveCatalog)
         case .notebook(let edit, let page):

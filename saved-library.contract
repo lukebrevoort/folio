@@ -37,6 +37,12 @@ shape SavedShelf
   items: LibraryItem[]
   positions: ReadingPosition[]
   recent: option<string>
+  recoveryBook: option<string>
+
+// Even a hidden child needs its original folder for Restore.
+fn canTrash(shelf: SavedShelf, item: LibraryItem): bool = item.kind == "notebook" ? some(item.id) != shelf.recent and some(item.id) != shelf.recoveryBook and canOpenLibraryPage(shelf.items, shelf.positions, item.id, savedPage(shelf.positions, item)) : item.kind == "folder" and folderCount(shelf.items, item.id) == 0
+
+fn reservedInTrash(items: LibraryItem[], kind: string, parent: option<string>, title: string): bool = items.filter(row => row.kind == kind and row.parentID == parent and row.title.toLowerCase() == title.toLowerCase()).length > 0
 
 style LibraryButton
   appearance="none" box-sizing="border-box" text-align="start" border-radius=8
@@ -80,7 +86,8 @@ component SavedLibrary
   state editVisit = ""
   state editBook = ""
   derive ticket = `${shelf.visit}/${generation}/${disabled}/${canFile}`
-  derive items = shelf.items
+  derive items = shelf.items.filter(item => item.kind == "folder" or item.kind == "notebook")
+  derive trashed = shelf.items.filter(item => item.kind == "trashedFolder" or item.kind == "trashedNotebook")
   derive positions = shelf.positions
   derive folderKeyID = match folderID { case some(id) => id, case none => "" }
   derive current = first(items.filter(item => item.kind == "folder" and some(item.id) == folderID))
@@ -96,17 +103,51 @@ component SavedLibrary
   derive creating = notebookVisit != "" and notebookVisit == shelf.visit and folderID == none
   derive notebookName = notebookDraft.trim()
   derive duplicateName = childrenHere.filter(item => item.kind == "notebook" and item.title.toLowerCase() == notebookName.toLowerCase()).length > 0
-  derive validNotebook = notebookName != "" and not duplicateName
-  derive editing = edited.length == 1 or folderEditing or creating
+  derive reservedNotebook = reservedInTrash(trashed, "trashedNotebook", none, notebookName)
+  derive validNotebook = notebookName != "" and not duplicateName and not reservedNotebook
+  state trashVisit = ""
+  state trashID = ""
+  derive pendingTrash = childrenHere.filter(item => trashVisit == shelf.visit and item.id == trashID)
+  derive confirming = pendingTrash.length == 1
+  derive editing = edited.length == 1 or folderEditing or creating or confirming
   derive proposed = folderDraft.trim()
   derive conflict = items.filter(f => f.kind == "folder" and f.id != folderKeyID and f.title.toLowerCase() == proposed.toLowerCase()).length > 0
-  derive validFolder = proposed != "" and not conflict and (folderID == none or proposed != heading)
+  derive reservedFolder = reservedInTrash(trashed, "trashedFolder", none, proposed)
+  derive validFolder = proposed != "" and not conflict and not reservedFolder and (folderID == none or proposed != heading)
   derive folderAction = folderID == none ? "New folder" : "Rename folder"
   derive editorial = "Georgia, serif"
   derive inset = "clamp(12px, 3vw, 24px)"
   derive backTitle = match first(items.filter(item => some(item.id) == parent and item.kind == "folder")) { case some(folder) => folder.title, case none => "Library" }
   derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == shelf.recent and canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)))
   derive locationLabel = match first(recent) { case some(book) => resumeLocation(items, book, resumeNumber(positions, book)), case none => "" }
+
+  action askTrash(shown: string, item: LibraryItem)
+    if shown == ticket and canFile and not disabled and not editing and item.parentID == folderID and canTrash(shelf, item)
+      trashVisit = shelf.visit
+      trashID = item.id
+      generation = generation + 1
+      focus("trash-cancel")
+
+  action cancelTrash(shown: string)
+    if shown == ticket and confirming and not disabled
+      let origin = trashID
+      dismissFiling(trashVisit, "")
+      trashVisit = ""
+      trashID = ""
+      generation = generation + 1
+      focus(`library-trash-${origin}`)
+
+  action confirmTrash(shown: string, item: LibraryItem)
+    if shown == ticket and confirming and trashID == item.id and canFile and not disabled and canTrash(shelf, item)
+      generation = generation + 1
+      focus("library-heading")
+      fileNotebook(trashVisit, "", "", item.id, item.title, item.kind == "folder" ? "trashFolder" : "trashNotebook", "")
+
+  action restoreItem(shown: string, item: LibraryItem)
+    if shown == ticket and folderID == none and canFile and not disabled and not editing and (item.kind == "trashedFolder" or item.kind == "trashedNotebook")
+      generation = generation + 1
+      focus("library-heading")
+      fileNotebook(shelf.visit, "", "", item.id, item.title, item.kind == "trashedFolder" ? "restoreFolder" : "restoreNotebook", "")
 
   action beginNotebook(shown: string)
     if canFile and not disabled and not editing and folderID == none and shown == ticket
@@ -217,7 +258,7 @@ component SavedLibrary
           button press=back(ticket) disabled=disabled key=folderKey(true) id=(match folderID { case some(id) => `library-back-${id}`, case none => "" }) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" class=LibraryButton padding=0 background-color="transparent"
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color=oxide() font-size=labelSize() font-weight=600
         row gap=12 align-items="center" flex-wrap="wrap"
-          text (creating ? "New notebook" : folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+          text (confirming ? "Move to Trash?" : creating ? "New notebook" : folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
           if canFile and not editing and folderID == none
             button class=LibraryButton press=beginNotebook(ticket) disabled=disabled id="notebook-action" testId="notebook-action" min-height=46 max-width="100%" padding="8px 14px" background-color=oxide()
               text "New notebook" color=onOxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
@@ -231,11 +272,23 @@ component SavedLibrary
               text "Import PDF" color=oxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
         if notice != ""
           text notice testId="operation-error" role="alert" color=lettering() padding="12px 16px" background-color=board() border-radius=10 font-size=labelSize() overflow-wrap="anywhere"
-        if creating
+        if confirming
+          for target in pendingTrash key=`${shelf.visit}/${target.id}`
+            column testId="trash-confirmation" role="group" aria-label="Move to Trash" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+              text target.title font-size="min(1.25rem, 24px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+              text (target.kind == "folder" ? "You can restore this empty folder from Trash in the Library." : "You can restore this notebook and its pages from Trash in the Library.") color=lettering() font-size=labelSize() overflow-wrap="anywhere"
+              row gap=8 flex-wrap="wrap"
+                button class=LibraryButton press=cancelTrash(ticket) id="trash-cancel" testId="trash-cancel" disabled=disabled min-height=44 padding=10 background-color="transparent"
+                  text "Cancel" color=lettering()
+                button class=LibraryButton press=confirmTrash(ticket, target) testId="trash-confirm" disabled=(disabled or not canFile or not canTrash(shelf, target)) min-height=44 max-width="100%" padding="10px 16px" background-color=oxide()
+                  text "Move to Trash" color=onOxide() font-weight=600 overflow-wrap="anywhere"
+        else if creating
           column role="group" aria-label="New notebook" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
             text "Notebook name" font-weight=600 color=lettering()
             input type="text" aria-label="Notebook name" id="notebook-name" testId="notebook-name" disabled=disabled input=changeNotebookName value=notebookDraft min-width=0 min-height=44
-            if duplicateName
+            if reservedNotebook
+              text "A notebook in Trash has this name. Restore it or choose another name." role="status" color=lettering()
+            else if duplicateName
               text "A notebook here already has that name." role="status" color=lettering()
             row gap=8 flex-wrap="wrap"
               button class=LibraryButton press=cancelNotebook(ticket) testId="notebook-cancel" disabled=disabled min-height=44 padding=10 background-color="transparent"
@@ -246,7 +299,9 @@ component SavedLibrary
           column role="group" aria-label=folderAction gap=12 background-color=board() padding=16 border-radius=8 min-width=0
             text "Folder name" font-weight=600 color=lettering()
             input type="text" aria-label="Folder name" id="folder-name" testId="folder-name" disabled=disabled input=changeFolderName value=folderDraft min-width=0 min-height=44
-            if conflict
+            if reservedFolder
+              text "A folder in Trash has this name. Restore it or choose another name." role="status" color=lettering()
+            else if conflict
               text "A folder already has this name." role="status" color=lettering()
             row gap=8 flex-wrap="wrap"
               button class=LibraryButton press=cancelFolder(ticket) testId="folder-cancel" disabled=disabled min-height=44 padding=10 background-color="transparent"
@@ -297,6 +352,23 @@ component SavedLibrary
                             if canFile and item.kind == "notebook" and canOpenLibraryPage(items, positions, item.id, savedPage(positions, item))
                               button press=edit(ticket, item) disabled=disabled class=LibraryButton id=`library-edit-${item.id}` testId=`library-edit-${item.id}` aria-label=`Edit ${item.title}` min-width=48 min-height=44 align-self="center" padding="8px 12px" background-color="transparent"
                                 text "Edit" font-size=labelSize() font-weight=600 color=oxide()
+                          if canFile and canTrash(shelf, item)
+                            button class=LibraryButton press=askTrash(ticket, item) id=`library-trash-${item.id}` testId=`library-trash-${item.id}` aria-label=`Move ${item.title} to Trash` disabled=disabled min-height=44 align-self="flex-end" max-width="100%" padding="8px 12px" background-color="transparent"
+                              text "Move to Trash" color=oxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
+          if folderID == none and trashed.length > 0
+            column testId="library-trash" gap=12
+              row align-items="center" gap=10
+                text "Trash" testId="library-trash-heading" role="heading" aria-level=2 font-size="min(1.125rem, 24px)" font-weight=600 color=lettering()
+                text `${trashed.length}` testId="library-trash-count" color=oxide() font-weight=600 font-size=labelSize()
+                view flex=1 height=1 background-color=rule()
+              for removed in trashed key=`${shelf.visit}/${removed.id}`
+                row testId=`trashed-row-${removed.id}` gap=12 padding=12 flex-wrap="wrap" align-items="center" background-color=board() border-radius=8
+                  column flex="1 1 10rem" min-width=0 gap=4
+                    text removed.title font-weight=600 color=lettering() overflow-wrap="anywhere"
+                    text (removed.kind == "trashedFolder" ? "Folder" : `Notebook · ${libraryLocation(items, removed)}`) color=caption() font-size=labelSize() overflow-wrap="anywhere"
+                  if canFile
+                    button class=LibraryButton press=restoreItem(ticket, removed) testId=`library-restore-${removed.id}` aria-label=`Restore ${removed.title}` disabled=disabled min-height=44 padding="8px 14px" background-color=sand()
+                      text "Restore" color=oxide() font-size=labelSize() font-weight=600
 
 component NotebookFilingEditor
   props
@@ -324,7 +396,8 @@ component NotebookFilingEditor
   derive bound = book.kind == "notebook" and shelf.items.filter(item => item.id == book.id and item.parentID == book.parentID and item.title == book.title).length == 1 and canOpenLibraryPage(shelf.items, shelf.positions, book.id, saved)
   derive duplicate = kind != "new" and shelf.items.filter(item => item.kind == "notebook" and item.id != book.id and item.parentID == (target == "" ? none : some(target)) and item.title.toLowerCase() == title.toLowerCase()).length > 0
   derive taken = kind == "new" and folders.filter(f => f.title.toLowerCase() == value.toLowerCase()).length > 0
-  derive issue = title == "" ? "Enter a notebook name." : duplicate ? "A notebook here already has that name." : taken ? "Choose that folder above or enter a different name." : kind == "new" and value == "" ? "Enter a folder name." : ""
+  derive reserved = kind == "new" ? reservedInTrash(shelf.items, "trashedFolder", none, value) : reservedInTrash(shelf.items, "trashedNotebook", target == "" ? none : some(target), title)
+  derive issue = title == "" ? "Enter a notebook name." : reserved ? "An item in Trash has this name. Restore it or choose another name." : duplicate ? "A notebook here already has that name." : taken ? "Choose that folder above or enter a different name." : kind == "new" and value == "" ? "Enter a folder name." : ""
   derive canSave = not disabled and canFile and bound and issue == "" and (title != book.title or source != target) and (kind != "folder" or folders.filter(f => f.id == value).length == 1)
   derive scope = `${shelf.visit}/${book.id}/${page}/${changes}/${disabled}`
 
