@@ -148,10 +148,15 @@ actor PDFImports {
         let stage = root.appendingPathComponent(".pending-" + id, isDirectory: true)
         let files = FileManager.default
         try files.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        // Only this call's successful exclusive directory creation grants
+        // cleanup authority. Never remove the published asset or a prior stage.
+        var published = false
+        defer { if !published { try? files.removeItem(at: stage) } }
         try asset.source.write(to: stage.appendingPathComponent("source.pdf"), options: .withoutOverwriting)
         try asset.manifest.write(to: stage.appendingPathComponent("source.plist"), options: .withoutOverwriting)
         try Task.checkCancellation()
         try files.moveItem(at: stage, to: root.appendingPathComponent(id, isDirectory: true))
+        published = true
     }
 
     func asset(_ receipt: PDFReceipt) throws -> Asset {

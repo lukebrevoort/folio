@@ -205,6 +205,7 @@ final class FolioInkModule: ExactModule {
               let action = fields["action"], var copy = notebookCopy, copy.choice == nil,
               fields["ticket"] == copy.ticket, fields["book"] == copy.page.book.uuidString,
               fields["visit"] == copy.page.session.uuidString, fields["page"] == copy.page.pageID.uuidString,
+              fields["revision"] == String(copy.page.revision),
               let owner = navigation, let library, let canvas = copy.canvas,
               let writer = notebook, let view = surface, picker == nil,
               matches(copy, owner, locks: 0) else { return reply.send(refused) }
@@ -217,7 +218,7 @@ final class FolioInkModule: ExactModule {
         }
         guard library.canInsertPDF, view.idleForPageAction,
               let saved = selected(copy.page.pageID), !saved.pending,
-              fields["revision"] == String(saved.revision),
+              saved.revision == copy.page.revision,
               let drawing = try? decodeDrawing(saved.archive), drawing == canvas.drawing else {
             return reply.send(refused)
         }
@@ -1054,6 +1055,9 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func contact(_ sender: InkSurface) -> NotebookRoutes.Contact? {
+        #if canImport(UIKit) && canImport(PDFKit)
+        if notebookCopy?.inserting == true { return nil }
+        #endif
         guard !organizerBlocksInput, !closed, !lassoBusy, inputLocks == 0, surface === sender, sender.canvasMounted, sender.allowsTransition,
               let navigation, !navigation.routes.busy, case let .page(page)? = navigation.committedLocation,
               let viewport = sender.fittedViewport(page.pageID) else { return nil }

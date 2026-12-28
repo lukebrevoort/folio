@@ -1,4 +1,5 @@
 """Linux substitute for drawing a captured PDFExport.Snapshot. No writer access."""
+from copy import copy
 import io
 import json
 from pathlib import Path
@@ -32,7 +33,11 @@ for layer in json.loads(sys.argv[2]):
         source = sources.get(layer.get("asset"))
         if source is None or type(index) is not int or not 0 <= index < len(source.pages):
             raise ValueError("invalid source page")
-        target.merge_transformed_page(source.pages[index], layer["matrix"])
+        # Match the visual-only renderer. Drop annotations before pypdf
+        # clones their destinations, which may include entire omitted pages.
+        visual = copy(source.pages[index])
+        visual.pop("/Annots", None)
+        target.merge_transformed_page(visual, layer["matrix"])
     elif layer.get("asset") is not None or index != -1 or paper not in {"blank", "ruled", "grid", "dot"}:
         raise ValueError("invalid notebook paper")
     if not layer["marks"] and paper in {None, "blank"}:

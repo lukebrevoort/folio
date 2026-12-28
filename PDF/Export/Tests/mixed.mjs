@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {chmodSync,statSync,existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {currentThumbnails} from '../../../Thumbnails/Tests/primary.mjs';
 
@@ -112,6 +112,28 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     assert(layer.visible && !layer.failed && layer.center);
     await inspect(...marks);
   };
+  if(mode==='mixed-unsaved') {
+    await open();
+    await get('insert-pdf').waitFor();
+    const live=await state(), before=inventory();
+    const held={op:'insertPDF',ticket:live.insertTicket,book,visit:live.visit,page:ids[0],revision:live.revision,action:'begin'};
+    assert(held.ticket);
+    assert((await send({fixture:'unreported'})).ok);
+    await reject(held);
+    const folder=join(root,'folio-notebooks',book,'folio-pages');
+    const permissions=statSync(folder).mode;
+    try {
+      chmodSync(folder,0o500);
+      assert((await send({fixture:'reportStroke'})).ok);
+      const dirty=await state();
+      assert(dirty.failed && dirty.dirty && !dirty.insertTicket);
+      await reject(held);
+      assert.deepEqual(order(dirty),ids);
+      assert.deepEqual(inventory(),before);
+    } finally { chmodSync(folder,permissions); }
+    console.log('PASS unreported ink and failed save refuse insertion without touching the store');
+    return;
+  }
   if(mode==='mixed-after' || mode==='mixed-end') {
     const after=mode==='mixed-after';
     assert.equal(hash(provider),data.origin);
@@ -120,6 +142,7 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
       await get('insert-pdf').click();
       await get('insert-after').waitFor();
       await get('insert-end').waitFor();
+      assert.equal((await state()).insertTitle,'Lecture margins');
       assert((await get('insert-after').innerText()).includes(first.pages[0].title));
     };
     const offer=async (id,notice)=>{
@@ -137,7 +160,17 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     if(after) {
       const before=inventory();
       await begin();
+      const prompt=await state();
+      assert(prompt.inserting && prompt.insertTicket);
+      const request={op:'insertPDF',action:'after',ticket:prompt.insertTicket,
+        book,visit:first.visit,page:ids[0],revision:first.revision};
+      await reject({...request,book:ids[1]});
+      await reject({...request,visit:data.visit});
+      await reject({...request,page:ids[1]});
+      await reject({...request,revision:'999'});
+      await reject({...request,action:'overwrite'});
       await get('insert-cancel').click();
+      await reject(request);
       await get('insert-pdf').waitFor();
       assert.deepEqual(inventory(),before);
       const cancel=join(root,'cancel');
@@ -145,6 +178,12 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
       const held=await offer('insert-after','Insertion canceled.');
       renameSync(cancel,join(out,'mixed-cancel'));
       await reject(held);
+      assert.deepEqual(inventory(),before);
+      const retired=join(root,'replace-origin');
+      writeFileSync(retired,'',{flag:'wx'});
+      const revoked=await offer('insert-after','Couldn’t insert PDF.');
+      renameSync(retired,join(out,'retired'));
+      await reject(revoked);
       assert.deepEqual(inventory(),before);
       renameSync(provider,sourceA);
       try {
@@ -184,7 +223,7 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
   }
   assert.equal(hash(provider),data.origin);
   assert.equal(hash(sourceB),data.second);
-  if(mode==='mixed-organize') {
+  if(mode==='mixed-ink') {
     const [l,a,b,r,c,d]=ids;
     await pdf(b);
     await draw(red);
@@ -198,6 +237,11 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     for(const [file,digest] of Object.entries(data.files))
       assert.equal(current[file]!==digest,[b,c].some(id=>file.endsWith('/'+id+'.folio-page')),file);
     data.files=current;
+    await finish(ids);
+    console.log('PASS independent editable marks on two source documents, unchanged neighbors');
+    return;
+  }
+  if(mode==='mixed-organize' || mode==='mixed-move') {
     const select=async id=>{
       await open();
       await get('pages-select').click();
@@ -205,14 +249,25 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
       await get('open-page-'+id).click();
       await page.waitForFunction(id=>document.querySelector('[data-testid="open-page-'+id+'"]')?.getAttribute('aria-pressed')==='true',id);
     };
-    await select(b);
-    await get('pages-duplicate').click();
-    const copy=order(await closed()), x=copy[3];
-    assert.deepEqual(copy,[l,a,b,x,r,c,d]);
-    assert(!ids.includes(x));
+    if(mode==='mixed-organize') {
+      const [l,a,b,r,c,d]=ids;
+      await select(b);
+      await get('pages-duplicate').click();
+      const copy=order(await closed()), x=copy[3];
+      assert.deepEqual(copy,[l,a,b,x,r,c,d]);
+      assert(!ids.includes(x));
+      await finish(copy);
+      console.log('PASS duplicated rotated source sheet and retained original order');
+      return;
+    }
+    const [l,a,b,x,r,c,d]=ids;
     await pdf(x,red);
     await draw(extra);
     await inspect(red,extra);
+    const edited=archives();
+    const changed=Object.keys(data.files).filter(file=>data.files[file]!==edited[file]);
+    assert.deepEqual(changed,[join(root,'folio-notebooks',book,'folio-pages',x+'.folio-page')]);
+    data.files=edited;
     await pdf(b,red);
     await jump(l);
     await select(x);
@@ -259,12 +314,18 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     console.log('PASS seven thumbnails, selected and full mixed copies, no storage changes');
     return;
   }
-  assert.equal(mode,'mixed-reopen');
+  assert(['mixed-reopen','mixed-neighbors'].includes(mode));
   for(const key of ['selected','full']) assert.equal(hash(join(out,'mixed-'+key+'.pdf')),data[key]);
   await reject(data.held);
-  await pdf(x,red,extra);
-  await pdf(a);
-  await pdf(b,red);
+  if(mode==='mixed-reopen') {
+    await pdf(x,red,extra);
+    await pdf(a);
+    await pdf(b,red);
+    await jump(l);
+    await finish(ids);
+    console.log('PASS cold reopened source and duplicate have independent marks');
+    return;
+  }
   await jump(r);
   await inspect(right);
   await pdf(c,gold);

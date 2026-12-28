@@ -142,10 +142,11 @@ if [[ "$mode" == schedule ]]; then
     exit 0
 fi
 if [[ "$mode" == mixed ]]; then
-    for phase in seed after end organize export reopen; do
+    for phase in seed unsaved after end ink organize move export reopen neighbors; do
         "${entry[@]}" '' "mixed-$phase" | tee -a "$out/checks.log"
     done
     python3 -B PDF/Export/Tests/inspect_mixed.py "$out" | tee -a "$out/checks.log"
+    python3 -B PDF/Export/Tests/links.py | tee -a "$out/checks.log"
     (cd "$out"; sha256sum mixed-{selected,full}.pdf primary/app.plan checks.log revision > checksums.sha256)
     exit 0
 fi
