@@ -13,9 +13,9 @@ extension PDFExport {
     }
 
     func sendToFiles(_ request: Request, from writer: InkNotebook, owner: NotebookRoutes.Page,
-                     size: CGSize, in context: ExactModuleContext,
+                     size: CGSize, mixed: [UUID: PDFNotebook] = [:], in context: ExactModuleContext,
                      admitted: @MainActor () -> Bool) async throws -> Bool {
-        try await send(request, from: writer, owner: owner, size: size, reader: .quartz, admitted: admitted,
+        try await send(request, from: writer, owner: owner, size: size, mixed: mixed, reader: .quartz, admitted: admitted,
                        bounds: { data in
                            if data.isEmpty { return nil }
                            let drawing = try PKDrawing(data: data)
@@ -38,12 +38,13 @@ extension PDFExport {
     }
 
     private static func render(_ copy: Snapshot, at url: URL) async throws {
-        var source: CGPDFDocument?
-        if copy.sourcePageCount > 0 {
-            guard let provider = CGDataProvider(data: copy.source as CFData),
+        var sources = [UUID: CGPDFDocument]()
+        for (key, asset) in copy.assets {
+            try Task.checkCancellation()
+            guard let provider = CGDataProvider(data: asset.bytes as CFData),
                   let document = CGPDFDocument(provider), !document.isEncrypted,
-                  document.numberOfPages == copy.sourcePageCount else { throw PDFImportError.unavailable }
-            source = document
+                  document.numberOfPages == asset.geometry.count else { throw PDFImportError.unavailable }
+            sources[key] = document
         }
         guard let pdf = CGContext(url as CFURL, mediaBox: nil, nil)
         else { throw PDFImportError.unavailable }
@@ -68,7 +69,8 @@ extension PDFExport {
                     pattern.draw(in: pdf, dark: false)
                     pdf.restoreGState()
                 } else {
-                    guard let page = source?.page(at: sheet.sourceIndex + 1) else { throw PDFImportError.mismatch }
+                    guard let key = sheet.asset, let page = sources[key]?.page(at: sheet.sourceIndex + 1)
+                    else { throw PDFImportError.mismatch }
                     // Keep the source page as PDF drawing commands. Only ink is rasterized.
                     let m = sheet.sourceTransform
                     pdf.saveGState()

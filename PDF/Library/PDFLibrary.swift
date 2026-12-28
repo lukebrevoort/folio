@@ -19,7 +19,13 @@ final class PDFLibrary<Background>: FilingCatalog {
         var id: UUID { receipt.package }
     }
 
-    // A writable book owns an InkNotebook index, never a PDF receipt.
+    private struct Asset: Codable {
+        let receipt: PDFReceipt
+        let bytes: Int
+        var pages: [PDFNotebook.Page]
+    }
+
+    // A writable book owns its ink and order, including all inserted overlays.
     // Its catalog order is a checkpoint. Only the live book can append.
     private struct Writable: Codable {
         let id: UUID
@@ -31,6 +37,36 @@ final class PDFLibrary<Background>: FilingCatalog {
         // Reservation history only. A target may never have reached disk.
         // Never treat these IDs as live membership or permission to delete.
         var abandonedTargets: [UUID]?
+
+        var assets: [Asset]?
+
+        mutating func applyMappings(_ intent: Intent) {
+            if let added = intent.insertion {
+                assets = (assets ?? []) + [added]
+            }
+            guard var updated = assets else { return }
+            for i in updated.indices {
+                for copy in intent.reservations {
+                    if let page = updated[i].pages.first(where: { $0.id == copy.source }) {
+                        updated[i].pages.append(.init(id: copy.target, sourceIndex: page.sourceIndex,
+                                                      geometry: page.geometry))
+                    }
+                }
+            }
+            assets = updated
+        }
+
+        // An immutable source is charged once, even if overlays are
+        // duplicated or retained for Trash. Avoid summing untrusted integers.
+        func fitsAssets(adding: Int? = nil) -> Bool {
+            var remaining = 64 * 1024 * 1024
+            for asset in assets ?? [] {
+                guard (1...PDFImports.maxBytes).contains(asset.bytes), asset.bytes <= remaining else { return false }
+                remaining -= asset.bytes
+            }
+            guard let adding else { return true }
+            return (1...PDFImports.maxBytes).contains(adding) && adding <= remaining
+        }
 
         var validTargets: Bool {
             guard let targets = abandonedTargets else { return true }
@@ -47,9 +83,41 @@ final class PDFLibrary<Background>: FilingCatalog {
         var documents: [Entry]
         var notebooks: [Writable]?
         var intent: Intent?
+        var checkpoint: UUID?
+        var digest: Data?
+
+        // Seal the entire mixed checkpoint, including page-to-source mappings.
+        // A lost mapping must never turn an inserted page into ordinary paper.
+        func checksum(_ reader: PDFReader) throws -> Data {
+            var copy = self
+            copy.digest = nil
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return try reader.sha256(encoder.encode(copy))
+        }
+
+        func occupied() -> Set<UUID> {
+            var ids: Set<UUID> = [ordinary]
+            for entry in documents {
+                ids.insert(entry.id)
+                ids.formUnion(entry.order)
+            }
+            for entry in notebooks ?? [] {
+                ids.insert(entry.id)
+                ids.formUnion(entry.order)
+                ids.formUnion(entry.restoreOrder ?? [])
+                ids.formUnion(entry.abandonedTargets ?? [])
+                ids.formUnion((entry.assets ?? []).map { $0.receipt.package })
+            }
+            return ids
+        }
 
         mutating func abandon(at i: Int) {
-            if let targets = intent?.reservations.map(\.target), !targets.isEmpty {
+            var targets = intent?.reservations.map(\.target) ?? []
+            if let asset = intent?.insertion {
+                targets += [asset.receipt.package] + asset.pages.map(\.id)
+            }
+            if !targets.isEmpty {
                 let prior = notebooks?[i].abandonedTargets ?? []
                 notebooks?[i].abandonedTargets = prior + targets
             }
@@ -64,6 +132,10 @@ final class PDFLibrary<Background>: FilingCatalog {
         let book, active, generation: UUID
         let after: [UUID]
         let reservations: [Copy]
+        var insertion: Asset?
+        var atEnd: Bool?
+        var revision: UInt64?
+        var blankDigest: Data?
 
         // Every added ID is either a reserved immediate successor or part of
         // the exact stored inverse. No intent can silently adopt another file.
@@ -74,6 +146,17 @@ final class PDFLibrary<Background>: FilingCatalog {
             guard targetIDs.isDisjoint(with: record.abandonedTargets ?? []), after != before, after.first == before.first, after.contains(active),
                   sourceIDs.contains(active), targetIDs.count == after.count,
                   generation != record.generation else { return false }
+            if let asset = insertion {
+                guard let atEnd, revision != nil, blankDigest?.count == 32, record.restoreOrder == nil,
+                      record.fitsAssets(adding: asset.bytes),
+                      reservations.isEmpty, let anchor = before.firstIndex(of: active),
+                      !asset.pages.isEmpty, after.count <= PDFImports.maxPages,
+                      Set(asset.pages.map(\.id)).isDisjoint(with: sourceIDs) else { return false }
+                var expected = before
+                expected.insert(contentsOf: asset.pages.map(\.id), at: atEnd ? before.count : anchor + 1)
+                return after == expected
+            }
+            guard atEnd == nil, revision == nil, blankDigest == nil else { return false }
             if let inverse = record.restoreOrder {
                 return reservations.isEmpty && inverse == after
             }
@@ -103,6 +186,21 @@ final class PDFLibrary<Background>: FilingCatalog {
     let ordinary: OriginalPageTurns
     private let directory, indexURL: URL
     private let imports: PDFImports
+    private let reader: PDFReader
+    private var diskIndex: Data?
+    private(set) var catalogGeneration: UUID?
+    private struct Surface {
+        let book: PDFNotebook
+        let background: Background
+    }
+    private var surfaces: [UUID: Surface] = [:]
+    var mixedPDFs: [UUID: PDFNotebook] {
+        guard let saved = writable?.savedPage else { return [:] }
+        let visible = Set(saved.order)
+        return surfaces.filter { visible.contains($0.key) }.mapValues(\.book)
+    }
+    func mixedPDF(for id: UUID) -> PDFNotebook? { surfaces[id]?.book }
+    func mixedBackground(for id: UUID) -> Background? { surfaces[id]?.background }
     private let decode: @MainActor (Data) throws -> Void
     private let prepare: @MainActor (PDFNotebook) throws -> Background
     private var index: Index
@@ -134,6 +232,7 @@ final class PDFLibrary<Background>: FilingCatalog {
         directory = root.appendingPathComponent("folio-pdfs", isDirectory: true)
         indexURL = directory.appendingPathComponent("library.plist")
         imports = PDFImports(root: directory, reader: reader)
+        self.reader = reader
         self.decode = decode
         self.prepare = prepare
 
@@ -144,6 +243,7 @@ final class PDFLibrary<Background>: FilingCatalog {
         do {
             let bytes = try Data(contentsOf: indexURL)
             guard bytes.count <= Self.indexLimit else { throw PDFImportError.limit }
+            diskIndex = bytes
             stored = try PropertyListDecoder().decode(Index.self, from: bytes)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             stored = nil
@@ -157,14 +257,22 @@ final class PDFLibrary<Background>: FilingCatalog {
         try decode(record.archive)
         ordinary = OriginalPageTurns(originalID: original, writer: writer)
         index = stored ?? Index(version: 1, ordinary: original, recent: original, documents: [])
+        catalogGeneration = index.checkpoint
+        if index.version == 4 {
+            guard index.checkpoint != nil, index.digest?.count == 32,
+                  try index.checksum(reader) == index.digest else { throw PDFImportError.mismatch }
+        } else {
+            guard index.checkpoint == nil, index.digest == nil, index.intent?.insertion == nil,
+                  index.notebooks?.contains(where: { $0.assets != nil }) != true else { throw PDFImportError.mismatch }
+        }
         guard (index.version == (index.notebooks == nil ? 1 : 2) ||
-               (index.version == 3 && index.notebooks != nil)),
-              index.version == 3 || (index.intent == nil && index.notebooks?.contains(where: {
+               ((3...4).contains(index.version) && index.notebooks != nil)),
+              index.version >= 3 || (index.intent == nil && index.notebooks?.contains(where: {
                   $0.generation != nil || $0.restoreOrder != nil || $0.abandonedTargets != nil
               }) != true),
               index.ordinary == original, !record.pending,
               (index.notebooks ?? []).allSatisfy({ entry in
-                  entry.validTargets && !entry.title.isEmpty && !entry.order.isEmpty &&
+                  entry.validTargets && entry.fitsAssets() && !entry.title.isEmpty && !entry.order.isEmpty &&
                       Set(entry.order).count == entry.order.count &&
                       (entry.id != index.recent || entry.parked == nil)
               }),
@@ -188,6 +296,7 @@ final class PDFLibrary<Background>: FilingCatalog {
                     resolved.notebooks?[i].order = saved.order
                     resolved.notebooks?[i].generation = intent.generation
                     resolved.notebooks?[i].restoreOrder = opened.writer.deleted?.before
+                    resolved.notebooks?[i].applyMappings(intent)
                     resolved.intent = nil
                 } else {
                     resolved.abandon(at: i)
@@ -197,7 +306,9 @@ final class PDFLibrary<Background>: FilingCatalog {
                 #if PAGE_TRANSACTION_CHECK
                 if RecoveryCheck.failCheckpoint { throw CocoaError(.fileWriteOutOfSpace) }
                 #endif
+                let restored = try await prepareMixed(resolved.notebooks![i], writer: opened.writer)
                 try checkpoint(resolved)
+                surfaces = restored
                 writable = opened
             } catch {
                 try Task.checkCancellation()
@@ -208,7 +319,11 @@ final class PDFLibrary<Background>: FilingCatalog {
                 return
             }
         } else if let entry = index.notebooks?.first(where: { $0.id == index.recent }) {
-            do { writable = try await load(entry) }
+            do {
+                let opened = try await load(entry)
+                surfaces = try await prepareMixed(entry, writer: opened.writer)
+                writable = opened
+            }
             catch { try Task.checkCancellation() }
         } else if index.recent != original {
             guard let entry = index.documents.first(where: { $0.id == index.recent }) else {
@@ -255,6 +370,14 @@ final class PDFLibrary<Background>: FilingCatalog {
                 expected.order = intent.after
                 expected.generation = intent.generation
                 expected.restoreOrder = intent.after.count < entry.order.count ? entry.order : nil
+                if let asset = intent.insertion {
+                    for page in asset.pages {
+                        let overlay = try await writer.pages.loadSaved(page.id)
+                        guard overlay.revision == 0, try reader.sha256(overlay.ink) == intent.blankDigest
+                        else { throw PDFImportError.mismatch }
+                        try decode(overlay.ink)
+                    }
+                }
                 // A committed duplicate must still contain the staged archive
                 // and paper under its own identity before recovery publishes it.
                 for copy in intent.reservations {
@@ -269,7 +392,8 @@ final class PDFLibrary<Background>: FilingCatalog {
                           try paper(copy.source) == paper(copy.target) else { throw PDFImportError.mismatch }
                 }
             }
-            guard id == intent.active, turns.savedPage?.order == expected.order else { throw PDFImportError.mismatch }
+            guard intent.revision == nil || intent.revision == snapshot.revision,
+                  id == intent.active, turns.savedPage?.order == expected.order else { throw PDFImportError.mismatch }
         }
         guard let saved = turns.savedPage, writer.orderGeneration == expected.generation,
               writer.orderOwner == entry.id || (writer.orderOwner == nil && expected.generation == nil),
@@ -373,16 +497,18 @@ final class PDFLibrary<Background>: FilingCatalog {
     private func publish(_ next: Index, _ live: Document?, _ notebook: OriginalPageTurns?,
                          admitted: @MainActor () -> Bool) throws {
         guard valid(next, live, notebook) else { throw PDFImportError.mismatch }
-        let bytes = try PropertyListEncoder().encode(next)
-        guard bytes.count <= Self.indexLimit else { throw PDFImportError.limit }
+        let (next, bytes) = try encoded(next)
         guard admitted(), !Task.isCancelled, current.savedPage != nil else { throw PDFImportError.unavailable }
         // No suspension, fallible work or second commit after publishing Continue.
+        try requireCurrentIndex()
         try bytes.write(to: indexURL, options: .atomic)
         index = next
+        diskIndex = bytes
+        catalogGeneration = next.checkpoint ?? UUID()
     }
 
     func open(book: UUID, page: UUID, admitted: @MainActor () -> Bool) async throws {
-        guard !switching, index.intent == nil else { throw PDFImportError.unavailable }
+        guard !recoveryOnly, !switching, index.intent == nil else { throw PDFImportError.unavailable }
         switching = true
         defer { switching = false }
         guard book != index.recent, admitted(),
@@ -393,11 +519,13 @@ final class PDFLibrary<Background>: FilingCatalog {
         next.recent = book
         let live: Document?
         var notebook: OriginalPageTurns?
+        var preparedSurfaces = [UUID: Surface]()
         if let i = next.notebooks?.firstIndex(where: { $0.id == book }),
            let entry = next.notebooks?[i] {
             let opened = try await load(entry)
             guard opened.savedPage?.pageID == page else { throw PDFImportError.mismatch }
             next.notebooks?[i].parked = nil
+            preparedSurfaces = try await prepareMixed(entry, writer: opened.writer)
             notebook = opened
             live = nil
         } else if book == ordinary.originalID {
@@ -415,10 +543,11 @@ final class PDFLibrary<Background>: FilingCatalog {
             live = opened
         }
         try commit(next, live, notebook: notebook, admitted: admitted)
+        surfaces = preparedSurfaces
     }
 
     func createBlank(title: String, admitted: @MainActor () -> Bool) async throws {
-        guard !switching, index.intent == nil, !Task.isCancelled, !needsLibrary,
+        guard !recoveryOnly, !switching, index.intent == nil, !Task.isCancelled, !needsLibrary,
               !title.isEmpty, title.count <= 100, title.utf8.count <= 400,
               title == title.trimmingCharacters(in: .whitespacesAndNewlines),
               title.rangeOfCharacter(from: .controlCharacters) == nil,
@@ -456,7 +585,7 @@ final class PDFLibrary<Background>: FilingCatalog {
     }
 
     func addPDF(from file: URL, admitted: @MainActor () -> Bool) async throws {
-        guard !switching, index.intent == nil else { throw PDFImportError.unavailable }
+        guard !recoveryOnly, !switching, index.intent == nil else { throw PDFImportError.unavailable }
         switching = true
         defer { switching = false }
         guard admitted(), current.savedPage != nil else { throw PDFImportError.unavailable }
@@ -509,13 +638,167 @@ final class PDFLibrary<Background>: FilingCatalog {
         next.documents.append(Entry(receipt: receipt, title: title, order: book.pages.map(\.id)))
         next.recent = receipt.package
         try commit(next, live, admitted: admitted)
+        surfaces = [:]
     }
 
-    private func checkpoint(_ next: Index) throws {
+    private func encoded(_ value: Index) throws -> (Index, Data) {
+        var next = value
+        if next.version == 4 {
+            next.checkpoint = UUID()
+            next.digest = try next.checksum(reader)
+        }
         let bytes = try PropertyListEncoder().encode(next)
         guard bytes.count <= Self.indexLimit else { throw PDFImportError.limit }
+        return (next, bytes)
+    }
+
+    // Under the Library writer lock compare the exact last committed bytes,
+    // including reservations. Never roll back over a replacement catalog.
+    private func requireCurrentIndex() throws {
+        do {
+            let bytes = try Data(contentsOf: indexURL)
+            guard bytes == diskIndex else { throw PDFImportError.mismatch }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && diskIndex == nil {
+            return // first publication
+        } catch {
+            recoveryOnly = true
+            writable?.writer.fenceOrder()
+            throw error
+        }
+    }
+
+    private func checkpoint(_ value: Index, reservation: Bool = false) throws {
+        let (next, bytes) = try encoded(value)
+        try requireCurrentIndex()
         try bytes.write(to: indexURL, options: .atomic)
         index = next
+        diskIndex = bytes
+        if !reservation { catalogGeneration = next.checkpoint ?? UUID() }
+    }
+
+    // Resolve each immutable source once. Every visible or restorable PDF
+    // overlay needs a binding before the writer can become current.
+    private func prepareMixed(_ entry: Writable, writer: InkNotebook) async throws -> [UUID: Surface] {
+        var result = [UUID: Surface]()
+        let membership = Set(entry.restoreOrder ?? entry.order)
+        for asset in entry.assets ?? [] {
+            let original = try await imports.asset(asset.receipt)
+            guard original.source.count == asset.bytes, asset.pages.starts(with: original.pages)
+            else { throw PDFImportError.mismatch }
+            let book = PDFNotebook(package: entry.id, writer: writer, source: original.source,
+                                   pages: asset.pages, mixedAsset: asset.receipt.package)
+            let surface = Surface(book: book, background: try prepare(book))
+            for page in asset.pages {
+                guard membership.contains(page.id), original.pages.indices.contains(page.sourceIndex),
+                      original.pages[page.sourceIndex].geometry == page.geometry,
+                      result.updateValue(surface, forKey: page.id) == nil,
+                      !FileManager.default.fileExists(atPath: writer.paperDirectory
+                          .appendingPathComponent("folio-paper-\(page.id.uuidString).v1").path)
+                else { throw PDFImportError.mismatch }
+            }
+        }
+        return result
+    }
+
+    var canInsertPDF: Bool {
+        guard !recoveryOnly, !switching, index.intent == nil, canOrganizePages, let live = writable,
+              live.writer.deleted == nil, let page = live.savedPage else { return false }
+        return page.order.count < PDFImports.maxPages
+    }
+
+    @discardableResult
+    func insertPDF(from file: URL, after page: NotebookRoutes.Page, atEnd: Bool,
+                   admitted: @MainActor () -> Bool) async throws -> (count: Int, first: UUID) {
+        func step(_ label: String) throws {
+            #if PAGE_TRANSACTION_CHECK
+            try orderCheckpoint(label)
+            #endif
+        }
+        guard canInsertPDF, let live = writable, live.savedPage == page,
+              let anchor = page.order.firstIndex(of: page.pageID),
+              let i = index.notebooks?.firstIndex(where: { $0.id == page.book }),
+              let record = index.notebooks?[i], record.parked == nil, record.restoreOrder == nil,
+              page.order.starts(with: record.order), record.generation == live.writer.orderGeneration
+        else { throw PDFImportError.unavailable }
+        switching = true
+        defer { switching = false }
+        let writer = live.writer
+        func recheck() throws {
+            guard !Task.isCancelled, admitted(), live.savedPage == page, writer.canChangeOrder,
+                  writer.deleted == nil, writer.orderGeneration == record.generation
+            else { throw PDFImportError.unavailable }
+            try requireCurrentIndex()
+        }
+        try recheck()
+        let source = try await imports.capture(file)
+        let targets = source.pages.map(\.id)
+        guard let first = targets.first, targets.count + page.order.count <= PDFImports.maxPages,
+              record.fitsAssets(adding: source.source.count)
+        else { throw PDFImportError.limit }
+        let all = Set(targets + [source.receipt.package])
+        let known = Set(try await writer.pages.list())
+        guard all.count == targets.count + 1, all.isDisjoint(with: index.occupied()),
+              all.isDisjoint(with: ordinary.savedPage?.order ?? []), all.isDisjoint(with: known),
+              Set(page.order).isSubset(of: known) else { throw PDFImportError.mismatch }
+        var after = page.order
+        after.insert(contentsOf: targets, at: atEnd ? after.count : anchor + 1)
+        let asset = Asset(receipt: source.receipt, bytes: source.source.count, pages: source.pages)
+        let intent = Intent(book: page.book, active: page.pageID, generation: UUID(), after: after,
+                            reservations: [], insertion: asset, atEnd: atEnd, revision: page.revision,
+                            blankDigest: try reader.sha256(blankInk))
+        var reserved = index
+        reserved.version = 4
+        reserved.notebooks?[i].order = page.order
+        reserved.intent = intent
+        var final = reserved
+        final.notebooks?[i].order = after
+        final.notebooks?[i].generation = intent.generation
+        final.notebooks?[i].applyMappings(intent)
+        final.intent = nil
+        let publication = try encoded(final)
+        try step("before")
+        try recheck()
+        do { try checkpoint(reserved, reservation: true) }
+        catch { writer.fenceOrder(); throw error }
+        defer {
+            if !writer.orderUncertain && index.intent != nil {
+                var rollback = reserved
+                rollback.abandon(at: i)
+                do { try checkpoint(rollback) } catch { writer.fenceOrder() }
+            }
+        }
+        try step("intent")
+        try await imports.publish(source)
+        try step("asset")
+        try decode(blankInk)
+        for (k, id) in targets.enumerated() {
+            try recheck()
+            try await writer.pages.prepareCreation(id: id, archive: blankInk)
+            try step("ink\(k)")
+            let overlay = try await writer.pages.loadSaved(id)
+            guard overlay.revision == 0, overlay.ink == blankInk else { throw PDFImportError.mismatch }
+        }
+        let updated = try await prepareMixed(final.notebooks![i], writer: writer)
+        guard let active = writer.pages.snapshot(for: page.pageID), !active.pending else {
+            throw PDFImportError.unavailable
+        }
+        let saved = try await writer.pages.loadSaved(page.pageID)
+        guard saved.revision == page.revision, saved.ink == active.archive else { throw PDFImportError.mismatch }
+        try step("ready")
+        try recheck()
+        try writer.bindOrder(to: page.book)
+        try writer.installOrder(after, generation: intent.generation, tombstone: nil) {
+            try step("writer")
+            try requireCurrentIndex()
+            try publication.1.write(to: indexURL, options: .atomic)
+            index = publication.0
+            diskIndex = publication.1
+            catalogGeneration = index.checkpoint
+            try step("catalog")
+        }
+        surfaces = updated
+        try step("installed")
+        return (targets.count, first)
     }
 
     enum Operation {
@@ -544,7 +827,7 @@ final class PDFLibrary<Background>: FilingCatalog {
             #endif
         }
         defer { if case .edit(let draft, _) = operation { draft.cancel() } }
-        guard !switching, index.intent == nil, let live = writable, let from = live.savedPage,
+        guard !recoveryOnly, !switching, index.intent == nil, let live = writable, let from = live.savedPage,
               live.originalID == index.recent, live.writer.canChangeOrder,
               let i = index.notebooks?.firstIndex(where: { $0.id == index.recent }),
               let record = index.notebooks?[i], record.parked == nil,
@@ -588,13 +871,14 @@ final class PDFLibrary<Background>: FilingCatalog {
         func recheck() throws {
             guard !Task.isCancelled, admitted(), live.savedPage == from, writer.canChangeOrder
             else { throw PDFImportError.unavailable }
+            try requireCurrentIndex()
         }
         func view(_ id: UUID) -> NotebookRoutes.Page {
             .init(book: from.book, pageID: id, session: from.session, order: after, revision: 0)
         }
         // v3 prevents a v2 reader from silently dropping the intent or generation.
         var reserved = index
-        reserved.version = 3
+        reserved.version = max(reserved.version, 3)
         reserved.notebooks?[i].order = from.order
         reserved.intent = Intent(book: from.book, active: from.pageID, generation: generation,
                                  after: after, reservations: copies.map { Copy(source: $0.source, target: $0.target) })
@@ -602,10 +886,12 @@ final class PDFLibrary<Background>: FilingCatalog {
         final.notebooks?[i].order = after
         final.notebooks?[i].generation = generation
         final.notebooks?[i].restoreOrder = trash?.before
+        final.notebooks?[i].applyMappings(reserved.intent!)
         final.intent = nil
+        let updated = try await prepareMixed(final.notebooks![i], writer: writer)
         try recheck()
         do {
-            try checkpoint(reserved)
+            try checkpoint(reserved, reservation: true)
         } catch {
             writer.fenceOrder()
             throw error
@@ -634,7 +920,9 @@ final class PDFLibrary<Background>: FilingCatalog {
             try step("ink\(k)")
             let saved = try await writer.pages.loadSaved(copy.target)
             guard saved.ink == source.ink, saved.revision == 0 else { throw PDFImportError.mismatch }
-            try NotebookPaper.duplicate(paper, to: view(copy.target), in: writer.paperDirectory)
+            if surfaces[copy.source] == nil {
+                try NotebookPaper.duplicate(paper, to: view(copy.target), in: writer.paperDirectory)
+            }
             try step("paper\(k)")
             let verify = try await writer.pages.loadSaved(copy.source)
             guard verify.revision == source.revision, verify.ink == source.ink,
@@ -653,6 +941,7 @@ final class PDFLibrary<Background>: FilingCatalog {
             try checkpoint(final)
             try step("catalog")
         }
+        surfaces = updated
     }
 
     func turn(_ request: NotebookRoutes.Request, admitted: @MainActor () -> Bool)

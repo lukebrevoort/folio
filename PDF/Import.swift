@@ -23,6 +23,11 @@ struct PDFNotebook: Sendable {
     let source: Data
     let pages: [Page]
 
+    // Underlay bindings use the writable book identity. Storage lookup
+    // always uses the immutable asset, shared by any duplicated overlays.
+    var mixedAsset: UUID? = nil
+    var asset: UUID { mixedAsset ?? package }
+
     func background(for id: UUID) -> Page? { pages.first { $0.id == id } }
 }
 
@@ -117,7 +122,48 @@ actor PDFImports {
         }
     }
 
-    private func load(_ receipt: PDFReceipt, in directory: URL) async throws -> PDFNotebook {
+    // A mixed asset has no separate ink writer. Capture once before making
+    // reservations, then publish only the two immutable, verified files.
+    struct Asset: Sendable {
+        let receipt: PDFReceipt
+        let pages: [PDFNotebook.Page]
+        let source: Data
+        fileprivate let manifest: Data
+    }
+
+    func capture(_ selected: URL) throws -> Asset {
+        let bytes = try read(selected, limit: Self.maxBytes)
+        let pages = try layouts(bytes).enumerated().map {
+            PDFNotebook.Page(id: UUID(), sourceIndex: $0.offset, geometry: $0.element)
+        }
+        let manifest = Manifest(version: 1, package: UUID(), sourceSHA256: try reader.sha256(bytes), pages: pages)
+        let data = try PropertyListEncoder().encode(manifest)
+        guard data.count <= Self.maxManifest else { throw PDFImportError.limit }
+        let receipt = PDFReceipt(package: manifest.package, manifestSHA256: try reader.sha256(data))
+        return Asset(receipt: receipt, pages: pages, source: bytes, manifest: data)
+    }
+
+    func publish(_ asset: Asset) throws {
+        let id = asset.receipt.package.uuidString
+        let stage = root.appendingPathComponent(".pending-" + id, isDirectory: true)
+        let files = FileManager.default
+        try files.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        // Only this call's successful exclusive directory creation grants
+        // cleanup authority. Never remove the published asset or a prior stage.
+        var published = false
+        defer { if !published { try? files.removeItem(at: stage) } }
+        try asset.source.write(to: stage.appendingPathComponent("source.pdf"), options: .withoutOverwriting)
+        try asset.manifest.write(to: stage.appendingPathComponent("source.plist"), options: .withoutOverwriting)
+        try Task.checkCancellation()
+        try files.moveItem(at: stage, to: root.appendingPathComponent(id, isDirectory: true))
+        published = true
+    }
+
+    func asset(_ receipt: PDFReceipt) throws -> Asset {
+        try verified(receipt, in: root.appendingPathComponent(receipt.package.uuidString, isDirectory: true))
+    }
+
+    private func verified(_ receipt: PDFReceipt, in directory: URL) throws -> Asset {
         let data = try read(directory.appendingPathComponent("source.plist"), limit: Self.maxManifest, owned: true)
         guard try reader.sha256(data) == receipt.manifestSHA256 else { throw PDFImportError.mismatch }
         let manifest = try PropertyListDecoder().decode(Manifest.self, from: data)
@@ -130,6 +176,12 @@ actor PDFImports {
         guard sheets == pages.map(\.geometry), pages.map(\.sourceIndex) == Array(sheets.indices),
               Set(order).count == sheets.count else { throw PDFImportError.mismatch }
 
+        return Asset(receipt: receipt, pages: pages, source: bytes, manifest: data)
+    }
+
+    private func load(_ receipt: PDFReceipt, in directory: URL) async throws -> PDFNotebook {
+        let asset = try verified(receipt, in: directory)
+        let pages = asset.pages, bytes = asset.source, order = pages.map(\.id)
         // Never call resume(blank:) here. A missing notebook must not silently acquire a new page.
         let files = FileManager.default
         guard files.fileExists(atPath: directory.appendingPathComponent("folio-notebook.plist").path),

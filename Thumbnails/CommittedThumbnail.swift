@@ -8,6 +8,7 @@ final class ThumbnailBook {
     let session: UUID
     private let paper: CGSize
     private let pdf: PDFNotebook?
+    private var mixed: [UUID: PDFNotebook] = [:]
 
     init(ordinary: OriginalPageTurns, paper: CGSize) throws {
         guard try WriterNavigation.originalID(ordinary.writer) == ordinary.originalID else {
@@ -22,7 +23,8 @@ final class ThumbnailBook {
 
     // Library-created books use a registered UUID, independent of the first
     // page. Require the committed visit and its matching directory together.
-    init?(registered: OriginalPageTurns, source: NotebookRoutes.Page, paper: CGSize) {
+    init?(registered: OriginalPageTurns, source: NotebookRoutes.Page, paper: CGSize, mixed: [UUID: PDFNotebook] = [:]) {
+        self.mixed = mixed
         guard registered.savedPage == source, registered.originalID == source.book,
               registered.writer.paperDirectory.lastPathComponent == source.book.uuidString else { return nil }
         id = source.book
@@ -44,14 +46,16 @@ final class ThumbnailBook {
     func request(_ page: UUID) -> ThumbnailRequest? {
         guard writer.paperSession == session, writer.contains(page),
               !writer.pages.pendingPageIDs.contains(page) else { return nil }
-        let sheet = pdf?.background(for: page)
+        let document = pdf ?? mixed[page]
+        let sheet = document?.background(for: page)
+        if let document, document.writer !== writer || document.package != id || sheet == nil { return nil }
         if let pdf {
             guard let sheet, pdf.pages.indices.contains(sheet.sourceIndex),
                   pdf.pages[sheet.sourceIndex] == sheet else { return nil }
         }
         return ThumbnailRequest(book: id, page: page, root: writer.paperDirectory,
                                 paper: sheet?.geometry.paperSize ?? paper,
-                                sheet: sheet, source: pdf?.source)
+                                sheet: sheet, source: document?.source)
     }
 }
 

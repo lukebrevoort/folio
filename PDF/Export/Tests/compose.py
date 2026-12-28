@@ -1,4 +1,5 @@
 """Linux substitute for drawing a captured PDFExport.Snapshot. No writer access."""
+from copy import copy
 import io
 import json
 from pathlib import Path
@@ -7,8 +8,21 @@ import sys
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen.canvas import Canvas
 
-data = sys.stdin.buffer.read()
-source = PdfReader(io.BytesIO(data)) if data else None
+# Mounted writer frames distinct assets on stdin. The standalone fixed-PDF
+# checks still send one unframed document.
+sources = {}
+if len(sys.argv) == 4:
+    for key, length in json.loads(sys.argv[3]):
+        data = sys.stdin.buffer.read(int(length))
+        if key in sources or len(data) != int(length):
+            raise ValueError("invalid source frame")
+        sources[key] = PdfReader(io.BytesIO(data))
+    if sys.stdin.buffer.read(1):
+        raise ValueError("unexpected source bytes")
+else:
+    data = sys.stdin.buffer.read()
+    if data:
+        sources[None] = PdfReader(io.BytesIO(data))
 writer = PdfWriter()
 for layer in json.loads(sys.argv[2]):
     index = layer["sourceIndex"]
@@ -16,10 +30,15 @@ for layer in json.loads(sys.argv[2]):
     target = writer.add_blank_page(width, height)
     paper = layer.get("paper")
     if paper is None:
+        source = sources.get(layer.get("asset"))
         if source is None or type(index) is not int or not 0 <= index < len(source.pages):
             raise ValueError("invalid source page")
-        target.merge_transformed_page(source.pages[index], layer["matrix"])
-    elif source or index != -1 or paper not in {"blank", "ruled", "grid", "dot"}:
+        # Match the visual-only renderer. Drop annotations before pypdf
+        # clones their destinations, which may include entire omitted pages.
+        visual = copy(source.pages[index])
+        visual.pop("/Annots", None)
+        target.merge_transformed_page(visual, layer["matrix"])
+    elif layer.get("asset") is not None or index != -1 or paper not in {"blank", "ruled", "grid", "dot"}:
         raise ValueError("invalid notebook paper")
     if not layer["marks"] and paper in {None, "blank"}:
         continue

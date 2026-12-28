@@ -4,10 +4,18 @@ Open Library from the writer and choose **Import PDF**. The single-selection Fil
 
 ## Ownership and failure boundaries
 
-- Only the Library visit goes to `FolioInkModule` on the import request. The picker holds the originating Exact session view and window, ignores late callbacks and accepts one file. No provider URL is kept. The display title comes from the file name. Repeated titles get a suffix and each import gets a separate UUID.
+- For standalone imports, only the Library visit goes to `FolioInkModule` on the import request. The picker holds the originating Exact session view and window, ignores late callbacks and accepts one file. No provider URL is kept. The display title comes from the file name. Repeated titles get a suffix and each import gets a separate UUID.
 - `PDFLibrary` holds the ordinary writer lock. It publishes a [fixed-page package](../README.md), reopens it, checks the active drawing and prepares the PDFKit page transforms before replacing the small Library index atomically. Only registered packages are discoverable. A failed registration can clean up its own unlisted package. Termination before registration may leave unreferenced bytes. There is no directory scan, migration or orphan collector.
 - The active writer's existing page index determines Continue. The Library stores the last confirmed page of each inactive PDF. If the active copy is unavailable at launch, Library offers explicit recovery without writing another selection. A stale or unavailable target must not open a substitute page.
-- `PDFPaper` draws a [registered background](../Rendering/README.md) below the same transparent PencilKit canvas. The canvas owns scrolling and zoom. A new touch must start over the displayed paper. Save, edit history and page turns use the ordinary writer. Only blank notebooks append. PDF pages remain fixed.
+- `PDFPaper` draws a [registered background](../Rendering/README.md) below the same transparent PencilKit canvas. The canvas owns scrolling and zoom. A new touch must start over the displayed paper. Save, edit history and page turns use the ordinary writer. Standalone PDF books have fixed pages. Writable notebooks can append blank pages, including after an inserted PDF sheet.
+
+## Insert into an existing notebook
+
+Open a notebook created in Library. Save the current page, then choose **Pages → Insert PDF**. Check the notebook name and choose **After this page** or **At end**. The first option inserts the complete source run immediately after the current page. Both keep that page active. To use a different destination, open it first. The original recovery notebook and fixed PDF books cannot accept insertions. Restore any pending deleted pages before starting.
+
+Each inserted sheet keeps its original index, crop and rotation over immutable source bytes. Its editable drawing has a separate UUID and archive. Moving or restoring pages preserves these associations. Duplicating a sheet copies its overlay independently. The source replaces the paper pattern on those pages. Full and selected visual copies use current notebook order and original PDF geometry. Interactive links and forms are unsupported in copies. The source file itself is unchanged.
+
+Insertion records a version 4 Library intent before staging the source and empty overlays. The writer index commits the order before catalog publication. A cold open reconciles by generation and order, refusing an ambiguous snapshot. An interrupted attempt can leave unlisted private files and reserved IDs. Older readers reject this catalog. There is no automatic downgrade. The limit is 100 total pages at insertion, 16 MiB per PDF and 64 MiB of source assets per mixed notebook. Export has a separate byte budget shared with ink.
 
 ## Reproduce on Linux
 
@@ -18,6 +26,8 @@ bash scripts/check-exact.sh
 bash PDF/Tests/run.sh
 bash PDF/Rendering/Tests/run.sh
 bash PDF/Library/Tests/run.sh
+bash Pages/Tests/transaction.sh
+bash Library/Tests/run.sh --mixed
 bash PDF/Integration/Tests/run.sh
 CARGO_TARGET_DIR="$(mktemp -d)" bash PDF/Integration/Tests/entry.sh
 ```
