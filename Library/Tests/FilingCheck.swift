@@ -60,6 +60,29 @@ private struct FilingCheck {
         precondition(last.recent == first.recent && last.positions == first.positions)
         let reloaded = try NotebookOrganization(root: root).read(catalog.shelf(visit: fresh))
         precondition(reloaded.shelf == last)
+        var blank = packet
+        blank["destination"] = "createNotebook"
+        blank["visit"] = fresh.uuidString
+        blank["folder"] = folder.id.uuidString
+        precondition(FilingVisit.Request(blank) == nil)
+        blank["folder"] = ""
+        let add = FilingVisit.Request(blank)!
+        var admissions = 0
+        let denied = await nav.applyFiling(add) { admissions += 1; return admissions == 1 }
+        precondition(denied == nil && admissions > 1 && nav.committedLocation == .library(last))
+        guard let next = await nav.applyFiling(add, admitted: { true }), next != fresh,
+              case let .library(created)? = nav.committedLocation,
+              let book = created.items.first(where: { $0.title == "Studio" }) else {
+            fatalError("Missing blank notebook")
+        }
+        precondition(book.pageIDs.count == 1 && book.id != source.book && created.recent == last.recent)
+        let replay = await nav.applyFiling(add) { true }
+        blank["visit"] = next.uuidString
+        blank["title"] = " studio "
+        let duplicate = await nav.applyFiling(FilingVisit.Request(blank)!) { true }
+        precondition(replay == nil && duplicate == nil && nav.committedLocation == .library(created))
+        precondition(catalog.current.savedPage == source && catalog.shelf(visit: next).items.count == 2)
+        print("PASS blank root only, ownership loss, retry, stale replay, name collision and preserved Continue")
         print("PASS strict folder packets, owner loss, Retry, replay, empty folder identity and reopened projection")
     }
 

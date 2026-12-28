@@ -99,7 +99,7 @@ struct NotebookOrganization {
         return try project(catalog, layout)
     }
 
-    private func name(_ input: String) throws -> String {
+    func name(_ input: String) throws -> String {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         guard !value.isEmpty, value.count <= 100, value.utf8.count <= 400,
               value.rangeOfCharacter(from: .controlCharacters) == nil else { throw Failure.invalid }

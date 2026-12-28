@@ -70,5 +70,49 @@ def check(exe, root):
     assert existing() == before and not owned.exists()
 
 
+def writable(exe, root):
+    root.mkdir()
+    lecture(root / "Lecture.pdf", "Synthetic geometry")
+    library = root / "folio-pdfs"
+    books = root / "folio-notebooks"
+
+    def run(mode):
+        subprocess.run([exe, mode, root], check=True)
+
+    def read(path):
+        return plistlib.loads(path.read_bytes())
+
+    run("blank")
+    index = read(library / "library.plist")
+    assert index["version"] == 2 and not index["documents"]
+    travel, = index["notebooks"]
+    first = books / travel["id"]
+    assert list(books.iterdir()) == [first] and index["recent"] == first.name
+    assert not (first / "source.pdf").exists()
+    order = read(first / "folio-notebook.plist")["order"]
+    assert len(order) == 2 and travel["order"] == order[:1]
+    assert [read(first / "folio-pages" / (key + ".folio-page"))["ink"] for key in order] == [b"\x0b", b"\x16"]
+    ordinary = snapshot(root / "folio-pages")
+    run("blankCold")
+    parked = read(library / "library.plist")
+    travel, weather = parked["notebooks"]
+    assert travel["order"] == order and travel["parked"] == order[0]
+    second = books / weather["id"]
+    assert read(second / "folio-pages" / (weather["parked"] + ".folio-page"))["ink"] == b"!"
+    neighbor = snapshot(second)
+    saved = snapshot(first)
+    run("blankBack")
+    assert snapshot(first) == saved
+    held = root / "held"
+    first.rename(held)
+    run("blankMissing")
+    assert not first.exists()
+    held.rename(first)
+    run("blankRecovered")
+    assert snapshot(first) == saved and snapshot(second) == neighbor
+    assert snapshot(root / "folio-pages") == ordinary
+
+
 if __name__ == "__main__":
     check(sys.argv[1], Path(sys.argv[2]))
+    writable(sys.argv[1], Path(sys.argv[2] + "-writable"))
