@@ -129,6 +129,9 @@
             let drawing = canvas.drawingGestureRecognizer
             let tool = canvas.tool is PKEraserTool ? "eraser" : canvas.tool is PKInkingTool ? "pen" : "other"
             let touch = UITouch()
+            // Keep both endpoints on the centered fitted sheet, including
+            // an inserted PDF mounted at the smaller Pages tray height.
+            touch.point = CGPoint(x: canvas.bounds.width / 2 + 50, y: canvas.bounds.height / 2)
             let event = UIEvent(allTouches: [touch])
             drawing.numberOfTouches = phase == "begin" ? 1 : 0
             turn.touchesBegan([touch], with: event)
