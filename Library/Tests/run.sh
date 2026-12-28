@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash Library/Tests/run.sh [matched-base-commit | --trash | --notebooks | --folders | --filing | --thumbnails | --paper | --export | --schedule]
+# Usage: bash Library/Tests/run.sh [matched-base-commit | --pages | --trash | --notebooks | --folders | --filing | --thumbnails | --paper | --export | --schedule]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${EXACT_ROOT:?Use the clean pinned Exact checkout with the JS compiler}"
@@ -14,6 +14,7 @@ out=$(cd "$out" && pwd -P)
 echo "Disposable Library run $out"
 git rev-parse HEAD HEAD^{tree} > "$out/revision"
 mode=presentation
+if [[ ${1:-} == --pages ]]; then mode=pages; shift; test "$#" = 0; fi
 if [[ ${1:-} == --schedule ]]; then mode=schedule; shift; test "$#" = 0; fi
 if [[ ${1:-} == --export ]]; then mode=export; shift; test "$#" = 0; fi
 if [[ ${1:-} == --paper ]]; then mode=paper; shift; test "$#" = 0; fi
@@ -33,7 +34,7 @@ build() {
     fi
     if grep -q 'folio-thumbnail' "$source/app.json"; then
         cp Navigation/Tests/Linux/module.js "$source/modules/web/ink.js"
-        if [[ "$mode" == schedule || "$mode" == export || "$mode" == paper || "$mode" == thumbnails ]]; then
+        if [[ "$mode" == pages || "$mode" == schedule || "$mode" == export || "$mode" == paper || "$mode" == thumbnails ]]; then
             cp Thumbnails/Tests/module.js "$source/modules/web/previews.js"
             cp Paper/Tests/module.js "$source/modules/web/index.js"
         else
@@ -61,7 +62,7 @@ if [[ $# -gt 0 ]]; then
     mkdir -p "$out/before/owner"
     paper=()
     if git cat-file -e "$ref:Paper" 2>/dev/null; then paper=(Paper); fi
-    git archive "$ref" -- Storage/Sources/FolioStorage/PageStore.swift modules/apple Navigation Viewport PDF tests/lasso \
+    git archive "$ref" -- Storage/Sources/FolioStorage/PageStore.swift modules/apple Navigation Viewport PDF Pages tests/lasso \
         Library/{NotebookOrganization,FilingVisit}.swift Thumbnails "${paper[@]}" |
         tar -x -C "$out/before/owner"
     (cd "$out/before/owner"; bash PDF/Integration/Tests/compile.sh "$out/before/host")
@@ -78,6 +79,13 @@ mkdir "$out/store"
 touch "$out/store/.synthetic-test"
 python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, "PDF/Tests"); from fixture import lecture; lecture(Path(sys.argv[1]), "Reference pages")' "$out/store/Lecture.pdf"
 entry=(node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out" "$out/primary/site")
+if [[ "$mode" == pages ]]; then
+    for phase in pages pages-move pages-restore pages-cold; do
+        "${entry[@]}" '' "$phase" | tee -a "$out/checks.log"
+    done
+    (cd "$out"; sha256sum pages-*.png pages.json primary/app.plan checks.log revision > checksums.sha256)
+    exit 0
+fi
 if [[ "$mode" == trash ]]; then
     bun test Library/Tests/filing-bridge.test.mjs
     for phase in trash trash-cold; do
@@ -161,7 +169,7 @@ sha256sum -c "$out/sidecar.sha256" | tee -a "$out/checks.log"
 # Exercise the owner directly on the second catalog, never on the live one.
 swiftc -j 1 -swift-version 5 -warnings-as-errors "$optimization" -module-cache-path "$out/host/cache" \
     "$out/host/PageStore.swift" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
-    Navigation/*.swift PDF/*.swift PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Library/*.swift \
+    Navigation/*.swift PDF/*.swift PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Library/*.swift Pages/PageSelection.swift Paper/{NotebookPaper,PaperPattern}.swift \
     Library/{NotebookOrganization,FilingVisit}.swift Library/Tests/FilingCheck.swift -o "$out/filing"
 for phase in seed cold; do
     "$out/filing" "$out/peer/store" "$phase" | tee -a "$out/checks.log"

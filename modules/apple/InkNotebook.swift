@@ -39,7 +39,17 @@ enum InkNotebookError: Error { case unsavedInk }
 
 @MainActor
 final class InkNotebook {
+    struct Deleted: Codable, Equatable {
+        let generation: UUID
+        let before, remaining: [UUID]
+    }
+
     private struct Index: Codable, Equatable {
+        // Only writable books explicitly adopted by the Pages transaction
+        // use authoritative membership. Legacy notebook discovery is unchanged.
+        var orderOwner: UUID?
+        var orderGeneration: UUID?
+        var deleted: Deleted?
         var order: [UUID] = []
         var active: UUID?
         var pendingCreation: UUID?
@@ -55,7 +65,47 @@ final class InkNotebook {
 
     private var index: Index
     private let writeIndex: (Data, URL) throws -> Void
-    var active: UUID? { index.active }
+    private(set) var orderUncertain = false
+    func fenceOrder() { orderUncertain = true }
+    var active: UUID? { orderUncertain ? nil : index.active }
+    var orderOwner: UUID? { index.orderOwner }
+    var orderGeneration: UUID? { index.orderGeneration }
+
+    func bindOrder(to book: UUID) throws {
+        try ensureSaved()
+        guard canChangeOrder, index.orderOwner == nil || index.orderOwner == book else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if index.orderOwner == nil {
+            var next = index
+            next.orderOwner = book
+            try save(next)
+        }
+    }
+
+    var deleted: Deleted? { index.deleted }
+    var canChangeOrder: Bool { !orderUncertain && index.pendingCreation == nil }
+
+    // Sole commit point. Never expose the new active surface before the
+    // matching catalog checkpoint is durable. Uncertain writes require reopen.
+    func installOrder(_ order: [UUID], generation: UUID, tombstone: Deleted?,
+                      publish: () throws -> Void) throws {
+        try ensureSaved()
+        guard canChangeOrder, orderOwner != nil, let id = active, order.contains(id),
+              Set(order).count == order.count, order.first == firstPageID else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var next = index
+        next.order = order
+        next.orderGeneration = generation
+        next.deleted = tombstone
+        orderUncertain = true
+        try writeIndex(PropertyListEncoder().encode(next), indexURL)
+        try publish()
+        index = next
+        renewPaperSession()
+        orderUncertain = false
+    }
     var firstPageID: UUID? { index.order.first }
 
     init(directory: URL, writeIndex: @escaping (Data, URL) throws -> Void = {
@@ -74,7 +124,18 @@ final class InkNotebook {
     func resume(blank: Data) async throws {
         let ids = try await pages.list()
         var next = index
-        for id in ids where id != next.pendingCreation && !next.order.contains(id) { next.order.append(id) }
+        guard !orderUncertain else { throw InkNotebookError.unsavedInk }
+        if next.orderOwner != nil {
+            // Unlisted files include interrupted copies and recoverable trash.
+            guard !next.order.isEmpty, Set(next.order).isSubset(of: ids) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        } else {
+            guard next.deleted == nil, next.orderGeneration == nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            for id in ids where id != next.pendingCreation && !next.order.contains(id) { next.order.append(id) }
+        }
         if next.order.isEmpty {
             try await create(blank: blank)
             return
@@ -85,6 +146,7 @@ final class InkNotebook {
 
     func create(blank: Data) async throws {
         try ensureSaved()
+        guard index.deleted == nil else { throw InkNotebookError.unsavedInk }
         let id = index.pendingCreation ?? UUID()
         if index.pendingCreation == nil {
             var reserved = index
@@ -101,7 +163,7 @@ final class InkNotebook {
     }
 
     func ensureSaved() throws {
-        if !pages.pendingPageIDs.isEmpty { throw InkNotebookError.unsavedInk }
+        if orderUncertain || !pages.pendingPageIDs.isEmpty { throw InkNotebookError.unsavedInk }
     }
 
     func contains(_ id: UUID) -> Bool { index.order.contains(id) }
@@ -114,12 +176,18 @@ final class InkNotebook {
     }
 
     func updateTool(_ tool: PenSettings) throws {
+        guard !orderUncertain else { throw InkNotebookError.unsavedInk }
         var next = index
         next.tool = tool
         if next != index { try save(next) }
     }
 
     func state(saving: Bool, canvasMounted: Bool = false, visibleStrokeCount: Int = 0) -> [String: Any] {
+        if orderUncertain {
+            return ["ready": false, "canvasMounted": false, "visibleStrokeCount": 0, "error": "Reopen notebook",
+                    "active": "", "pages": [], "dirty": false, "failed": true, "canUndo": false, "canRedo": false,
+                    "tool": index.tool.reply]
+        }
         let snapshot = active.flatMap(pages.snapshot(for:))
         let pending = !pages.pendingPageIDs.isEmpty
         return [

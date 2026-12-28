@@ -33,16 +33,16 @@ final class NotebookPaper {
         return page
     }
 
-    private func file(_ page: NotebookRoutes.Page) -> URL {
-        navigation.writer.paperDirectory.appendingPathComponent("folio-paper-\(page.pageID.uuidString).v1")
+    private static func file(_ page: NotebookRoutes.Page, _ directory: URL) -> URL {
+        directory.appendingPathComponent("folio-paper-\(page.pageID.uuidString).v1")
     }
 
-    private func record(_ page: NotebookRoutes.Page, _ style: PaperStyle) -> Data {
+    private static func record(_ page: NotebookRoutes.Page, _ style: PaperStyle) -> Data {
         Data("FolioPaper/1 \(page.book) \(page.pageID) \(style.rawValue)\n".utf8)
     }
 
-    private func read(_ page: NotebookRoutes.Page) throws -> PaperStyle {
-        let url = file(page)
+    static func read(_ page: NotebookRoutes.Page, in directory: URL) throws -> PaperStyle {
+        let url = file(page, directory)
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular,
@@ -57,9 +57,15 @@ final class NotebookPaper {
         return style
     }
 
+    static func duplicate(_ style: PaperStyle, to page: NotebookRoutes.Page, in directory: URL) throws {
+        let url = file(page, directory)
+        try record(page, style).write(to: url, options: .withoutOverwriting)
+        guard try read(page, in: directory) == style else { throw Failure.unreadable }
+    }
+
     func displayed() throws -> Selection {
         let page = try current()
-        return Selection(page: page, style: try read(page))
+        return Selection(page: page, style: try Self.read(page, in: navigation.writer.paperDirectory))
     }
 
     func begin() throws -> Selection {
@@ -77,9 +83,9 @@ final class NotebookPaper {
         guard pending == selection.id else { throw Failure.stale }
         pending = nil
         let page = try current()
-        guard page == selection.page, try read(page) == selection.style else { throw Failure.stale }
+        guard page == selection.page, try Self.read(page, in: navigation.writer.paperDirectory) == selection.style else { throw Failure.stale }
         guard style != selection.style else { return }
         try Task.checkCancellation()
-        try record(page, style).write(to: file(page), options: .atomic)
+        try Self.record(page, style).write(to: Self.file(page, navigation.writer.paperDirectory), options: .atomic)
     }
 }
