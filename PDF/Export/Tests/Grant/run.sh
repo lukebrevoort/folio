@@ -7,7 +7,7 @@ trap 'rm -rf -- "$d"' EXIT
 sed 's/^import Darwin$/import Glibc/' Storage/Sources/FolioStorage/PageStore.swift > "$d/PageStore.swift"
 swiftc -j 1 -swift-version 5 -warnings-as-errors -module-cache-path "$d/cache" \
     "$d/PageStore.swift" modules/apple/{InkPages,InkNotebook}.swift Viewport/{PageSwipe,PaperViewport}.swift \
-    Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift PDF/*.swift PDF/Library/*.swift \
+    Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift PDF/*.swift PDF/Library/*.swift Pages/PageSelection.swift Paper/{NotebookPaper,PaperPattern}.swift \
     PDF/Tests/TestReader.swift PDF/Export/*.swift PDF/Export/Tests/Grant/*.swift -o "$d/check"
 python3 -B - "$d" <<'PY'
 import sys

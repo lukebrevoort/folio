@@ -47,7 +47,7 @@ cp "$root/modules/apple/"{FolioInk.swift,InkNotebook.swift,InkPages.swift,InkLas
 cp "$root/Navigation/"{NotebookRoutes,OriginalPageTurns,SavedShelf,WriterNavigation}.swift "$stage/modules/apple/"
 cp "$root/Viewport/"{PageSwipe,PaperViewport}.swift "$stage/modules/apple/"
 cp "$root/PDF/"{Geometry,Import,PageTurns,Quartz}.swift "$stage/modules/apple/"
-cp "$root/PDF/Library/PDFLibrary.swift" "$stage/modules/apple/"
+cp "$root/Pages/PageSelection.swift" "$root/PDF/Library/PDFLibrary.swift" "$stage/modules/apple/"
 cp "$root/PDF/Export/"{PDFExport,PDFExportHost,SelectedPDFGrant,AnnotatedPDF,PDFCopyPicker}.swift "$stage/modules/apple/"
 cp "$root/Paper/"{NotebookPaper,PaperPattern}.swift "$root/Paper/Apple/WriterPaper.swift" "$stage/modules/apple/"
 cp "$root/Thumbnails/Scheduling/ThumbnailScheduler.swift" "$stage/modules/apple/"

@@ -19,7 +19,7 @@ FILES = ("app.contract", "saved-library.contract", "Navigation/NotebookRoutes.sw
          "modules/apple/FolioInk.swift", "modules/apple/InkNotebook.swift", "modules/apple/InkPages.swift",
          "lasso.contract", "lasso.ts", "modules/apple/InkLasso.swift", "modules/apple/LassoGeometry.swift",
          "PDF/Geometry.swift", "PDF/Import.swift", "PDF/PageTurns.swift", "PDF/Quartz.swift",
-         "PDF/Library/PDFLibrary.swift", "PDF/Rendering/Underlay.swift", "PDF/Rendering/PDFKitRenderer.swift",
+         "Pages/PageSelection.swift", "PDF/Library/PDFLibrary.swift", "PDF/Rendering/Underlay.swift", "PDF/Rendering/PDFKitRenderer.swift",
          "PDF/Apple/PDFPicker.swift", "PDF/Apple/PDFPaper.swift",
          "PDF/Export/PDFExportHost.swift", "PDF/Export/SelectedPDFGrant.swift",
          "PDF/Export/PDFExport.swift", "PDF/Export/AnnotatedPDF.swift", "PDF/Export/PDFCopyPicker.swift",

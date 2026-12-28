@@ -19,6 +19,10 @@ final class OrganizerPresentation {
     init?(source: NotebookRoutes.Page, paper: CGSize, library: PDFLibrary<PDFPicker.Background>) {
         if let pdf = library.openedPDF {
             book = ThumbnailBook(imported: pdf)
+        } else if library.current.writer !== library.ordinary.writer {
+            guard let registered = ThumbnailBook(registered: library.current, source: source, paper: paper)
+                else { return nil }
+            book = registered
         } else {
             guard let ordinary = try? ThumbnailBook(ordinary: library.ordinary, paper: paper) else { return nil }
             book = ordinary

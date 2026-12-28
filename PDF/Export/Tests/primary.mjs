@@ -155,7 +155,13 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
       assert(await get('pdf-export-selected').isDisabled());
       assert.equal(await get('export-pdf').count(),0);
       const live=await state();
-      assert(live.pdfChoosing && live.exportTicket);
+      assert(live.pdfChoosing && live.exportTicket && live.fixedPages);
+      assert.equal(live.pageTicket,'');
+      assert.equal(live.pageSelecting,false);
+      for(const control of ['pages-select','pages-restore','pages-trash','pages-duplicate','pages-move'])
+        assert.equal(await get(control).count(),0);
+      await reject({...ticket(live),op:'organizePages',action:'begin',value:''});
+      assert.deepEqual(identity(await state()),identity(live));
       assert.deepEqual(live.pdfSelection,[]);
       return ticket(live);
     };

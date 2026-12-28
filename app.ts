@@ -16,6 +16,7 @@ const offline = (error: string): Result<'writingState'> => ({
   exportTicket: '',
   pdfChoosing: false,
   pdfSelection: [],
+  pageRecovery: false, pageTicket: '', pageSelecting: false, selectedPages: [], pageTrash: '',
   swipeAvailable: false,
   fixedPages: false,
   paperArea: {left: 0, top: 0, width: 0, height: 0},
@@ -110,6 +111,26 @@ export const sources: Sources = {
     } catch {
       return denied;
     }
+    return denied;
+  },
+  async organizePages(args, _store, _storage, native) {
+    const [action, value, ticket, page, book, visit, revision] = args;
+    const denied = { ok: false, error: 'Pages could not be changed. Reopen Pages and try again.' };
+    if (!native?.available || args.length !== 7 || !uuid(ticket) || !uuid(page) ||
+        !uuid(book) || !uuid(visit) || !version(revision) ||
+        !['begin', 'toggle', 'move', 'duplicate', 'trash', 'restore', 'cancel'].includes(action) ||
+        (value === '' ? ['toggle','restore'].includes(action)
+                      : !['toggle','move','restore'].includes(action) || !uuid(value))) return denied;
+    const request = { op: 'organizePages', action, value, ticket, page, book, visit, revision, source: page, folder: '' };
+    try {
+      const result = await native.later({ ...request });
+      const receipt = result.receipt;
+      if (result.ok === true && result.error === '' && receipt && typeof receipt === 'object' &&
+          !Array.isArray(receipt) && Object.keys(receipt).length === Object.keys(request).length &&
+          Object.entries(request).every(([k,v]) => (receipt as Record<string, unknown>)[k] === v)) {
+        return { ok: true, error: '' };
+      }
+    } catch { /* Only the writer can confirm a new order. */ }
     return denied;
   },
   async changePaper(args, _store, _storage, native) {
