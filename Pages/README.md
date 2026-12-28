@@ -1,4 +1,19 @@
-# Pages selection planner
+# Organize pages in a Library-created notebook
+
+Open Pages, choose Select and tap one or more cards. Move places the
+selection before another card or at the end, in source order. Duplicate
+inserts each copy after its source. Confirm Trash to hide the batch. Use
+Restore pages before appending or organizing again. Cancel discards a
+selection without changing the order. The original recovery book and
+fixed PDFs retain their existing page navigation.
+
+Run `bash Library/Tests/run.sh --pages` on Linux with the pinned Exact,
+Chromium and Swift test setup. Four writer processes exercise distinct
+marks and paper, keyboard selection, order, active focus and cold restore.
+A separate synthetic store with a missing writer tests recovery. The app
+uses the production catalog and writer with Linux drawing doubles.
+
+## Selection planner
 
 Run `bash Pages/Tests/run.sh` with Swift 6 on PATH. The Linux check uses
 the actual notebook, writer navigation and temporary page store with
@@ -50,7 +65,12 @@ exact-order checks still apply outside recovery.
 
 On adoption the writer binds its index to the book. Resume ignores unlisted
 files there, including interrupted copies. Those files are retained and can
-consume storage. Legacy discovery elsewhere remains unchanged. Tests cover
+consume storage. The catalog records abandoned target IDs, including any
+that were reserved but never written. No automatic cleanup takes place.
+If a well-formed intent cannot reconcile, the read-only Library shows raw
+catalog titles, potentially including earlier names or entries in Library
+Trash. It exposes no page links or Continue. A fresh launch retries recovery.
+Legacy discovery elsewhere remains unchanged. Tests cover
 process interruption, lost acknowledgments and corruption controls. They
 do not establish filesystem power-loss durability or native input behavior.
 
