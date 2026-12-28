@@ -13,7 +13,7 @@ for mode in ordinary fixed after end; do
     mkdir -p "$out/store"
     touch "$out/store/.synthetic-test"
     python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0,"PDF/Tests"); from fixture import lecture; lecture(Path(sys.argv[1]), "Reference pages")' "$out/store/Lecture.pdf"
-    for suffix in '' -cold; do
+    for suffix in -seed '' -cold; do
         node Library/Tests/entry.mjs "$build/host/connected" "$build/organization" "$out" \
             "$build/primary/site" '' "paper-drag-$mode$suffix"
     done

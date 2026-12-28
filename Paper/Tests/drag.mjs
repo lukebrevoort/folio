@@ -17,8 +17,8 @@ export async function drag(mode,{page,get,send,state,mounted,shelf,inventory,out
     assert((await send({fixture:'stroke',value,x,y,width})).ok);
     await mounted();
   };
-  const first=await mounted();
-  if(!cold) {
+  await mounted();
+  if(mode.endsWith('-seed')) {
     if(kind==='fixed'){
       await shelf();await get('library-import-pdf').click();
       assert((await mounted()).fixedPages);
@@ -50,6 +50,8 @@ export async function drag(mode,{page,get,send,state,mounted,shelf,inventory,out
     await stroke(0x1e52ad,48,56,32);
     await stroke(0x1e52ad,48,72,24);
     await stroke(0xad3946,48,112,36);
+    assert.equal((await mounted()).visibleStrokeCount,3);
+    return;
   }
   const live=await mounted();
   assert.equal(live.pdfSheet,pdf);
