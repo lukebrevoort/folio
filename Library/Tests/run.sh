@@ -114,7 +114,7 @@ if [[ "$mode" == schedule ]]; then
 fi
 if [[ "$mode" == export ]]; then
     bun test PDF/Export/Tests/bridge.test.mjs
-    for phase in seed file cold guards unsaved edit reopen; do
+    for phase in seed file selected cold guards unsaved edit reopen; do
         "${entry[@]}" '' "export-$phase" | tee -a "$out/checks.log"
     done
     python3 -B PDF/Export/Tests/inspect_copy.py "$out" | tee -a "$out/checks.log"
