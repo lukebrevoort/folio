@@ -119,7 +119,7 @@ still specifies new fixed packages. This oracle models an extension, not an
 implemented existing-notebook import path.
 
 Run `node verification/formal/crud-identity/import-check.js`.
-Hosted V8: **17 fixed cases passed; six mutants rejected**. Node is a reproduction
+Hosted V8: **20 fixed cases passed; nine mutants rejected**. Node is a reproduction
 command, not an observed run. The earlier check.js remains 22 cases/15 mutants.
 
 The import oracle checks explicit destination, writer/visit/revision admission,
@@ -129,16 +129,22 @@ source samples and original sheet index/crop/rotation. New-notebook success also
 checks the original notebook order. Reserved ID exclusion is a proposed
 precondition; the oracle has no reservation persistence protocol.
 
-Insertion slot 1 is a proposed parameter, not accepted product policy.
-Writer B admission and destination identity are separate: targeting another
-existing book is not prohibited here. Which destinations the current writer may
-admit, insertion position, metadata, fixed-page eligibility and mixed PDF/ink
-ownership require the Pages owner's contract before production acceptance.
+Accepted Pages handoff rules (task-owner acceptance, not yet established by
+public production import code): keep new fixed PDF notebook creation; insertion
+into an existing notebook requires the currently open Library-created writable
+notebook. Default insertion is after the active page; explicit end is allowed.
+Original recovery notebooks, fixed PDFs and other parked notebooks refuse.
+Fresh IDs preserve original immutable sheet index/crop/rotation with independent
+ink. The remaining storage-format and UI integration details are not modeled.
+
+Abstract recovery accepts exactly the original or the committed full snapshot,
+refuses a mixed snapshot, and is idempotent. This is an invariant oracle, not a
+recovery algorithm or implementation of persistence, Retry or diagnostics.
 
 Reopen is JSON copying. Duplicate/reorder/trash/restore/export are direct
 abstract fixture transforms checking provenance preservation, not product action
-implementations. Six mutants admit stale actions, leak partial publication, swap
-indices, alter a neighbor, replace handwriting or ignore reserved IDs.
+implementations. Nine mutants admit stale actions, leak partial publication, swap
+indices, alter a neighbor, replace handwriting, ignore reserved IDs, admit ineligible destinations, misplace insertion or repeat a recovered insertion.
 Failure flags represent refusal before the abstract atomic publication.
 A fresh request after refusal is not an implementation of Retry or a claim
 about ambiguous writes.
