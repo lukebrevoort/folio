@@ -29,3 +29,17 @@ and trash records. InkNotebook.resume currently reattaches unindexed files.
 Validate source revisions, visit and admission after awaits and immediately
 before publication. Bind restores to a live trash generation. Rotate visits
 on success and reconcile uncertain writes before accepting another command.
+
+## Disposable persistence check
+
+Run `bash Pages/Tests/durable.sh`. Six processes share one new synthetic
+directory. A single locked manifest holds order, immutable ink and paper
+samples, reservations and trash. Cold open discards incomplete reservations.
+A lost publication reply fences the writer until reopen. One pending trash
+batch blocks structural edits until restoration. Recovery requires the
+current generation, visit and unchanged remaining order. It restores IDs
+at their original positions, including nonadjacent removals.
+
+This exercises atomic file replacement and injected interruptions only.
+The manifest is not the app's notebook format, a power-loss guarantee or
+a migration. Production resume, page files and paper still need integration.
