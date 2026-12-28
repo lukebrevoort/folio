@@ -58,6 +58,68 @@ class Writer:
         assert self.proc.wait(timeout=10) == 0
 
 
+def turn_contacts(executable, root):
+    root.mkdir()
+    (root / ".synthetic-test").touch()
+    lecture(root / "Lecture.pdf", "Turn contact")
+    w = Writer(executable, root)
+
+    def check(kind):
+        before = w.mark(17, 39, 49)
+        keys = ("book", "visit", "active", "pages", "revision", "dirty", "failed", "canUndo", "canRedo")
+        files = snapshot(root)
+        for tool in ("pen", "eraser"):
+            w.send(fixture="props", props=dict(bookId=before["book"], visitId=before["visit"],
+                                               pageId=before["active"], inkTool=tool))
+            for phase in ("begin", "move", "release", "queued"):
+                assert w.send(fixture="turnContact", phase=phase) == {"ok": True, "tool": tool}
+                after = w.state()
+                assert after["canvasMounted"] and all(after[k] == before[k] for k in keys), (kind, tool, phase)
+                assert w.send(fixture="inspect") == {"drawing": [17], "input": True}
+                assert snapshot(root) == files, (kind, tool, phase)
+        assert w.send(fixture="turnContact", phase="idle") == {"ok": True, "tool": "eraser"}
+        w.mount([])
+        fresh = w.state()
+        assert fresh["book"] == before["book"] and fresh["visit"] != before["visit"]
+        source = [p["id"] for p in before["pages"]].index(before["active"])
+        assert fresh["active"] == fresh["pages"][source + 1]["id"]
+        if kind == "ordinary":
+            assert len(fresh["pages"]) == 2 and fresh["pages"][:1] == before["pages"]
+        else:
+            assert fresh["pages"] == before["pages"] and fresh["pdfSheet"]
+        for path, data in files.items():
+            if path.suffix in (".folio-page", ".pdf"):
+                assert (root / path).read_bytes() == data
+        print("PASS", kind, "Pen and Eraser contact at begin, move, release and dequeue, then one fitted turn")
+
+    w.mount([])
+    check("ordinary")
+    shelf = w.leave()
+    assert w.send(op="importPDF", visit=shelf["visit"])["ok"]
+    assert w.mount([])["fixedPages"]
+    check("standalone")
+    shelf = w.leave()
+    assert w.send(op="fileNotebook", visit=shelf["visit"], folder="", title="Mixed", destination="createNotebook")["ok"]
+    shelf = w.state()["shelf"]
+    book = next(item["id"] for item in shelf["items"] if item["title"] == "Mixed")
+    assert w.resume(shelf, next(p for p in shelf["positions"] if p["notebookID"] == book))
+    page = w.mount([])
+    w.send(fixture="paperFrame", width=800, height=900)
+    w.send(fixture="props", props=dict(bookId=book, visitId=page["visit"], pageId=page["active"],
+                                       inkTool="pen", pageTray="1"))
+    for action in ("begin", "after"):
+        s = w.state()
+        assert w.send(op="insertPDF", action=action, book=book, page=s["active"], visit=s["visit"],
+                      revision=s["revision"], ticket=s["insertTicket"])["ok"], (action, bool(s["insertTicket"]))
+    mixed = w.mount([])
+    assert w.action("openPage", mixed, mixed["pages"][1]["id"])
+    w.mount([])
+    inserted = w.state()
+    assert inserted["pdfSheet"] and not inserted["fixedPages"]
+    check("inserted")
+    w.stop()
+
+
 def main(executable, root):
     root.mkdir()
     (root / ".synthetic-test").touch()
@@ -165,3 +227,4 @@ def main(executable, root):
 
 if __name__ == "__main__":
     main(sys.argv[1], Path(sys.argv[2]))
+    turn_contacts(sys.argv[1], Path(sys.argv[2] + "-contact"))
