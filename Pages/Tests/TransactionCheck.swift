@@ -13,6 +13,7 @@ struct TransactionCheck {
       try await writer.resume(blank: Data())
       return
     }
+    RecoveryCheck.failCheckpoint = mode == "failedCheckpoint"
     let cat: Catalog
     do {
       cat = try await PDFLibrary(
@@ -24,6 +25,40 @@ struct TransactionCheck {
         return
       }
       throw error
+    }
+    if mode == "hold" || mode == "failedCheckpoint" {
+      precondition(cat.needsLibrary && cat.pageOrderNeedsRecovery && !cat.canOrganizePages)
+      let original = cat.ordinary.savedPage!
+      let nav = try WriterNavigation(writer: cat.ordinary.writer, catalog: cat,
+                                     settled: { true }, decode: { _ in })
+      guard case let .library(shelf)? = nav.committedLocation else { fatalError("No recovery shelf") }
+      precondition(shelf.isValid && shelf.recent == nil && shelf.recoveryBook == nil)
+      precondition(shelf.positions.isEmpty && shelf.items.allSatisfy { $0.pageIDs.isEmpty })
+      precondition(!nav.canFile(visit: shelf.visit) && !nav.canImport(visit: shelf.visit))
+      let state = nav.state(saving: false, mounted: false, strokes: 0, swipe: false)
+      precondition(state["pageRecovery"] as? Bool == true && state["inLibrary"] as? Bool == true)
+      precondition((state["error"] as? String)?.contains("reopen Folio") == true)
+      do {
+        try await cat.open(book: original.book, page: original.pageID, admitted: { true })
+        fatalError("open in recovery")
+      } catch PDFImportError.unavailable {}
+      do {
+        try await cat.createBlank(title: "Denied", admitted: { true })
+        fatalError("create in recovery")
+      } catch PDFImportError.unavailable {}
+      do {
+        try await cat.addPDF(from: root, admitted: { true })
+        fatalError("import in recovery")
+      } catch PDFImportError.unavailable {}
+      let draft = PageSelection(displayed: original, fixedPages: false)!
+      precondition(draft.toggle(original.pageID))
+      do {
+        try await cat.organize(.edit(draft, .duplicate), admitted: { true })
+        fatalError("organize in recovery")
+      } catch PDFImportError.unavailable {}
+      precondition(nav.committedLocation == .library(shelf) && cat.current.savedPage == original)
+      print("held")
+      return
     }
     if mode == "unpark" {
       precondition(cat.current.originalID == cat.ordinary.originalID)

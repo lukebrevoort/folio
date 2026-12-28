@@ -1,5 +1,11 @@
 import Foundation
 
+#if PAGE_TRANSACTION_CHECK
+@MainActor enum RecoveryCheck {
+    static var failCheckpoint = false
+}
+#endif
+
 /// The ordinary notebook keeps its original location, format and writer lock.
 /// A registered PDF has its own fixed page set. Only the active writer owns
 /// its current position. Inactive covers remember the last confirmed UUID.
@@ -22,6 +28,16 @@ final class PDFLibrary<Background>: FilingCatalog {
         var parked: UUID?
         var generation: UUID?
         var restoreOrder: [UUID]?
+        // Reservation history only. A target may never have reached disk.
+        // Never treat these IDs as live membership or permission to delete.
+        var abandonedTargets: [UUID]?
+
+        var validTargets: Bool {
+            guard let targets = abandonedTargets else { return true }
+            let reserved = Set(targets)
+            return reserved.count == targets.count && reserved.isDisjoint(with: order)
+                && reserved.isDisjoint(with: restoreOrder ?? [])
+        }
     }
 
     private struct Index: Codable {
@@ -31,6 +47,14 @@ final class PDFLibrary<Background>: FilingCatalog {
         var documents: [Entry]
         var notebooks: [Writable]?
         var intent: Intent?
+
+        mutating func abandon(at i: Int) {
+            if let targets = intent?.reservations.map(\.target), !targets.isEmpty {
+                let prior = notebooks?[i].abandonedTargets ?? []
+                notebooks?[i].abandonedTargets = prior + targets
+            }
+            intent = nil
+        }
     }
 
     private struct Copy: Codable {
@@ -47,7 +71,7 @@ final class PDFLibrary<Background>: FilingCatalog {
             let before = record.order
             let sourceIDs = Set(before)
             let targetIDs = Set(after)
-            guard after != before, after.first == before.first, after.contains(active),
+            guard targetIDs.isDisjoint(with: record.abandonedTargets ?? []), after != before, after.first == before.first, after.contains(active),
                   sourceIDs.contains(active), targetIDs.count == after.count,
                   generation != record.generation else { return false }
             if let inverse = record.restoreOrder {
@@ -87,9 +111,12 @@ final class PDFLibrary<Background>: FilingCatalog {
     private let notebookRoot: URL
     private let blankInk: Data
     private var switching = false
+    private var recoveryOnly = false
     private static var indexLimit: Int { 2 * 1024 * 1024 }
 
-    var needsLibrary: Bool { document == nil && writable == nil && index.recent != ordinary.originalID }
+    var needsLibrary: Bool {
+        recoveryOnly || (document == nil && writable == nil && index.recent != ordinary.originalID)
+    }
     var fixedPages: Bool { document != nil }
     var background: Background? { document?.background }
     // The immutable import and existing writer, only while this document is active.
@@ -132,10 +159,12 @@ final class PDFLibrary<Background>: FilingCatalog {
         index = stored ?? Index(version: 1, ordinary: original, recent: original, documents: [])
         guard (index.version == (index.notebooks == nil ? 1 : 2) ||
                (index.version == 3 && index.notebooks != nil)),
-              index.version == 3 || (index.intent == nil && index.notebooks?.contains(where: { $0.generation != nil || $0.restoreOrder != nil }) != true),
+              index.version == 3 || (index.intent == nil && index.notebooks?.contains(where: {
+                  $0.generation != nil || $0.restoreOrder != nil || $0.abandonedTargets != nil
+              }) != true),
               index.ordinary == original, !record.pending,
               (index.notebooks ?? []).allSatisfy({ entry in
-                  !entry.title.isEmpty && !entry.order.isEmpty &&
+                  entry.validTargets && !entry.title.isEmpty && !entry.order.isEmpty &&
                       Set(entry.order).count == entry.order.count &&
                       (entry.id != index.recent || entry.parked == nil)
               }),
@@ -151,16 +180,33 @@ final class PDFLibrary<Background>: FilingCatalog {
                   let record = index.notebooks?[i], record.parked == nil,
                   intent.matches(record)
             else { throw PDFImportError.mismatch }
-            let opened = try await load(record, intent: intent)
-            var resolved = index
-            guard let saved = opened.savedPage else { throw PDFImportError.mismatch }
-            resolved.notebooks?[i].order = saved.order
-            resolved.notebooks?[i].generation = opened.writer.orderGeneration
-            resolved.notebooks?[i].restoreOrder = opened.writer.deleted?.before
-            resolved.intent = nil
-            guard valid(resolved, nil, opened) else { throw PDFImportError.mismatch }
-            try checkpoint(resolved)
-            writable = opened
+            do {
+                let opened = try await load(record, intent: intent)
+                var resolved = index
+                guard let saved = opened.savedPage else { throw PDFImportError.mismatch }
+                if opened.writer.orderGeneration == intent.generation {
+                    resolved.notebooks?[i].order = saved.order
+                    resolved.notebooks?[i].generation = intent.generation
+                    resolved.notebooks?[i].restoreOrder = opened.writer.deleted?.before
+                    resolved.intent = nil
+                } else {
+                    resolved.abandon(at: i)
+                }
+                guard valid(resolved, nil, opened) else { throw PDFImportError.mismatch }
+                try Task.checkCancellation()
+                #if PAGE_TRANSACTION_CHECK
+                if RecoveryCheck.failCheckpoint { throw CocoaError(.fileWriteOutOfSpace) }
+                #endif
+                try checkpoint(resolved)
+                writable = opened
+            } catch {
+                try Task.checkCancellation()
+                // Retain the intent. Do not recover parked books, expose a
+                // fallback page, or allow writes against an uncertain index.
+                guard valid(index, nil, nil) else { throw PDFImportError.mismatch }
+                recoveryOnly = true
+                return
+            }
         } else if let entry = index.notebooks?.first(where: { $0.id == index.recent }) {
             do { writable = try await load(entry) }
             catch { try Task.checkCancellation() }
@@ -228,6 +274,7 @@ final class PDFLibrary<Background>: FilingCatalog {
         guard let saved = turns.savedPage, writer.orderGeneration == expected.generation,
               writer.orderOwner == entry.id || (writer.orderOwner == nil && expected.generation == nil),
               saved.order.starts(with: expected.order),
+              Set(saved.order).isDisjoint(with: expected.abandonedTargets ?? []),
               entry.parked == nil || (entry.parked == id && saved.order == entry.order),
               Set(saved.order).isSubset(of: try await writer.pages.list())
         else { throw PDFImportError.mismatch }
@@ -261,7 +308,12 @@ final class PDFLibrary<Background>: FilingCatalog {
     }
 
     func shelf(visit: UUID) -> SavedShelf {
-        project(index, document, writable, visit)
+        let projected = project(index, document, writable, visit)
+        guard recoveryOnly else { return projected }
+        let labels = projected.items.map {
+            SavedShelf.Item(id: $0.id, parentID: nil, title: $0.title, kind: .notebook, pageIDs: [])
+        }
+        return SavedShelf(visit: visit, items: labels, positions: [], recent: nil)
     }
 
     private func project(_ index: Index, _ live: Document?, _ notebook: OriginalPageTurns?, _ visit: UUID) -> SavedShelf {
@@ -477,7 +529,7 @@ final class PDFLibrary<Background>: FilingCatalog {
     }
 
     var pageTrashGeneration: UUID? { writable?.writer.deleted?.generation }
-    var pageOrderNeedsRecovery: Bool { writable?.writer.orderUncertain == true }
+    var pageOrderNeedsRecovery: Bool { recoveryOnly || writable?.writer.orderUncertain == true }
 
     #if PAGE_TRANSACTION_CHECK
     var orderCheckpoint: (String) throws -> Void = { _ in }
@@ -529,7 +581,8 @@ final class PDFLibrary<Background>: FilingCatalog {
         guard !active.pending, savedActive.revision == from.revision, savedActive.ink == active.archive
         else { throw PDFImportError.mismatch }
         let targets = copies.map(\.target)
-        guard Set(from.order).isSubset(of: known), known.isDisjoint(with: targets),
+        guard Set(after).isDisjoint(with: record.abandonedTargets ?? []),
+              Set(from.order).isSubset(of: known), known.isDisjoint(with: targets),
               Set(after).isSubset(of: known.union(targets))
         else { throw PDFImportError.mismatch }
         func recheck() throws {
@@ -562,7 +615,7 @@ final class PDFLibrary<Background>: FilingCatalog {
         defer {
             if !writer.orderUncertain && index.intent != nil {
                 var rollback = reserved
-                rollback.intent = nil
+                rollback.abandon(at: i)
                 do { try checkpoint(rollback) } catch { writer.fenceOrder() }
             }
         }

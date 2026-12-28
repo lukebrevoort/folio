@@ -27,6 +27,8 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     assert(await button('duplicate').isDisabled());
   };
   const toggle=async id=>{
+    // Keyboard activation does not auto-wait for a pending writer reply.
+    await page.waitForFunction(id=>document.querySelector('[data-testid="open-page-'+id+'"]:enabled'),id);
     await card(id).press('Enter');
     await page.waitForFunction(id=>document.querySelector('[data-testid="open-page-'+id+'"]')?.getAttribute('aria-pressed')==='true',id);
   };
@@ -36,6 +38,21 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     assert.deepEqual(inventory(),before);
   };
   const inspect=async value=>assert.deepEqual(await send({fixture:'inspect'}),{drawing:[value],input:true});
+  if(mode==='pages-held'){
+    await get('operation-error').waitFor();
+    const s=await state();
+    assert(s.ready && s.inLibrary && s.pageRecovery && !s.canFile && !s.canvasMounted);
+    assert.match(await get('operation-error').innerText(),/reopen Folio/);
+    assert.equal(await get('library-continue').count(),0);
+    assert.equal(await get('folio-ink').count(),0);
+    assert.equal(s.shelf.items.length,2);
+    assert.deepEqual(s.shelf.positions,[]);
+    for(const item of s.shelf.items) assert(await get('library-open-'+item.id).isDisabled());
+    await refused({op:'importPDF',visit:s.shelf.visit});
+    await shot('blocked');
+    console.log('PASS unresolved transaction shows read-only Library, no substitute writer, no Continue or import');
+    return;
+  }
   const first=await mounted();
   if(mode==='pages'){
     assert.equal(first.pageTicket,'');
@@ -126,9 +143,14 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     writeFileSync(record,JSON.stringify({...data,trash:s.pageTrash}));
     console.log('PASS cold duplicate, multi-page move before anchor, confirmed Trash, unchanged archives');
   } else if(mode==='pages-restore'){
+    const before=inventory();
+    assert((await send({fixture:'gesture',mode:'left'})).ok);
+    assert.deepEqual(order(await mounted()),[a,b,c]);
+    assert.deepEqual(inventory(),before);
     assert.equal(first.pageTrash,data.trash);
     assert.deepEqual(order(first),[a,b,c]);
     await open(3);
+    await get('pages-held').waitFor();
     await shot('restore');
     await button('restore').click();
     const s=await closed();

@@ -14,7 +14,7 @@ const offline = (error: string): Result<'writingState'> => ({
   paperTicket: '',
   paperChoosing: false,
   exportTicket: '',
-  pageTicket: '', pageSelecting: false, selectedPages: [], pageTrash: '',
+  pageRecovery: false, pageTicket: '', pageSelecting: false, selectedPages: [], pageTrash: '',
   swipeAvailable: false,
   fixedPages: false,
   paperArea: {left: 0, top: 0, width: 0, height: 0},

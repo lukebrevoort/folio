@@ -83,7 +83,26 @@ if [[ "$mode" == pages ]]; then
     for phase in pages pages-move pages-restore pages-cold; do
         "${entry[@]}" '' "$phase" | tee -a "$out/checks.log"
     done
-    (cd "$out"; sha256sum pages-*.png pages.json primary/app.plan checks.log revision > checksums.sha256)
+    # Exercise the read-only recovery shelf in a separate synthetic store.
+    mkdir "$out/recovery"
+    cp -R "$out/store" "$out/recovery/store"
+    python3 -B - "$out/recovery/store" <<'PYTHON'
+import plistlib, sys, uuid
+from pathlib import Path
+root = Path(sys.argv[1])
+catalog = root / 'folio-pdfs/library.plist'
+index = plistlib.loads(catalog.read_bytes())
+book, = index['notebooks']
+assert (root / '.synthetic-test').is_file() and book['id'] == index['recent']
+order = book['order']
+index['intent'] = dict(book=book['id'], active=order[0], generation=str(uuid.uuid4()).upper(),
+                       after=[order[0], *reversed(order[1:])], reservations=[])
+catalog.write_bytes(plistlib.dumps(index, fmt=plistlib.FMT_BINARY))
+(root / 'folio-notebooks' / book['id']).rename(root / 'withheld')
+PYTHON
+    (cd "$out"; find recovery/store -type f -exec sha256sum {} + > recovery.sha256)
+    node Library/Tests/entry.mjs "$out/host/connected" "$out/organization" "$out/recovery" "$out/primary/site" '' pages-held | tee -a "$out/checks.log"
+    (cd "$out"; sha256sum --quiet -c recovery.sha256; sha256sum pages-*.png pages.json primary/app.plan checks.log revision > checksums.sha256)
     exit 0
 fi
 if [[ "$mode" == trash ]]; then

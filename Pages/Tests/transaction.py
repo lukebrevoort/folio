@@ -43,6 +43,7 @@ for op,result in outcomes.items():
         expected=result if new else old
         # Resume before catalog reconciliation must not authorize any unlisted file.
         order=read(book)['order']
+        targets = [c["target"] for c in read(library).get("intent", {}).get("reservations", [])]
         run('resume',child)
         assert read(book)['order']==order
         assert run('read',root)==expected,(op,fault)
@@ -55,6 +56,16 @@ for op,result in outcomes.items():
         assert saved['active']==before['active'] and order[0]==before['order'][0]
         assert entry.get('generation')==saved.get('orderGeneration')
         assert all(p.read_bytes()==v for p,v in original.items())
+        abandoned = entry.get("abandonedTargets", [])
+        if op == "duplicate" and not new:
+            assert len(abandoned) == 2 and set(abandoned).isdisjoint(order)
+            if fault == "cancel":
+                unlisted = {p.stem for p in child.rglob("*.folio-page")} - set(order)
+                assert set(abandoned) == unlisted
+            else:
+                assert abandoned == targets
+        else:
+            assert not abandoned
         if op=='duplicate' and new:
             assert len(set(order))==6
             for i,style in [(2,'grid'),(4,'blank')]:
@@ -93,7 +104,12 @@ for mutation in ('wrongGeneration','wrongOrder','oldCheckpoint','missingCopy','w
         else: data['order'][1:3]=reversed(data['order'][1:3])
         put(book,data)
     saved=library.read_bytes()
-    assert run('deny',root)=='denied'
+    if "intent" in read(library):
+        files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        assert run("hold", root) == "held"
+        assert files == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    else:
+        assert run("deny", root) == "denied"
     assert saved==library.read_bytes()
     print('PASS rejected',mutation)
 root,library,child,book=seed()
@@ -106,3 +122,26 @@ run('move',root)
 run('append',root)
 assert run('read',root)=='0,3,2,4,5'
 print('PASS real append-only suffix')
+
+root, library, child, book = seed()
+run("duplicate", root, "writer")
+files = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+for _ in range(2):
+    assert run("failedCheckpoint", root) == "held"
+    assert files == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+assert run("read", root) == outcomes["duplicate"]
+assert "intent" not in read(library)
+print("PASS persistent catalog write failure, read-only Library, successful later reconciliation")
+
+root, library, child, book = seed()
+history = []
+for stage in ("ink0", "paper1"):
+    run("duplicate", root, stage)
+    history.extend(copy["target"] for copy in read(library)["intent"]["reservations"])
+    assert run("read", root) == base
+    assert read(library)["notebooks"][0]["abandonedTargets"] == history
+run("duplicate", root)
+assert run("read", root) == outcomes["duplicate"]
+assert read(library)["notebooks"][0]["abandonedTargets"] == history
+assert set(history).isdisjoint(read(book)["order"])
+print("PASS exact abandoned reservations retained separately across two crashes and a later copy")

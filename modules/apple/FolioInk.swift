@@ -511,10 +511,7 @@ final class FolioInkModule: ExactModule {
         state["pageTrash"] = ""
         state["exportTicket"] = ""
         #if canImport(UIKit) && canImport(PDFKit)
-        if library?.pageOrderNeedsRecovery == true {
-            state["ready"] = false
-            state["error"] = "Reopen Folio to recover your page order."
-        } else {
+        if library?.pageOrderNeedsRecovery != true {
             presentPages(&state, navigation)
         }
         state["thumbnailSession"] = previewStamp()
