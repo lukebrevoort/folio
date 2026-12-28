@@ -36,6 +36,109 @@ final class FolioInkModule: ExactModule {
     @MainActor fileprivate var lassoEdits = [UUID: InkPages.Edit]()
 
     #if canImport(UIKit) && canImport(PDFKit)
+    // One selection belongs to one mounted canvas and saved order. Replace its
+    // ticket after every toggle, including when the selected set becomes empty.
+    private struct PageGrant {
+        var ticket = UUID().uuidString
+        let source: NotebookRoutes.Page
+        let trash: UUID?
+        weak var canvas: PKCanvasView?
+        var selection: PageSelection?
+    }
+    @MainActor private var pageGrant: PageGrant?
+
+    @MainActor
+    private func presentPages(_ state: inout [String: Any], _ owner: WriterNavigation) {
+        guard !closed, inputLocks == 0, !lassoBusy, savingPage == nil, !owner.routes.busy,
+              !owner.routes.needsRecovery, let library, library.canOrganizePages,
+              owner.writer === library.current.writer, owner.writer === notebook,
+              case .page(let page)? = owner.committedLocation, let canvas = surface?.organizerCanvas else {
+            if pageGrant?.selection != nil {
+                pageGrant = nil
+                surface?.updateInput()
+            }
+            pageGrant = nil
+            return
+        }
+        if pageGrant?.source != page || pageGrant?.canvas !== canvas ||
+            pageGrant?.trash != library.pageTrashGeneration {
+            pageGrant = PageGrant(source: page, trash: library.pageTrashGeneration, canvas: canvas)
+            surface?.updateInput()
+        }
+        guard let grant = pageGrant else { return }
+        state["pageTicket"] = grant.ticket
+        state["pageSelecting"] = grant.selection != nil
+        state["selectedPages"] = grant.selection?.selection.map(\.uuidString) ?? []
+        state["pageTrash"] = grant.trash?.uuidString ?? ""
+    }
+
+    @MainActor
+    private func organizePages(_ packet: [String: Any], reply: ExactReply) {
+        let refused: [String: Any] = ["ok": false, "error": "Pages could not be changed."]
+        guard let fields = packet as? [String: String], fields.count == 10,
+              let action = fields["action"], let value = fields["value"],
+              var grant = pageGrant, fields["ticket"] == grant.ticket,
+              let command = WriterCommand(packet), let owner = navigation, let library,
+              let view = surface, let canvas = grant.canvas else { return reply.send(refused) }
+        func admitted(_ locks: Int) -> Bool {
+            !closed && !Task.isCancelled && !lassoBusy && savingPage == nil && inputLocks == locks &&
+                sheets?.isChoosing != true && navigation === owner && owner.accepts(command) &&
+                owner.committedLocation == .page(grant.source) && owner.writer === notebook &&
+                library.current.writer === notebook && surface === view && view.organizerCanvas === canvas &&
+                view.idleForPageAction
+        }
+        guard admitted(0), library.canOrganizePages, grant.trash == library.pageTrashGeneration else {
+            return reply.send(refused)
+        }
+        owner.routes.interrupt()
+        let success: [String: Any] = ["ok": true, "error": "", "receipt": fields]
+        let operation: PDFLibrary<PDFPicker.Background>.Operation?
+        switch (action, grant.selection) {
+        case ("begin", nil) where value.isEmpty && grant.trash == nil:
+            guard let draft = PageSelection(displayed: grant.source, fixedPages: library.fixedPages)
+                else { return reply.send(refused) }
+            grant.selection = draft
+            operation = nil
+        case ("toggle", let draft?):
+            guard let id = UUID(uuidString: value), draft.toggle(id) else { return reply.send(refused) }
+            operation = nil
+        case ("cancel", let draft?) where value.isEmpty:
+            draft.cancel()
+            grant.selection = nil
+            operation = nil
+        case ("duplicate", let draft?) where value.isEmpty: operation = .edit(draft, .duplicate)
+        case ("trash", let draft?) where value.isEmpty: operation = .edit(draft, .trash)
+        case ("move", let draft?):
+            let anchor = UUID(uuidString: value)
+            guard value.isEmpty || anchor != nil else { return reply.send(refused) }
+            operation = .edit(draft, .move(before: anchor))
+        case ("restore", nil):
+            guard let generation = grant.trash, value == generation.uuidString else { return reply.send(refused) }
+            operation = .restore(grant.source, generation)
+        default: return reply.send(refused)
+        }
+        guard let operation else {
+            grant.ticket = UUID().uuidString
+            pageGrant = grant
+            view.updateInput()
+            changed()
+            return reply.send(success)
+        }
+        pageGrant = nil
+        lockInput()
+        enqueue { [self] session in
+            defer { unlockInput(); changed() }
+            guard (try? session.get()) === owner.writer, admitted(1) else { return reply.send(refused) }
+            do {
+                try await library.organize(operation, admitted: { admitted(1) })
+                retirePreviews()
+                reply.send(success)
+            } catch {
+                reply.send(refused)
+            }
+        }
+    }
+
     @MainActor private var previews: OrganizerPresentation?
     @MainActor private var sheets: PaperChoices?
 
@@ -73,6 +176,7 @@ final class FolioInkModule: ExactModule {
     fileprivate func retireExport(_ sender: InkSurface?) {
         guard surface === sender else { return }
         exportGrant = nil
+        pageGrant = nil
         if let exporting { copies.cancel(exporting) }
     }
 
@@ -259,7 +363,16 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func acceptsInk(on id: UUID) -> Bool {
-        inputLocks == 0 && !lassoBusy && selected(id) != nil
+        !organizerBlocksInput && inputLocks == 0 && !lassoBusy && selected(id) != nil
+    }
+
+    @MainActor
+    private var organizerBlocksInput: Bool {
+        #if canImport(UIKit) && canImport(PDFKit)
+        return pageGrant?.selection != nil || library?.pageOrderNeedsRecovery == true
+        #else
+        return false
+        #endif
     }
 
     @MainActor
@@ -392,8 +505,15 @@ final class FolioInkModule: ExactModule {
         state["paperStyle"] = ""
         state["paperTicket"] = ""
         state["paperChoosing"] = false
+        state["pageTicket"] = ""
+        state["selectedPages"] = [String]()
+        state["pageSelecting"] = false
+        state["pageTrash"] = ""
         state["exportTicket"] = ""
         #if canImport(UIKit) && canImport(PDFKit)
+        if library?.pageOrderNeedsRecovery != true {
+            presentPages(&state, navigation)
+        }
         state["thumbnailSession"] = previewStamp()
         state["exportTicket"] = exportTicket(navigation)
         if !closed, inputLocks == 0, let surface, surface.canvasMounted, let view = surface.underlay,
@@ -487,6 +607,13 @@ final class FolioInkModule: ExactModule {
                 return
             }
             #if canImport(UIKit) && canImport(PDFKit)
+            if request["op"] as? String == "organizePages", library?.pageOrderNeedsRecovery != true {
+                organizePages(request, reply: reply)
+                return
+            }
+            if organizerBlocksInput {
+                return reply.send(["ok": false, "error": "Finish organizing pages first."])
+            }
             if exporting != nil {
                 return reply.send(["ok": false, "error": "Finish exporting the PDF first."])
             }
@@ -696,7 +823,7 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func contact(_ sender: InkSurface) -> NotebookRoutes.Contact? {
-        guard !closed, !lassoBusy, inputLocks == 0, surface === sender, sender.canvasMounted, sender.allowsTransition,
+        guard !organizerBlocksInput, !closed, !lassoBusy, inputLocks == 0, surface === sender, sender.canvasMounted, sender.allowsTransition,
               let navigation, !navigation.routes.busy, case let .page(page)? = navigation.committedLocation,
               let viewport = sender.fittedViewport(page.pageID) else { return nil }
         return .init(displayed: page, viewport: viewport, horizontalPanRoom: 0,
@@ -895,6 +1022,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     #if canImport(UIKit) && canImport(PDFKit)
     private var paper: PDFPaper?
     fileprivate private(set) var underlay: NotebookUnderlay?
+
+    var organizerCanvas: PKCanvasView? { canvasMounted ? canvas : nil }
 
     var pdfCanvas: PKCanvasView? { paper?.visible == true && canvasMounted ? canvas : nil }
 

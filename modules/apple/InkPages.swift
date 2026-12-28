@@ -94,6 +94,8 @@ final class InkPages {
         try await store.pageIDs().sorted { $0.uuidString < $1.uuidString }
     }
 
+    func loadSaved(_ id: UUID) async throws -> StoredPage { try await store.load(id) }
+
     func open(_ id: UUID) async throws -> Snapshot {
         if let page = pages[id] { return page.snapshot }
         let page = Page(try await store.load(id))
