@@ -12,17 +12,24 @@ enum LassoGeometry {
         r.size.width >= 0 && r.size.height >= 0 && valid(r.origin) && valid(CGPoint(x: r.maxX, y: r.maxY))
     }
 
-    static func parse(_ path: String, _ viewport: LassoViewport) throws -> [CGPoint] {
+    static func parse(_ path: String, _ viewport: LassoViewport) throws -> (paper: [CGPoint], enclosesOnScreen: Bool) {
         guard !path.isEmpty, path.utf8.count <= 65_536 else { throw LassoError.invalidPath }
         let pairs = path.split(separator: " ", omittingEmptySubsequences: false)
         guard pairs.count <= 1024 else { throw LassoError.invalidPath }
-        return try pairs.map { pair in
+        var samples = [CGPoint]()
+        let points = try pairs.map { pair in
             let xy = pair.split(separator: ",", omittingEmptySubsequences: false)
             guard xy.count == 2, let x = Double(xy[0]), let y = Double(xy[1]) else {
                 throw LassoError.invalidPath
             }
-            return try viewport.point(CGPoint(x: x, y: y))
+            let sample = CGPoint(x: x, y: y)
+            let point = try viewport.point(sample)
+            if pairs.count >= 3 { samples.append(sample) }
+            return point
         }
+        // Fractional zoom can round a retraced line into a tiny polygon.
+        // Classify in the original view only after every point passed validation.
+        return (points, !samples.isEmpty && hasInterior(samples))
     }
 
     // A closed path encloses an even-odd region exactly when some part of an

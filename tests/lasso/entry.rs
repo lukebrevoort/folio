@@ -107,7 +107,16 @@ impl Transport {
         let mut values = vec![record(frame, &[
             "ticket", "count", "canPaste", "left", "top", "right", "bottom",
         ])];
-        for name in ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing", "exportTicket", "swipeAvailable", "fixedPages"] {
+        let fields = ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing",
+                     "exportTicket", "notebookTicket", "insertTicket", "insertTitle", "inserting", "pdfSheet",
+                     "pdfChoosing", "pdfSelection", "swipeAvailable", "fixedPages",
+                     "pageTicket", "pageSelecting", "pageRecovery", "selectedPages", "pageTrash"];
+        // Adjacent tickets can both be empty strings. Check names before packing.
+        let declared = include_str!("../../app.contract").split_once("shape WritingState\n").unwrap().1
+            .lines().skip(1).take_while(|line| !line.trim_start().starts_with("paperArea:"))
+            .map(|line| line.trim().split_once(':').unwrap().0).collect::<Vec<_>>();
+        assert_eq!(declared, fields, "WritingState field order");
+        for name in fields {
             values.push(field(&reply[name]));
         }
         values.push(record(&reply["paperArea"], &["left", "top", "width", "height"]));
@@ -115,8 +124,8 @@ impl Transport {
             values.push(field(&reply[name]));
         }
         assert_eq!(reply["inLibrary"], false);
-        assert_eq!(reply["shelf"], json!({"visit":"", "items":[], "positions":[], "recent":null}));
-        values.push(Value::record(vec![Value::str(""), Value::list(vec![]), Value::list(vec![]), Value::NONE]));
+        assert_eq!(reply["shelf"], json!({"visit":"", "items":[], "positions":[], "recent":null, "recoveryBook":null}));
+        values.push(Value::record(vec![Value::str(""), Value::list(vec![]), Value::list(vec![]), Value::NONE, Value::NONE]));
         for name in ["book", "visit", "revision", "canvasMounted", "visibleStrokeCount", "error"] {
             values.push(field(&reply[name]));
         }
