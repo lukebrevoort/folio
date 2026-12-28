@@ -6,7 +6,7 @@ const seed=()=>({open:"B",active:"p",eligibility:{B:"writable",C:"writable"},vis
 function request(s,destination){return {destination,visit:s.visit,revision:s.revision,writer:s.open,position:"afterActive",ids:["i0","i1"],source:cp(s.source)};}
 function publish(s,a,m=""){
  const n=cp(s),d=a.destination;
- if((a.visit!==s.visit||a.revision!==s.revision||a.writer!=="B")&&m!=="stale")return n;
+ if((a.visit!==s.visit||a.revision!==s.revision||a.writer!==s.open)&&m!=="stale")return n;
  if(a.cancel||a.fail||a.saveRefused){if(m==="partial"){n.pages.leak={ink:[]};}return n;}
  if(!d||!["new","existing"].includes(d.kind)||d.kind==="existing"&&!s.books[d.book])return n;
  if(new Set(a.ids).size!==2||a.ids.some(id=>s.pages[id]||s.trash[id]||(s.reserved.includes(id)&&m!=="reserved")))return n;
@@ -64,6 +64,17 @@ function run(m=""){
    const s=Object.assign(seed(),change),a=request(s,{kind:"existing",book:"B"});
    ok(eq(publish(s,a,m),s),"ineligible destination");
   }
+ });
+ test("current C admits fresh owner and rejects stale B or parked B",()=>{
+ const s=seed();s.open="C";s.active="z";
+ const a=request(s,{kind:"existing",book:"C"}),n=publish(s,a,m);
+ ok(eq(n.books.C,["z","i0","i1"])&&eq(n.books.B,s.books.B),"fresh C");
+ ok(eq(publish(s,{...a,writer:"B"},m),s),"stale B writer");
+ ok(eq(publish(s,{...a,destination:{kind:"existing",book:"B"}},m),s),"parked B");
+ });
+ test("after nonfirst active resolves current position",()=>{
+ const s=seed();s.active="q";const n=publish(s,request(s,{kind:"existing",book:"B"}),m);
+ ok(eq(n.books.B,["p","q","i0","i1"]),"nonfirst position");
  });
  test("after active and explicit end retain handwritten relative order",()=>{
   const s=seed();s.active="p";

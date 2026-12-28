@@ -119,7 +119,7 @@ still specifies new fixed packages. This oracle models an extension, not an
 implemented existing-notebook import path.
 
 Run `node verification/formal/crud-identity/import-check.js`.
-Hosted V8: **20 fixed cases passed; nine mutants rejected**. Node is a reproduction
+Hosted V8: **22 fixed cases passed; nine mutants rejected**. Node is a reproduction
 command, not an observed run. The earlier check.js remains 22 cases/15 mutants.
 
 The import oracle checks explicit destination, writer/visit/revision admission,
