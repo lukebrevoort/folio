@@ -88,6 +88,47 @@ private struct ExportCheck {
         let exporter = PDFExport()
         let ids = book.pages.map(\.id)
         precondition(ids.count == 3 && book.writer.active == ids[1])
+        let owner = NotebookRoutes.Page(book: book.package, pageID: ids[1], session: book.writer.paperSession,
+                                        order: ids, revision: 1)
+        let ticket = UUID().uuidString
+        let legacy: [String: Any] = [
+            "op": "exportPDF", "ticket": ticket, "book": book.package.uuidString,
+            "page": ids[1].uuidString, "source": ids[1].uuidString, "folder": "",
+            "visit": owner.session.uuidString, "revision": "1"
+        ]
+        func decode(_ packet: [String: Any]) -> PDFExport.Request? {
+            PDFExport.Request(packet: packet, ticket: ticket, owner: owner)
+        }
+        precondition(decode(legacy)!.pageIDs == nil)
+        let a = ids[0].uuidString, b = ids[1].uuidString, c = ids[2].uuidString
+        let good = legacy.merging(["pageIDs": "\(a),\(c)"]) { _, new in new }
+        for key in legacy.keys {
+            var bad = good
+            bad.removeValue(forKey: key)
+            precondition(decode(bad) == nil)
+            bad[key] = key == "revision" ? "0" : UUID().uuidString
+            precondition(decode(bad) == nil)
+        }
+        let invalidSelections: [Any] = ["", " ", ",", ",\(a)", "\(a),", "\(a),,\(c)", "\(a), \(b)",
+                                        "\(a),\(a.lowercased())", "\(c),\(a)", UUID().uuidString,
+                                        "\(b),\(UUID().uuidString)", "not-a-page", NSNull(), [a], 0, false]
+        for value in invalidSelections {
+            var bad = good
+            bad["pageIDs"] = value
+            precondition(decode(bad) == nil)
+        }
+        precondition(decode(good.merging(["extra": ""]) { _, new in new }) == nil)
+        let reordered = NotebookRoutes.Page(book: owner.book, pageID: owner.pageID, session: owner.session,
+                                            order: [ids[1], ids[0], ids[2]], revision: 1)
+        let stale = PDFExport.Request(packet: good, ticket: ticket, owner: reordered)!
+        do {
+            _ = try await exporter.send(stale, from: book, reader: testReader, admitted: { true },
+                render: { _, _ in fatalError("Reordered owner rendered") },
+                present: { _ in fatalError("Reordered owner presented") })
+            fatalError("Reordered owner accepted")
+        } catch PDFImportError.mismatch {}
+        print("PASS legacy omission, strict packet scope and selection, stale notebook order refused")
+
         func request(_ selection: [UUID]) -> PDFExport.Request {
             PDFExport.Request(package: book.package, page: ids[1], visit: book.writer.paperSession,
                               revision: 1, pageIDs: selection)
@@ -102,7 +143,12 @@ private struct ExportCheck {
         }
         for indices in [[1], [0, 2], [1, 2]] {
             let selection = indices.map { ids[$0] }
-            let sent = try await exporter.send(request(selection), from: book, reader: testReader,
+            var packet = legacy
+            packet["pageIDs"] = selection.map(\.uuidString).joined(separator: ",")
+            let job = decode(packet)!
+            packet["pageIDs"] = ""
+            precondition(job.pageIDs == selection)
+            let sent = try await exporter.send(job, from: book, reader: testReader,
                 admitted: { true }, render: { copy, file in
                     precondition(copy.sourcePageCount == 3 && copy.sheets.map(\.id) == selection)
                     precondition(copy.sheets.map(\.sourceIndex) == indices)

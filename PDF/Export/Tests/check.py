@@ -19,7 +19,16 @@ def compose(layers, stage):
     # ordered sheets, page transforms and opaque synthetic point archives.
     from reportlab.pdfgen.canvas import Canvas
 
-    source = PdfReader(io.BytesIO(sys.stdin.buffer.read()))
+    data = sys.stdin.buffer.read()
+    source = PdfReader(io.BytesIO(data))
+    # Exercise the separate Linux module compositor with actual captured layers.
+    # Page 3 shares Page 1's dimensions but has different searchable text.
+    if [layer["sourceIndex"] for layer in layers] == [0, 2]:
+        assert not any(layer["ink"] for layer in layers)
+        script = Path(__file__).with_name("compose.py")
+        layers = [dict(layer, marks=[]) for layer in layers]
+        subprocess.run([sys.executable, "-B", script, stage, json.dumps(layers)], input=data, check=True)
+        return
     writer = PdfWriter()
     for layer in layers:
         page = source.pages[layer["sourceIndex"]]

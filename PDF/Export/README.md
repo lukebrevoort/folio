@@ -10,6 +10,14 @@ The coordinator uses the open writer. It neither opens a second writer nor saves
 switches pages or rewrites editable drawing archives. A request is single-use,
 including a cancellation before delivery or a refusal while busy.
 
+The Swift bridge helper `PDFExport.Request(packet:ticket:owner:)` accepts
+the original eight string fields, optionally adding a ninth `pageIDs`
+field containing comma-separated UUIDs without spaces. Only omission means
+the whole book. Supply the issued ticket and its `NotebookRoutes.Page` as
+owner. The helper checks the packet against that grant and capture checks
+the full granted order again. The caller still consumes the ticket, checks
+the live canvas and returns the exact accepted fields in the receipt.
+
 During capture it checks the package, active page, paper visit, saved revision,
 edit identities, page order, owned PDF and committed records. The caller must also
 confirm the live input is settled. A captured job keeps its own bytes across later

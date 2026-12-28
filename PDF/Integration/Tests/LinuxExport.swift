@@ -24,6 +24,7 @@ import Foundation
     }
 
     struct Layer: Encodable {
+        let sourceIndex: Int
         let size: CGSize
         let matrix: [CGFloat]
         let marks: [Mark]
@@ -33,7 +34,7 @@ import Foundation
         renders += 1
         stage = url.deletingLastPathComponent()
         let layers = try copy.sheets.map {
-            Layer(size: $0.size, matrix: $0.sourceTransform, marks: try Marks.read($0.ink))
+            Layer(sourceIndex: $0.sourceIndex, size: $0.size, matrix: $0.sourceTransform, marks: try Marks.read($0.ink))
         }
         let process = Process(), input = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")

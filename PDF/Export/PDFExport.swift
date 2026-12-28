@@ -9,6 +9,7 @@ final class PDFExport {
         let revision: UInt64
         /// nil preserves whole-book export. Explicit IDs must follow notebook order.
         let pageIDs: [UUID]?
+        fileprivate let expectedOrder: [UUID]?
         fileprivate var used = false
 
         init(package: UUID, page: UUID, visit: UUID, revision: UInt64, pageIDs: [UUID]? = nil) {
@@ -17,6 +18,38 @@ final class PDFExport {
             self.visit = visit
             self.revision = revision
             self.pageIDs = pageIDs
+            expectedOrder = nil
+        }
+
+        /// Decode against the issued grant. The module still owns ticket
+        /// consumption and rechecks writer, canvas and input at admission.
+        init?(packet: [String: Any], ticket: String, owner: NotebookRoutes.Page) {
+            guard let fields = packet as? [String: String],
+                  fields.count == (fields["pageIDs"] == nil ? 8 : 9),
+                  fields["ticket"] == ticket, UUID(uuidString: ticket) != nil,
+                  let command = WriterCommand(packet), command.op == "exportPDF",
+                  command.book == owner.book, command.visit == owner.session,
+                  command.page == owner.pageID, command.revision == owner.revision,
+                  owner.valid, owner.order.count <= PDFImports.maxPages else { return nil }
+            if let raw = fields["pageIDs"] {
+                guard !raw.isEmpty, raw.utf8.count <= owner.order.count * 37 - 1 else { return nil }
+                let tokens = raw.split(separator: ",", omittingEmptySubsequences: false)
+                var ids = [UUID]()
+                for token in tokens {
+                    guard token.utf8.count == 36, let id = UUID(uuidString: String(token)) else { return nil }
+                    ids.append(id)
+                }
+                let membership = Set(ids)
+                guard owner.order.filter(membership.contains) == ids else { return nil }
+                pageIDs = ids
+            } else {
+                pageIDs = nil
+            }
+            package = owner.book
+            page = owner.pageID
+            visit = owner.session
+            revision = owner.revision
+            expectedOrder = owner.order
         }
     }
 
@@ -103,7 +136,8 @@ final class PDFExport {
         }
         try check()
         let order = writer.state(saving: false)["pages"] as? [[String: String]]
-        guard directory.lastPathComponent == book.package.uuidString,
+        guard request.expectedOrder == nil || request.expectedOrder == ids,
+              directory.lastPathComponent == book.package.uuidString,
               (1...PDFImports.maxPages).contains(ids.count), Set(ids).count == ids.count,
               order?.compactMap({ $0["id"] }) == ids.map(\.uuidString),
               book.pages.map(\.sourceIndex) == Array(ids.indices)
