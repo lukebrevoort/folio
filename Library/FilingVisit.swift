@@ -32,6 +32,7 @@ struct FilingVisit {
     enum Request {
         case notebook(Organization.Edit, UUID)
         case folder(Organization.FolderEdit)
+        case moveFolder(Organization.FolderMove)
         case createNotebook(UUID, String)
         case trash(Organization.TrashEdit)
 
@@ -39,6 +40,7 @@ struct FilingVisit {
             switch self {
             case .notebook(let edit, _): return edit.visit
             case .folder(let edit): return edit.visit
+            case .moveFolder(let edit): return edit.visit
             case .trash(let edit): return edit.visit
             case .createNotebook(let visit, _): return visit
             }
@@ -64,6 +66,13 @@ struct FilingVisit {
                     self = .folder(.init(visit: visit, folder: id, title: title))
                 default: return nil
                 }
+                return
+            }
+            if packet.count == 6, strings["destination"] == "moveFolder",
+               let id = UUID(uuidString: from), let value = strings["value"] {
+                let parent = UUID(uuidString: value)
+                guard value.isEmpty || (parent != nil && parent != id) else { return nil }
+                self = .moveFolder(.init(visit: visit, id: id, title: title, parentID: parent))
                 return
             }
             guard packet.count == 8,
@@ -154,6 +163,8 @@ struct FilingVisit {
         case .createNotebook: throw Organization.Failure.invalid
         case .trash(let edit):
             guard edit.id != source.book else { throw Organization.Failure.stale }
+            next = try organization.apply(edit, to: snapshot, current: liveCatalog)
+        case .moveFolder(let edit):
             next = try organization.apply(edit, to: snapshot, current: liveCatalog)
         case .folder(let edit):
             next = try organization.apply(edit, to: snapshot, current: liveCatalog)
