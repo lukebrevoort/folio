@@ -26,20 +26,38 @@ struct FilingVisit {
         }
     }
 
-    /// The only root spelling is an explicit empty string. A title is never
-    /// a source/destination identifier. "new" alone accepts a folder name.
-    struct Request {
-        let edit: Organization.Edit
-        let page: UUID
+    /// Folder-only requests identify the folder directly. Never infer a
+    /// notebook or page from a title, the current writer, or Continue.
+    enum Request {
+        case notebook(Organization.Edit, UUID)
+        case folder(Organization.FolderEdit)
+
+        var visit: UUID {
+            switch self {
+            case .notebook(let edit, _): return edit.visit
+            case .folder(let edit): return edit.visit
+            }
+        }
 
         init?(_ packet: [String: Any]) {
-            guard packet.count == 8, let strings = packet as? [String: String],
-                  strings["op"] == "fileNotebook",
+            guard let strings = packet as? [String: String], strings["op"] == "fileNotebook",
                   let visit = strings["visit"].flatMap(UUID.init(uuidString:)),
+                  let from = strings["folder"], let title = strings["title"], !title.isEmpty else { return nil }
+            if packet.count == 5 {
+                switch strings["destination"] {
+                case "createFolder" where from.isEmpty:
+                    self = .folder(.init(visit: visit, folder: nil, title: title))
+                case "renameFolder":
+                    guard let id = UUID(uuidString: from) else { return nil }
+                    self = .folder(.init(visit: visit, folder: id, title: title))
+                default: return nil
+                }
+                return
+            }
+            guard packet.count == 8,
                   let book = strings["book"].flatMap(UUID.init(uuidString:)),
                   let page = strings["page"].flatMap(UUID.init(uuidString:)),
-                  let from = strings["folder"], from.isEmpty || UUID(uuidString: from) != nil,
-                  let title = strings["title"], !title.isEmpty,
+                  from.isEmpty || UUID(uuidString: from) != nil,
                   let value = strings["value"] else { return nil }
             let destination: Organization.Destination
             switch strings["destination"] {
@@ -52,9 +70,8 @@ struct FilingVisit {
                 destination = .newFolder(value)
             default: return nil
             }
-            self.page = page
-            edit = .init(visit: visit, book: book, from: UUID(uuidString: from),
-                         title: title, destination: destination)
+            self = .notebook(.init(visit: visit, book: book, from: UUID(uuidString: from),
+                                   title: title, destination: destination), page)
         }
     }
 
@@ -105,21 +122,27 @@ struct FilingVisit {
     /// navigation object must itself display this exact shelf. Install the
     /// returned visit synchronously after the write, before releasing input.
     func filing(_ request: Request, admitted: @MainActor () -> Bool) throws -> FilingVisit {
-        let edit = request.edit
-        guard edit.visit == shelf.visit,
-              shelf.allows(folder: edit.from, book: edit.book, page: request.page) else {
-            throw Organization.Failure.stale
-        }
-        // Moving an unchanged imported title must not turn the catalog's
-        // disambiguation suffix into a new user-supplied name.
-        let old = shelf.items.first(where: { $0.id == edit.book })?.title
-        let change = Organization.Edit(visit: edit.visit, book: edit.book, from: edit.from,
-            title: edit.title == old ? nil : edit.title, destination: edit.destination)
-        let next = try organization.apply(change, to: snapshot) {
+        guard request.visit == shelf.visit else { throw Organization.Failure.stale }
+        func liveCatalog() -> SavedShelf? {
             // canImport is the existing owner's idle-Library check, including
             // its private picker lock. Use it as a veto, never as authority.
             guard admitted(), !catalog.needsLibrary, owner?.canImport(visit: shelf.visit) == true else { return nil }
             return current()
+        }
+        let next: Organization.Snapshot
+        switch request {
+        case .folder(let edit):
+            next = try organization.apply(edit, to: snapshot, current: liveCatalog)
+        case .notebook(let edit, let page):
+            guard shelf.allows(folder: edit.from, book: edit.book, page: page) else {
+                throw Organization.Failure.stale
+            }
+            // Moving an unchanged imported title must not turn the catalog's
+            // disambiguation suffix into a new user-supplied name.
+            let old = shelf.items.first(where: { $0.id == edit.book })?.title
+            let change = Organization.Edit(visit: edit.visit, book: edit.book, from: edit.from,
+                title: edit.title == old ? nil : edit.title, destination: edit.destination)
+            next = try organization.apply(change, to: snapshot, current: liveCatalog)
         }
         return FilingVisit(self, next)
     }

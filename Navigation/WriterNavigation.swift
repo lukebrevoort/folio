@@ -121,7 +121,7 @@ final class WriterNavigation: NotebookRouteOwner {
 
     /// No suspension between publication of metadata and its replacement visit.
     func fileNotebook(_ request: FilingVisit.Request, admitted: @MainActor () -> Bool) -> UUID? {
-        guard let held = library, let filing = held.filing, canFile(visit: request.edit.visit) else { return nil }
+        guard let held = library, let filing = held.filing, canFile(visit: request.visit) else { return nil }
         do {
             let next = try filing.filing(request, admitted: admitted)
             library = Library(shelf: next.shelf, source: held.source, filing: next)

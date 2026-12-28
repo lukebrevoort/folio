@@ -327,7 +327,7 @@ final class FolioInkModule: ExactModule {
         let refusal: [String: Any] = ["ok": false, "error": "Couldn’t file this notebook."]
         guard let request = FilingVisit.Request(packet), let receipt = packet as? [String: String],
               let owner = navigation, let book = notebook, filingIdle(owner, book, locks: 0),
-              owner.canFile(visit: request.edit.visit) else { return reply.send(refusal) }
+              owner.canFile(visit: request.visit) else { return reply.send(refusal) }
         owner.routes.interrupt()
         lockInput()
         enqueue { [self] session in

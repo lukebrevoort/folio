@@ -1,4 +1,4 @@
-use chalk, lettering, board, oxide, sand, caption, rule, labelSize from "./toolbar.contract"
+use onOxide, chalk, lettering, board, oxide, sand, caption, rule, labelSize from "./toolbar.contract"
 
 // Saved notebooks only. The writer revalidates the displayed visit and exact
 // IDs against its current reading positions before loading a drawing.
@@ -88,12 +88,43 @@ component SavedLibrary
   derive heading = match current { case some(folder) => folder.title, case none => "Library" }
   derive childrenHere = items.filter(item => item.parentID == folderID)
   derive edited = childrenHere.filter(item => editVisit == shelf.visit and item.id == editBook and item.kind == "notebook")
-  derive editing = edited.length == 1
+  state folderVisit = ""
+  state folderDraft = ""
+  derive folderEditing = folderVisit != "" and folderVisit == shelf.visit
+  derive editing = edited.length == 1 or folderEditing
+  derive proposed = folderDraft.trim()
+  derive conflict = items.filter(f => f.kind == "folder" and f.id != folderKeyID and f.title.toLowerCase() == proposed.toLowerCase()).length > 0
+  derive validFolder = proposed != "" and not conflict and (folderID == none or proposed != heading)
+  derive folderAction = folderID == none ? "New folder" : "Rename folder"
   derive editorial = "Georgia, serif"
   derive inset = "clamp(12px, 3vw, 24px)"
   derive backTitle = match first(items.filter(item => some(item.id) == parent and item.kind == "folder")) { case some(folder) => folder.title, case none => "Library" }
   derive recent = items.filter(item => item.kind == "notebook" and some(item.id) == shelf.recent and canOpenLibraryPage(items, positions, item.id, savedPage(positions, item)))
   derive locationLabel = match first(recent) { case some(book) => resumeLocation(items, book, resumeNumber(positions, book)), case none => "" }
+
+  action beginFolder(shown: string)
+    if canFile and not disabled and not editing and shown == ticket and (folderID == none or current != none)
+      folderVisit = shelf.visit
+      folderDraft = folderID == none ? "" : heading
+      generation = generation + 1
+      focus("folder-name")
+
+  action changeFolderName(value: string)
+    folderDraft = value
+    generation = generation + 1
+
+  action cancelFolder(shown: string)
+    if folderEditing and not disabled and shown == ticket
+      dismissFiling(folderVisit, "")
+      folderVisit = ""
+      generation = generation + 1
+      focus("folder-action")
+
+  action saveFolder(shown: string)
+    if folderEditing and canFile and validFolder and not disabled and shown == ticket
+      generation = generation + 1
+      focus("library-heading")
+      fileNotebook(folderVisit, "", "", folderKeyID, proposed, folderID == none ? "createFolder" : "renameFolder", "")
 
   action edit(shown: string, item: LibraryItem)
     if canFile and not disabled and not editing and shown == ticket and item.parentID == folderID and item.kind == "notebook" and canOpenLibraryPage(items, positions, item.id, savedPage(positions, item))
@@ -155,7 +186,10 @@ component SavedLibrary
           button press=back(ticket) disabled=disabled key=folderKey(true) id=(match folderID { case some(id) => `library-back-${id}`, case none => "" }) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" class=LibraryButton padding=0 background-color="transparent"
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color=oxide() font-size=labelSize() font-weight=600
         row gap=12 align-items="center" flex-wrap="wrap"
-          text (editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+          text (folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
+          if canFile and not editing and (folderID == none or current != none)
+            button class=LibraryButton press=beginFolder(ticket) disabled=disabled id="folder-action" testId="folder-action" min-height=46 padding="8px 14px" background-color=sand()
+              text folderAction color=oxide() font-size=labelSize() font-weight=600
           if folderID == none and not editing
             button press=choosePDF(ticket) disabled=disabled testId="library-import-pdf" aria-label="Import PDF from Files" class=LibraryButton min-height=46 display="flex" flex-direction="row" align-items="center" justify-content="center" gap=8 padding="8px 14px" background-color=sand() color=oxide()
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
@@ -163,7 +197,18 @@ component SavedLibrary
               text "Import PDF" color=oxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
         if notice != ""
           text notice testId="operation-error" role="alert" color=lettering() padding="12px 16px" background-color=board() border-radius=10 font-size=labelSize() overflow-wrap="anywhere"
-        if editing
+        if folderEditing
+          column role="group" aria-label=folderAction gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+            text "Folder name" font-weight=600 color=lettering()
+            input type="text" aria-label="Folder name" id="folder-name" testId="folder-name" disabled=disabled input=changeFolderName value=folderDraft min-width=0 min-height=44
+            if conflict
+              text "A folder already has this name." role="status" color=lettering()
+            row gap=8 flex-wrap="wrap"
+              button class=LibraryButton press=cancelFolder(ticket) testId="folder-cancel" disabled=disabled min-height=44 padding=10 background-color="transparent"
+                text "Cancel" color=lettering()
+              button class=LibraryButton press=saveFolder(ticket) testId="folder-save" disabled=(disabled or not validFolder or not canFile) min-height=44 padding="10px 16px" background-color=oxide()
+                text (folderID == none ? "Create folder" : "Save name") color=onOxide() font-weight=600
+        else if editing
           for book in edited key=`${shelf.visit}/${book.id}`
             NotebookFilingEditor(shelf=shelf, book=book, disabled=disabled, canFile=canFile, cancelEdit=cancel, fileNotebook=submitEdit)
         else if current == none and folderID != none

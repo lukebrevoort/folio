@@ -40,3 +40,17 @@ test('old visit, wrong edit, refusal and missing receipt cannot become successfu
     expect(result.error).not.toContain('provider detail');
   }
 });
+
+test('standalone folder commands bind exact visits and never carry a notebook',async()=>{
+  for(const [destination,id] of [['createFolder',''],['renameFolder',folder]]) {
+    const fields=[visit,'','',id,'Studio',destination,''];
+    const packet={op:'fileNotebook',visit,folder:id,title:'Studio',destination};
+    expect((await send(fields,r=>{expect(r).toEqual(packet);return accepted(r)})).ok).toBe(true);
+    expect((await send(fields,r=>accepted({...r,folder:book}))).ok).toBe(false);
+    let calls=0;
+    for(const bad of [fields.with(1,book),fields.with(2,page),fields.with(3,id?'':folder),fields.with(6,'x')]){
+      expect((await send(bad,r=>{calls++;return accepted(r)})).ok).toBe(false);
+    }
+    expect(calls).toBe(0);
+  }
+});
