@@ -19,7 +19,7 @@ const offline = (error: string): Result<'writingState'> => ({
   paperArea: {left: 0, top: 0, width: 0, height: 0},
   fingerMode: '',
   fingerTicket: '',
-  shelf: { visit: '', items: [], positions: [], recent: null },
+  shelf: { visit: '', items: [], positions: [], recent: null, recoveryBook: null },
   book: '',
   visit: '',
   revision: '',

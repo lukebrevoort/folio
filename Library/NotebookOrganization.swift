@@ -18,6 +18,31 @@ struct NotebookOrganization {
         let destination: Destination
     }
 
+    struct FolderEdit {
+        let visit: UUID
+        let folder: UUID? // nil creates an empty root folder
+        let title: String
+    }
+
+    enum TrashAction: String {
+        case trashNotebook, trashFolder, restoreNotebook, restoreFolder
+
+        var expected: SavedShelf.Item.Kind {
+            switch self {
+            case .trashNotebook: return .notebook
+            case .trashFolder: return .folder
+            case .restoreNotebook: return .trashedNotebook
+            case .restoreFolder: return .trashedFolder
+            }
+        }
+    }
+
+    struct TrashEdit {
+        let visit, id: UUID
+        let title: String
+        let action: TrashAction
+    }
+
     struct Snapshot {
         let shelf: SavedShelf
         fileprivate let owner: UUID
@@ -40,13 +65,24 @@ struct NotebookOrganization {
         var folders = [Folder]()
         var books = [UUID: Placement]()
 
-        private enum Keys: String, CodingKey { case version, generation, folders, books }
+        // Keep original placements and folder order intact. No catalog,
+        // source package, page archive or saved position is ever deleted.
+        var trash = Set<UUID>()
+
+        private enum Keys: String, CodingKey { case version, generation, folders, books, trash }
 
         init() {}
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
-            guard try fields.decode(Int.self, forKey: .version) == 1 else { throw Failure.invalid }
+            switch try fields.decode(Int.self, forKey: .version) {
+            case 1 where !fields.contains(.trash): break
+            case 2:
+                let ids = try fields.decode([UUID].self, forKey: .trash)
+                trash = Set(ids)
+                guard !trash.isEmpty, trash.count == ids.count else { throw Failure.invalid }
+            default: throw Failure.invalid
+            }
             generation = try fields.decode(UUID.self, forKey: .generation)
             folders = try fields.decode([Folder].self, forKey: .folders)
             // v1 stores alternating UUIDs and placements. Decoding straight
@@ -62,7 +98,8 @@ struct NotebookOrganization {
         func encode(to encoder: Encoder) throws {
             guard let generation else { throw Failure.invalid }
             var fields = encoder.container(keyedBy: Keys.self)
-            try fields.encode(1, forKey: .version)
+            try fields.encode(trash.isEmpty ? 1 : 2, forKey: .version)
+            if !trash.isEmpty { try fields.encode(trash.sorted { $0.uuidString < $1.uuidString }, forKey: .trash) }
             try fields.encode(generation, forKey: .generation)
             try fields.encode(folders, forKey: .folders)
             var entries = fields.nestedUnkeyedContainer(forKey: .books)
@@ -93,7 +130,7 @@ struct NotebookOrganization {
         return try project(catalog, layout)
     }
 
-    private func name(_ input: String) throws -> String {
+    func name(_ input: String) throws -> String {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         guard !value.isEmpty, value.count <= 100, value.utf8.count <= 400,
               value.rangeOfCharacter(from: .controlCharacters) == nil else { throw Failure.invalid }
@@ -111,19 +148,23 @@ struct NotebookOrganization {
         for folder in layout.folders {
             guard folders.insert(folder.id).inserted, try name(folder.title) == folder.title,
                   names.insert(folder.title.lowercased()).inserted else { throw Failure.invalid }
-            items.append(.init(id: folder.id, parentID: nil, title: folder.title, kind: .folder, pageIDs: []))
+            items.append(.init(id: folder.id, parentID: nil, title: folder.title,
+                               kind: layout.trash.contains(folder.id) ? .trashedFolder : .folder, pageIDs: []))
         }
         for (id, placement) in layout.books {
-            guard !folders.contains(id), placement.folder.map(folders.contains) ?? true else { throw Failure.invalid }
+            guard !folders.contains(id), placement.folder.map({ folders.contains($0) && !layout.trash.contains($0) }) ?? true else { throw Failure.invalid }
             if let title = placement.title, try name(title) != title { throw Failure.invalid }
         }
         // Never surface a missing book from metadata. Keep its entry intact.
         for book in catalog.items {
             let placement = layout.books[book.id]
+            let hidden = layout.trash.contains(book.id)
             items.append(.init(id: book.id, parentID: placement?.folder, title: placement?.title ?? book.title,
-                               kind: .notebook, pageIDs: book.pageIDs))
+                               kind: hidden ? .trashedNotebook : .notebook, pageIDs: hidden ? [] : book.pageIDs))
         }
-        let shelf = SavedShelf(visit: catalog.visit, items: items, positions: catalog.positions, recent: catalog.recent)
+        let visible = catalog.positions.filter { !layout.trash.contains($0.notebookID) }
+        let shelf = SavedShelf(visit: catalog.visit, items: items, positions: visible,
+                               recent: catalog.recent, recoveryBook: catalog.recoveryBook)
         guard shelf.isValid else { throw Failure.invalid }
         return Snapshot(shelf: shelf, owner: owner, catalog: catalog, layout: layout)
     }
@@ -136,6 +177,43 @@ struct NotebookOrganization {
               shown.shelf.allows(folder: folder, book: book, page: page),
               current.allows(folder: nil, book: book, page: page) else { return false }
         return try read(current).layout == shown.layout
+    }
+
+    func apply(_ edit: TrashEdit, to shown: Snapshot, current: () -> SavedShelf?) throws -> Snapshot {
+        guard owner == shown.owner, edit.visit == shown.shelf.visit,
+              let item = shown.shelf.items.first(where: { $0.id == edit.id }),
+              item.kind == edit.action.expected, item.title == edit.title,
+              item.id != shown.catalog.recent, item.id != shown.catalog.recoveryBook,
+              current() == shown.catalog else { throw Failure.stale }
+        var next = shown.layout
+        switch edit.action {
+        case .trashFolder:
+            // Also protect the original destination of a trashed or missing book.
+            guard !next.books.values.contains(where: { $0.folder == item.id }) else { throw Failure.conflict }
+            next.trash.insert(item.id)
+        case .trashNotebook:
+            guard shown.catalog.positions.contains(where: { $0.notebookID == item.id && $0.reachable })
+            else { throw Failure.invalid }
+            next.trash.insert(item.id)
+        case .restoreNotebook, .restoreFolder:
+            guard next.trash.remove(item.id) != nil else { throw Failure.stale }
+        }
+        return try publish(next, replacing: shown, current: current)
+    }
+
+    func apply(_ edit: FolderEdit, to shown: Snapshot, current: () -> SavedShelf?) throws -> Snapshot {
+        guard owner == shown.owner, edit.visit == shown.shelf.visit,
+              current() == shown.catalog else { throw Failure.stale }
+        var next = shown.layout
+        let label = try name(edit.title)
+        if let id = edit.folder {
+            guard !next.trash.contains(id), let index = next.folders.firstIndex(where: { $0.id == id }) else { throw Failure.stale }
+            guard next.folders[index].title != label else { throw Failure.conflict }
+            next.folders[index] = .init(id: id, title: label)
+        } else {
+            next.folders.append(.init(id: UUID(), title: label))
+        }
+        return try publish(next, replacing: shown, current: current)
     }
 
     /// The owner supplies its current, settled, unadorned catalog on this
@@ -155,27 +233,34 @@ struct NotebookOrganization {
         case .root:
             destination = nil
         case .folder(let id):
-            guard next.folders.contains(where: { $0.id == id }) else { throw Failure.stale }
+            guard !next.trash.contains(id), next.folders.contains(where: { $0.id == id }) else { throw Failure.stale }
             destination = id
         case .newFolder(let raw):
             let label = try name(raw)
-            guard !next.folders.contains(where: { $0.title.lowercased() == label.lowercased() }) else {
-                throw Failure.conflict
-            }
             let folder = Layout.Folder(id: UUID(), title: label)
             next.folders.append(folder)
             destination = folder.id
         }
         guard title != book.title || destination != book.parentID,
               !shown.shelf.items.contains(where: {
-                  $0.id != book.id && $0.kind == .notebook && $0.parentID == destination &&
+                  $0.id != book.id && ($0.kind == .notebook || $0.kind == .trashedNotebook) && $0.parentID == destination &&
                       $0.title.lowercased() == title.lowercased()
               }) else { throw Failure.conflict }
         next.books[book.id] = .init(title: edit.title == nil ? next.books[book.id]?.title : title,
                                     folder: destination)
+        return try publish(next, replacing: shown, current: current)
+    }
+
+    private func publish(_ layout: Layout, replacing shown: Snapshot,
+                         current: () -> SavedShelf?) throws -> Snapshot {
+        var next = layout
+        guard Set(next.folders.map { $0.title.lowercased() }).count == next.folders.count else {
+            throw Failure.conflict
+        }
         next.generation = UUID()
         let source = shown.catalog
-        let rotated = SavedShelf(visit: UUID(), items: source.items, positions: source.positions, recent: source.recent)
+        let rotated = SavedShelf(visit: UUID(), items: source.items, positions: source.positions,
+                                 recent: source.recent, recoveryBook: source.recoveryBook)
         let result = try project(rotated, next)
         let bytes = try PropertyListEncoder().encode(next)
         guard bytes.count <= maxBytes else { throw Failure.invalid }
