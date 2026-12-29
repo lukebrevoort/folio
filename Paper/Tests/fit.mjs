@@ -117,12 +117,23 @@ export async function fit(mode,{page,get,send,state,mounted,inventory,out,reques
       if(width===390){
         const count=()=>requests.filter(r=>r.op==='fitPage').length;
         const n=count();
+        assert((await send({fixture:'holdCanvas'})).ok);
+        const prior=await send({op:'state',fitPage:true});
+        const held=await button.elementHandle();
         await page.mouse.move(bounds.x+16,bounds.y+16);
         await page.mouse.down();
-        await vp({x:22,y:32});await state();await enabled();
+        await vp({x:22,y:32});
+        const fresh=await send({op:'state',fitPage:true});
+        assert(fresh.fitTicket && prior.fitTicket && fresh.fitTicket!==prior.fitTicket);
+        const stale={op:'fitPage',ticket:prior.fitTicket,book:live.book,page:live.active,
+          visit:live.visit,revision:live.revision};
+        // Await the keyed replacement, not the old still-enabled button.
+        await page.waitForFunction(el=>!el.isConnected,held);
+        await enabled();
         await page.mouse.up();
         await page.waitForTimeout(100);
         assert.equal(count(),n);
+        assert.equal((await send(stale)).ok,false);
         assert.equal((await vp()).offset[0],22);
       }
       if(key==='click')await button.click();
@@ -136,6 +147,7 @@ export async function fit(mode,{page,get,send,state,mounted,inventory,out,reques
       const packet=requests.findLast(r=>r.op==='fitPage');
       assert(packet);
       assert.equal((await send(packet)).ok,false);
+      assert((await send({fixture:'inputOwners'})).same);
       const after=await vp();
       // Center-preserving resize can leave a positive subpixel remainder.
       // Fit itself must return the reset offset, including exact zero.
