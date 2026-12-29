@@ -19,6 +19,11 @@ const inventory = () => Object.fromEntries(readdirSync(root, {recursive:true,wit
   .map(f => [join(f.parentPath, f.name), hash(join(f.parentPath, f.name))]));
 const browser = await chromium.launch({executablePath:process.env.CHROME});
 let child, exit, lines, attachedTiles;
+const observeFit=filingCase?.startsWith('paper-fit-') || filingCase==='organizer-supersession';
+const publications = new Map();
+// Only these seed workflows have a known four-page pixel oracle.
+const inserted=filingCase==='organizer-supersession' ? 'after' :
+  /^paper-fit-(after|end)-(tray|rotated)$/.exec(filingCase)?.[1];
 function connect(binary) {
   attachedTiles=false;
   child = spawn(binary, [root], {stdio:['pipe','pipe','inherit','pipe']});
@@ -29,7 +34,12 @@ function connect(binary) {
     const target=page;
     pixels=pixels.then(async()=>{
       if (!target || target.isClosed()) return;
-      await target.evaluate(detail=>window.dispatchEvent(new CustomEvent('fixture-thumbnail',{detail})),JSON.parse(line))
+      const event=JSON.parse(line);
+      if(observeFit) {
+        if(event.png) publications.set(event.number,event);
+        else publications.delete(event.number);
+      }
+      await target.evaluate(detail=>window.dispatchEvent(new CustomEvent('fixture-thumbnail',{detail})),event)
         .catch(e=>{if(!target.isClosed()) errors.push(e.message)});
     });
   });
@@ -71,6 +81,24 @@ const send = req => queue = queue.then(async () => {
   return response;
 });
 const state = () => send({op:'state'});
+// Observe the live Swift bindings and the independent image channel. Never
+// send tile props, trigger a draw, or manufacture a presentation in this probe.
+if(observeFit) state.thumbnailPaint = async () => {
+  const {bindings}=await send({fixture:'rasterLog'});
+  const live=new Map();
+  for(const r of requests) {
+    if(r.fixture==='tile' && r.observe) live.set(r.number,r);
+    if(r.fixture==='retireTile') live.delete(r.number);
+  }
+  const channels=[...live.values()].map(({number,observe,props})=>({
+    number,observe,props,image:publications.get(number)
+  }));
+  const grid=requests.findLast(r=>r.fixture==='props')?.props;
+  const latest=Math.max(0,...requests.filter(r=>r.fixture==='props' &&
+    r.props.presentation===grid?.presentation).map(r=>Number(r.props.gridSequence)));
+  // Do not alias a request or image between the two sides of the DOM read.
+  return structuredClone({bindings,channels,grid,latest,inserted});
+};
 const get = id => page.getByTestId(id);
 async function mounted() {
   await get('pen-toolbar').waitFor();
