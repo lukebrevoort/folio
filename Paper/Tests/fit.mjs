@@ -1,8 +1,42 @@
 // Actual toolbar and Swift writer. Verify ink pixels independently of the PDF clip.
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
+import {renameSync,writeFileSync} from 'node:fs';
 
 export async function fit(mode,{page,get,send,state,mounted,inventory,out,requests}) {
+  if(mode==='paper-fit-compact') {
+    await mounted();
+    await page.setViewportSize({width:320,height:700});
+    await page.evaluate(()=>document.documentElement.style.fontSize='24px');
+    await page.waitForFunction(()=>document.querySelector('folio-ink')?.clientWidth===320);
+    assert((await send({fixture:'drawingPolicy'})).ok);
+    await get('new-page').waitFor();
+    const position=await get('fit-page').boundingBox();
+    const root=join(out,'store'),live=join(root,'folio-pages'),away=join(root,'offline');
+    renameSync(live,away);
+    try {
+      writeFileSync(live,'synthetic obstruction',{flag:'wx'});
+      assert((await send({fixture:'stroke',value:17})).ok);
+      await get('retry-save').waitFor();
+      assert(await get('fit-page').isDisabled());
+      assert.deepEqual(await get('fit-page').boundingBox(),position);
+      let right=0;
+      for(const name of ['return-library','pages','new-page','retry-save','fit-page','undo','redo']){
+        const box=await get(name).boundingBox();
+        assert(box.x>=right && box.width>=44 && box.height>=44,name);
+        right=box.x+box.width;
+      }
+      assert(right<=320);
+    } finally {
+      renameSync(live,join(root,'obstruction'));
+      renameSync(away,live);
+    }
+    await get('retry-save').click();
+    await mounted();
+    assert.deepEqual(await get('fit-page').boundingBox(),position);
+    console.log('PASS stable 320 header, failed save, Retry and Fit');
+    return;
+  }
   const rotated=mode.endsWith('-rotated'), tray=mode.endsWith('-tray');
   if(rotated) {
     const s=await mounted(), i=s.pages.findIndex(p=>p.id===s.active);
@@ -93,9 +127,11 @@ export async function fit(mode,{page,get,send,state,mounted,inventory,out,reques
       assert(packet);
       assert.equal((await send(packet)).ok,false);
       const after=await vp();
-      assert.deepEqual(after,start);
-      assert(Math.abs(after.offset[0]-Math.min(0,(w*scale-box.width)/2))<0.5);
-      assert(Math.abs(after.offset[1]-Math.min(0,(h*scale-box.height)/2))<0.5);
+      // Center-preserving resize can leave a positive subpixel remainder.
+      // Fit itself must return the reset offset, including exact zero.
+      for(const field of ['min','max','scale','extent'])assert.deepEqual(after[field],start[field]);
+      assert.deepEqual(after.offset,[Math.min(0,(w*scale-box.width)/2),Math.min(0,(h*scale-box.height)/2)]);
+      assert(after.offset.every((v,i)=>Math.abs(v-start.offset[i])<=0.5));
       assert(Math.abs(after.extent[0]-w*scale)<0.5 && Math.abs(after.extent[1]-h*scale)<0.5);
       await pixels(after);
     }

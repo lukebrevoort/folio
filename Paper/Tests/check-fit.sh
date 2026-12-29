@@ -9,6 +9,9 @@ builds=("$TMPDIR"/folio-library.*)
 test "${#builds[@]}" = 1
 build=${builds[0]}
 python3 -B Paper/Tests/fit.py "$build/host/connected"
+mkdir -p "$TMPDIR/compact/store"
+touch "$TMPDIR/compact/store/.synthetic-test"
+node Library/Tests/entry.mjs "$build/host/connected" "$build/organization" "$TMPDIR/compact" "$build/primary/site" '' paper-fit-compact
 for kind in ordinary fixed after end; do
     out="$TMPDIR/$kind"
     mkdir -p "$out/store"
