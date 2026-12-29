@@ -65,6 +65,7 @@ def turn_contacts(executable, root):
     w = Writer(executable, root)
 
     def check(kind):
+        requests = w.send(fixture="feedback")["requests"]
         fit = w.send(fixture="viewport")
         assert fit["min"] == fit["scale"] and fit["max"] == 8 * fit["min"], (kind, fit)
         assert (fit["min"] == 1) == (kind == "ordinary"), (kind, fit)
@@ -107,9 +108,11 @@ def turn_contacts(executable, root):
                 assert after["canvasMounted"] and all(after[k] == before[k] for k in keys), (kind, tool, phase)
                 assert w.send(fixture="inspect") == {"drawing": [17], "input": True}
                 assert snapshot(root) == files, (kind, tool, phase)
+        assert w.send(fixture="feedback")["requests"] == requests
         assert w.send(fixture="turnContact", phase="idle") == {"ok": True, "tool": "eraser"}
         w.mount([])
         fresh = w.state()
+        assert w.send(fixture="feedback")["requests"] == requests + 1
         assert fresh["book"] == before["book"] and fresh["visit"] != before["visit"]
         source = [p["id"] for p in before["pages"]].index(before["active"])
         assert fresh["active"] == fresh["pages"][source + 1]["id"]

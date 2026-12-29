@@ -26,6 +26,9 @@
 
     mutating func run(_ request: [String: Any]) async throws -> [String: Any] {
         switch request["fixture"] as? String {
+        case "feedback":
+            await module.drainFixtureQueue()
+            return ["requests": UISelectionFeedbackGenerator.requests]
         case "props":
             let props = request["props"] as! [String: String]
             currentProps = props

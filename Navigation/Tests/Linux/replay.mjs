@@ -191,8 +191,11 @@ async function run() {
       const current = await c.state();
       check(current.active===first.active && current.pages.length===1, mode + ' creates no page');
     }
+    const feedback = async count => assert.deepEqual(await custom('feedback'), {requests:count});
+    await feedback(0);
     await gesture('duplicate');
     const second = await onPage(2);
+    await feedback(1);
     check(second.pages.length===2 && second.revision==='0' && second.visibleStrokeCount===0, 'duplicate release produced exactly one blank');
     await ink([]);
     const saved = await mark(34);
@@ -218,15 +221,18 @@ async function run() {
     await c.get('open-page-' + first.active).click();
     await c.get('operation-error').waitFor();
     check(await c.get('page-list').isVisible() && (await c.state()).active===saved.active, 'refused page turn preserved list and selection');
+    await feedback(1);
     await c.get('open-page-' + first.active).click();
     await onPage(1);
     await c.get('page-list').waitFor({state:'detached'});
     assert.deepEqual(await custom('viewport'), fit);
     await ink([17]);
+    await feedback(2);
     await gesture('left');
     const back = await onPage(2);
     await ink([34]);
     check(back.pages.length===2 && back.active===saved.active, 'ordinary fitted turn selects existing Page 2');
+    await feedback(3);
     await resume(back, true);
     await gesture('left');
     const blank = await onPage(3);
@@ -235,6 +241,7 @@ async function run() {
     await c.get('pages').click();
     await c.get('open-page-'+saved.active).click();
     await onPage(2);
+    await feedback(5);
     assert.deepEqual(file(saved.active),source);
     assert.deepEqual(file(first.active),neighbor);
     for (let i=0;i<2;i++) {
@@ -311,8 +318,10 @@ async function run() {
     check(!current.swipeAvailable, 'finger ink host does not advertise swipe');
     await gesture('left');
     assert.equal((await c.state()).active,saved.active);
+    await feedback(0);
     await c.get('new-page').click();
     const manual = await onPage(4);
+    await feedback(1);
     check(manual.pages.length===4 && manual.revision==='0', 'existing New page works only where direct touches draw');
     await c.stop();
     c=await start();
@@ -346,7 +355,15 @@ async function run() {
     }
     assert.deepEqual(archives(),beforeFailure);
     assert.deepEqual(file(first.active),neighbor);
+    await feedback(0);
     check(readdirSync(live).filter(n=>n.endsWith('.folio-page')).length===4,'failed save blocks turns and Library, preserves pending input and all files');
+    await c.get('retry-save').click();
+    await mounted(clean.active, 1);
+    const retry = recorded.findLast(r => r.sent.op === 'retry' && r.reply.ok);
+    assert.ok(retry);
+    assert.equal((await c.send(retry.sent)).ok, false);
+    await feedback(0);
+    check(file(first.active).equals(neighbor), 'save retry and duplicate silent, neighbor unchanged');
   }
 }
 try {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 
 export async function exerciseEraser({current, first, gesture, mark, file, onPage, recorded, restart}) {
   const click = id => current().get(id).click();
+  const feedback = async requests => assert.deepEqual(await current().send({fixture:'feedback'}), {requests});
   const choice = () => current().send({op:'state', eraserModes:true});
   const mode = async expected => {
     const c = current();
@@ -17,6 +18,7 @@ export async function exerciseEraser({current, first, gesture, mark, file, onPag
   };
   await mark(17);
   const neighbor = file(first.active);
+  await feedback(0);
   await gesture('left');
   const second = await onPage(2);
   const page = second.active;
@@ -40,12 +42,14 @@ export async function exerciseEraser({current, first, gesture, mark, file, onPag
   await current().get('operation-error').waitFor();
   await mode('stroke');
   assert.deepEqual(file(page), saved);
+  await feedback(1);
   await current().get('eraser-pixel').press('Enter');
   await mode('pixel');
   await current().get('operation-error').waitFor({state:'detached'});
   assert.deepEqual(await current().get('folio-ink').boundingBox(), sheet);
   const accepted = recorded.findLast(r => r.sent.op === 'eraserMode' && r.reply.ok);
   assert.deepEqual(accepted.reply.receipt, accepted.sent);
+  await feedback(2);
   assert.equal((await current().send(accepted.sent)).ok, false);
   assert.ok(await current().get('eraser-tools').evaluate(el => el === document.activeElement));
   await current().image('pixel');
@@ -65,19 +69,23 @@ export async function exerciseEraser({current, first, gesture, mark, file, onPag
   assert.equal(await current().get('eraser-tools').count(), 0);
   await click('lasso-done');
   await mode('pixel');
+  await feedback(2);
   await click('eraser-stroke');
   await mode('stroke');
   await erase();
+  await feedback(3);
   await verify(5,[]);
   await click('undo');
   await verify(6,[true]);
   console.log('PASS Pixel notch, zoomed history, Lasso Done, whole Stroke and Undo with unchanged neighbor');
   await click('eraser-pixel');
   await mode('pixel');
+  await feedback(4);
   await restart();
   await verify(6,[true]);
   assert.deepEqual(await viewport(), fit);
   await click('eraser');
   await mode('stroke');
+  await feedback(0);
   console.log('PASS cold writer restores editable masked ink at fit and defaults to Stroke');
 }
