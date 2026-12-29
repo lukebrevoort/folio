@@ -112,6 +112,39 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     assert(layer.visible && !layer.failed && layer.center);
     await inspect(...marks);
   };
+  if(mode==='mixed-sheet-export') {
+    const [grid,sheet]=ids;
+    await pdf(sheet);
+    const before=inventory();
+    await open();
+    await currentThumbnails(page,state,ids.length);
+    const live=await state();
+    assert(live.pdfSheet && live.active===sheet && live.notebookTicket);
+    await get('notebook-pdf-select').click();
+    await get('notebook-pdf-cancel').waitFor();
+    await currentThumbnails(page,state,ids.length);
+    for(const id of [sheet,grid]) {
+      await get('notebook-pdf-toggle-'+id).click();
+      await page.waitForFunction(id=>document.querySelector('[data-testid="notebook-pdf-toggle-'+id+'"]')?.getAttribute('aria-pressed')==='true',id);
+    }
+    const chosen=await state();
+    assert.equal(chosen.notebookTicket,live.notebookTicket);
+    assert.deepEqual(chosen.pdfSelection,[grid,sheet]);
+    await get('notebook-pdf-export-selected').click();
+    await page.waitForFunction(()=>document.querySelector('[data-testid="export-notice"]')?.innerText==='PDF copy saved.');
+    const calls=requests.filter(r=>r.op==='exportPDF');
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].pageIDs,[grid,sheet].join(','));
+    await reject(calls[0]);
+    assert.deepEqual(await send({fixture:'exportEvents'}),{renders:1,offers:1,copies:1,clean:true});
+    renameSync(join(out,'Files','Annotated.pdf'),join(out,'mixed-sheet.pdf'));
+    assert.deepEqual(inventory(),before);
+    await get('open-page-'+grid).click();
+    await closed();
+    await finish(ids);
+    console.log('PASS selected export from inserted sheet, same ticket, ordered pages, replay refused, archives unchanged');
+    return;
+  }
   if(mode==='mixed-unsaved') {
     await open();
     await get('insert-pdf').waitFor();
