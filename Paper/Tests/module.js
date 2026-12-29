@@ -31,19 +31,20 @@ export function create(name,element,json) {
       canvas.dataset.style=frame.style??'';
       canvas.dataset.scale=String(frame.scale??'');
       canvas.dataset.ink=String(frame.ink?.length??0);
-      if(!frame.style) return;
+      if(!frame.style && !frame.ink) return;
       const ctx=canvas.getContext('2d');
       ctx.save();
       ctx.beginPath();
       ctx.rect(...frame.clip);
       ctx.clip();
-      ctx.globalAlpha=frame.alpha;
+      ctx.save();
+      ctx.globalAlpha=frame.alpha??1;
       ctx.fillStyle=ctx.strokeStyle=frame.gray===1?'white':'black';
       ctx.lineWidth=frame.width;
       ctx.beginPath();
-      for(const [x,y,u,v] of frame.lines) { ctx.moveTo(x,y); ctx.lineTo(u,v); }
+      for(const [x,y,u,v] of frame.lines??[]) { ctx.moveTo(x,y); ctx.lineTo(u,v); }
       ctx.stroke();
-      for(const [x,y,w,h] of frame.dots) {
+      for(const [x,y,w,h] of frame.dots??[]) {
         ctx.beginPath();
         ctx.ellipse(x+w/2,y+h/2,w/2,h/2,0,0,2*Math.PI);
         ctx.fill();
@@ -53,6 +54,7 @@ export function create(name,element,json) {
         ctx.fillStyle='#'+color.toString(16).padStart(6,'0');
         ctx.fillRect(...rect);
       }
+      ctx.restore();
     });
   };
   const resize=new ResizeObserver(refresh);
