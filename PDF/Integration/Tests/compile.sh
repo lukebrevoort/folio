@@ -40,8 +40,9 @@ esac
   echo 'import Foundation'
   sed -n '/^final class FolioInkModule:/,/^#else$/{ /^#else$/!p; }' "$source" |
     sed -e 's/#if canImport(PDFKit)$/#if true/' -e 's/#if canImport(UIKit) && canImport(PDFKit)$/#if true/'
-  cat Navigation/Tests/Linux/Drain.swift
-  sed -e '/^        switch request\["fixture"\]/i\        if let response = TestPattern.update(instance?.view, request) { await module.drainFixtureQueue(); return response }' \
+  # Compile the display probe alongside the private surface, as with Drain.
+  cat Navigation/Tests/Linux/Drain.swift Paper/Tests/Display.swift
+  sed -e '/^        switch request\["fixture"\]/i\        if let response = TestPattern.update(instance?.view, request, sample: currentProps["lassoDrag"]) { await module.drainFixtureQueue(); return response }' \
       -e '/^        switch request\["fixture"\]/i\        if let response = try await TestTiles.update(module, request) { return response }' \
       -e '/^        switch request\["fixture"\]/i\        if let response = await TestDisplay.update(instance?.view, request) { return response }' \
       -e '/^        switch request\["fixture"\]/i\        if let response = TestExport.update(instance, request) { return response }' \
@@ -52,5 +53,5 @@ swiftc -swift-version 5 -D NAVIGATION_TEST -j 1 -warnings-as-errors "$mode" -mod
   Viewport/{PageSwipe,PaperViewport}.swift Navigation/*.swift Library/{NotebookOrganization,FilingVisit}.swift PDF/*.swift PDF/Library/*.swift Pages/PageSelection.swift \
   PDF/Tests/TestReader.swift PDF/Rendering/*.swift PDF/Integration/Tests/{LinuxPicker,LinuxPaper,LinuxExport}.swift PDF/Export/{PDFExport,PDFExportHost,SelectedPDFGrant}.swift \
   tests/lasso/Marks.swift "$out/LinuxHost.swift" "$out/PDFPaper.swift" Navigation/Tests/Linux/Host.swift \
-  Paper/NotebookPaper.swift "$out/PaperPattern.swift" Paper/{Apple/WriterPaper,Tests/Display}.swift \
+  Paper/NotebookPaper.swift "$out/PaperPattern.swift" Paper/Apple/WriterPaper.swift \
   Thumbnails/Apple/OrganizerPreview.swift "$out/Thumbnails.swift" "$out/Writer.swift" -o "$out/connected"
