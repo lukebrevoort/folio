@@ -692,7 +692,7 @@ final class FolioInkModule: ExactModule {
     #endif
 
     @MainActor
-    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation, eraserModes: Bool) {
+    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation, eraserModes: Bool, fitPage: Bool) {
         surface?.finishToolChangeIfIdle()
         var state = navigation.state(saving: savingPage != nil, mounted: surface?.canvasMounted == true,
                                      strokes: surface?.visibleStrokeCount ?? 0, swipe: surface?.supportsTurns == true)
@@ -760,6 +760,9 @@ final class FolioInkModule: ExactModule {
             state["eraserMode"] = surface?.installedEraser?.rawValue ?? ""
             state["eraserTicket"] = surface?.eraserTicket(idle: idle) ?? ""
         }
+        if fitPage {
+            state["fitTicket"] = surface?.fitTicket(location: idle ? navigation.committedLocation : nil) ?? ""
+        }
         state["undoTicket"] = idle ? surface?.historyTicket("undo") ?? "" : ""
         state["redoTicket"] = idle ? surface?.historyTicket("redo") ?? "" : ""
         reply.send(state)
@@ -824,13 +827,14 @@ final class FolioInkModule: ExactModule {
     override func later(_ request: [String: Any], reply: ExactReply) {
         MainActor.assumeIsolated {
             if request["op"] as? String == "state" {
+                let fitPage = request["fitPage"] as? Bool == true
                 let eraserModes = request["eraserModes"] as? Bool == true
                 if let navigation {
-                    replyState(reply, navigation, eraserModes: eraserModes)
+                    replyState(reply, navigation, eraserModes: eraserModes, fitPage: fitPage)
                 } else {
                     enqueue { [self] _ in
                         guard let navigation else { return reply.fail("Folio couldn’t open its local notebook.") }
-                        replyState(reply, navigation, eraserModes: eraserModes)
+                        replyState(reply, navigation, eraserModes: eraserModes, fitPage: fitPage)
                     }
                 }
                 return
@@ -880,6 +884,15 @@ final class FolioInkModule: ExactModule {
                 return
             }
             #endif
+            if request["op"] as? String == "fitPage" {
+                guard !closed, inputLocks == 0, savingPage == nil, let navigation,
+                      !navigation.routes.busy, case let .page(page)? = navigation.committedLocation,
+                      let packet = request as? [String: String], let surface,
+                      surface.fit(packet, on: page) else {
+                    return reply.send(["ok": false, "error": "Finish the current gesture and try Fit again."])
+                }
+                return reply.send(["ok": true, "error": "", "receipt": packet])
+            }
             if request["op"] as? String == "eraserMode" {
                 // Tool installation is synchronous on the current canvas. Never
                 // queue a request for a later contact, edit or page.
@@ -1478,6 +1491,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func invalidateInputTickets() {
+        if fitGrant != nil { fitGrant = nil; module.canvasChanged() }
         let hadEraser = canvas?.tool is PKEraserTool
         issuedEraserTicket = nil
         if previewTurn != nil { fingerGeneration = UUID() }
@@ -1551,6 +1565,89 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             viewport.sample(token, scale: canvas.zoomScale, offset: canvas.contentOffset)
             canvas.contentOffset = viewport.frame.offset
         }
+    }
+
+    // A grant belongs to one live canvas and its last measured transform.
+    // No pending request is replayed on a later layout or after a gesture.
+    private var fitGrant: (ticket: String, page: NotebookRoutes.Page, frame: PaperViewport.Frame)?
+    private var reportedFitAvailable = false
+
+    private var fitSource: PaperViewport.Frame? {
+        guard canvasMounted, allowsTransition, drawingContactIdle, !toolNeedsUpdate, fingerMode != "swipe",
+              let canvas, canvas.bounds.size == bounds.size, canvas.isUserInteractionEnabled,
+              !canvas.isDragging, !canvas.isDecelerating, !canvas.isZooming, !canvas.isZoomBouncing,
+              canvas.gestureRecognizers?.allSatisfy({ $0.numberOfTouches == 0 &&
+                  ($0 as? DirectTurn)?.tracking != true }) == true,
+              let pageID, module.acceptsInk(on: pageID), module.selected(pageID)?.pending == false else { return nil }
+        var viewport = ordinaryViewport
+        #if canImport(UIKit) && canImport(PDFKit)
+        guard copyTray.isEmpty, !module.choosingPaper else { return nil }
+        if usesPDF { viewport = paper?.viewport }
+        #endif
+        guard let live = viewport?.measured(size: bounds.size, scale: canvas.zoomScale, offset: canvas.contentOffset),
+              live.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize) == nil else { return nil }
+        return live.frame
+    }
+
+    func fitTicket(location: NotebookRoutes.Location?) -> String {
+        guard case let .page(page)? = location, let frame = fitSource else {
+            fitGrant = nil
+            return ""
+        }
+        if let grant = fitGrant, grant.page == page, grant.frame == frame { return grant.ticket }
+        let ticket = UUID().uuidString
+        fitGrant = (ticket, page, frame)
+        return ticket
+    }
+
+    func fit(_ packet: [String: String], on page: NotebookRoutes.Page) -> Bool {
+        guard let grant = fitGrant, grant.page == page, packet == [
+            "op": "fitPage", "ticket": grant.ticket, "book": page.book.uuidString,
+            "page": page.pageID.uuidString, "visit": page.session.uuidString, "revision": String(page.revision)
+        ] else { return false }
+        fitGrant = nil
+        defer { module.canvasChanged() }
+        guard fitSource == grant.frame, let canvas, pageID == page.pageID,
+              let saved = module.selected(page.pageID), let drawing = try? decodeDrawing(saved.archive),
+              canvas.drawing == drawing else { return false }
+        module.interruptTurn(self)
+        #if canImport(UIKit) && canImport(PDFKit)
+        if usesPDF {
+            guard let paper, paper.resetToFit() else { return false }
+            return self.canvas === canvas && canvasMounted && paper.fitted?.pageID == page.pageID
+        }
+        #endif
+        guard let viewport = ordinaryViewport else { return false }
+        sizeOrdinaryCanvas(restoring: viewport.frame)
+        #if canImport(UIKit) && canImport(PDFKit)
+        guard let underlay, underlay.matches(page), underlay.paintFit() else { return false }
+        #endif
+        return self.canvas === canvas && canvasMounted && canvas.zoomScale == 1 &&
+            canvas.contentOffset == .zero && canvas.adjustedContentInset == .zero &&
+            viewport.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize) != nil
+    }
+
+    private func reportFit() {
+        let frame = fitSource
+        let available = frame != nil
+        let expired = fitGrant != nil && fitGrant?.frame != frame
+        if expired { fitGrant = nil }
+        if expired || available != reportedFitAvailable {
+            reportedFitAvailable = available
+            module.canvasChanged()
+        }
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        if scrollView === canvas { reportFit() }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === canvas && !decelerate { reportFit() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if scrollView === canvas { reportFit() }
     }
 
     func fittedViewport(_ id: UUID) -> PaperViewport? {
@@ -1817,6 +1914,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func reportMountIfChanged() {
+        reportFit()
         let viewport = lassoViewport
         let origin = viewport == nil ? nil : paperArea.origin
         if viewport != reportedLassoViewport || origin != reportedPaperOrigin {
@@ -1899,6 +1997,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             else if window != sheetWindow { fullPaper = .zero }
             copyTray = tray
             sheetWindow = window
+            reportFit()
             if module.library?.fixedPages == false { module.canvasChanged() }
         }
         module.measurePages(props, on: self)
@@ -1988,6 +2087,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         }
         #endif
         history.removeAll()
+        fitGrant = nil
         issuedEraserTicket = nil
         previewTurn = nil
         maskRefused = false

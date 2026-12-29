@@ -16,6 +16,7 @@ export function create(name,element,json) {
   canvas.style.cssText='display:block;width:100%;height:100%;pointer-events:none';
   root.replaceChildren(canvas);
   const dark=matchMedia('(prefers-color-scheme: dark)');
+  let props=JSON.parse(json);
   let generation=0, queued=0;
   const refresh=()=>{
     if(queued) return;
@@ -24,8 +25,10 @@ export function create(name,element,json) {
       const current=++generation;
       const width=element.clientWidth,height=element.clientHeight;
       if(!width || !height) return;
+      const source=props;
       const frame=await window.folioFixture({fixture:'paperFrame',width,height,dark:dark.matches});
       if(current!==generation) return;
+      delete canvas.dataset.painted;
       canvas.width=width;
       canvas.height=height;
       canvas.dataset.style=frame.style??'';
@@ -55,12 +58,17 @@ export function create(name,element,json) {
         ctx.fillRect(...rect);
       }
       ctx.restore();
+      // Publish only after drawing. A props change during the await must
+      // never label an older bitmap with a newer visit or presentation.
+      if(source===props) canvas.dataset.painted=JSON.stringify([
+        source.bookId,source.pageId,source.visitId,source.sourceRevision,source.presentation
+      ]);
     });
   };
   const resize=new ResizeObserver(refresh);
   resize.observe(element);
   dark.addEventListener('change',refresh);
-  sheet={instance,refresh,detach(){
+  sheet={instance,refresh,update(json){props=JSON.parse(json);refresh()},detach(){
     generation++;
     cancelAnimationFrame(queued);
     resize.disconnect();
@@ -71,7 +79,7 @@ export function create(name,element,json) {
 }
 export function setProps(instance,json) {
   writer.setProps(instance,json);
-  if(sheet?.instance===instance) sheet.refresh();
+  if(sheet?.instance===instance) sheet.update(json);
 }
 export function destroy(instance) {
   if(sheet?.instance===instance) { sheet.detach(); sheet=undefined; }

@@ -56,6 +56,7 @@ shape WritingState
   fingerTicket: string
   eraserMode: string
   eraserTicket: string
+  fitTicket: string
   shelf: SavedShelf
   book: string
   visit: string
@@ -167,6 +168,10 @@ component Folio
       lassoVisit = ""
       erasing = next
       retire()
+
+  action fitCurrent(ticket: string)
+    if ticket != "" and ticket == writing.fitTicket and writing.canvasMounted and not locked and not showingPages and not selecting
+      send operation = fitPage(ticket, writing.active, writing.book, writing.visit, writing.revision)
 
   action changeEraser(mode: string, ticket: string)
     if erasing and not selecting and not locked and not showingPages and writing.canvasMounted and ticket != "" and ticket == writing.eraserTicket and mode != writing.eraserMode
@@ -356,7 +361,7 @@ component Folio
         if writing.ready and writing.inLibrary
           SavedLibrary(shelf=writing.shelf, disabled=(blocked or writing.pageRecovery), canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
         else
-          row testId="page-controls" align-items="center" gap=4 padding="6px 6px 0" flex-shrink=0 background-color=chalk() color=lettering()
+          row testId="page-controls" align-items="center" gap=(viewport.width < 356 ? 0 : 4) padding=(viewport.width < 356 ? "6px 2px 0" : "6px 6px 0") flex-shrink=0 background-color=chalk() color=lettering()
             button class=WriterAction press=navigate("returnToLibrary", writing.active, visit) testId="return-library" aria-label="Library" disabled=locked min-width=44 opacity=(locked ? 0.6 : 1)
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
                 path d="M3 4H7V20H3ZM10 4H14V20H10ZM16 5L19 4L23 19L20 20Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
@@ -379,10 +384,12 @@ component Folio
               if writing.ready and writing.failed
                 if viewport.width >= 720
                   text "Unsaved ink" role="alert" testId="unsaved-ink" color=lettering() font-size="min(0.9375rem, 17px)"
-                button class=WriterAction press=run("retry", writing.active) disabled=blocked testId="retry-save" aria-label="Unsaved ink. Retry save" background-color=oxide() color=onOxide() font-size="min(1rem, 18px)"
+                button class=WriterAction press=run("retry", writing.active) disabled=blocked testId="retry-save" aria-label="Unsaved ink. Retry save" background-color=oxide() color=onOxide() padding=(viewport.width < 356 ? "0 2px" : "0 8px") font-size=(viewport.width < 356 ? "14px" : "min(1rem, 18px)")
                   text (viewport.width < 480 ? "Retry" : "Retry save")
               else if writing.ready and writing.dirty
-                text "Saving…" testId="saving" role="status" font-size="min(0.875rem, 14px)"
+                text "Saving…" testId="saving" role="status" font-size=(viewport.width < 356 ? "12px" : "min(0.875rem, 14px)")
+            WriterKey(scope=writing.fitTicket, name="fit-page", label="Fit page", disabled=(locked or showingPages or selecting or not writing.canvasMounted or writing.fitTicket == ""), selected=none, menu="", expanded=false, choose=fitCurrent)
+              text "Fit" font-size=15 font-weight=600 color=oxide()
             WriterHistory(scope=historyScope, undoBlocked=(locked or not writing.canUndo or writing.undoTicket == ""), redoBlocked=(locked or not writing.canRedo or writing.redoTicket == ""), rtl=false, undo=history("undo"), redo=history("redo"))
           if writing.ready
             column testId="pen-toolbar" flex-shrink=0 background-color=chalk()

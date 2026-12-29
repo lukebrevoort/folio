@@ -120,7 +120,7 @@ impl Transport {
             values.push(field(&reply[name]));
         }
         values.push(record(&reply["paperArea"], &["left", "top", "width", "height"]));
-        for name in ["fingerMode", "fingerTicket", "eraserMode", "eraserTicket"] {
+        for name in ["fingerMode", "fingerTicket", "eraserMode", "eraserTicket", "fitTicket"] {
             values.push(field(&reply[name]));
         }
         assert_eq!(reply["inLibrary"], false);

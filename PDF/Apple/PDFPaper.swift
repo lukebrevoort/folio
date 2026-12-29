@@ -12,6 +12,9 @@ final class PDFPaper: UIView {
     private weak var canvas: PKCanvasView?
     private var pending: PDFUnderlay.Placement?
     private var painted: PDFUnderlay.Placement?
+    // Intermediate tray sizes can clamp a panned center to an edge. Resize
+    // from the last user transform until a new pan, pinch or Fit replaces it.
+    private var resizeSource: PaperViewport?
     private var updating = false
     private let clip = UIView()
     private(set) var viewport: PaperViewport?
@@ -78,6 +81,21 @@ final class PDFPaper: UIView {
         return sample()?.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize)
     }
 
+    // Reuse the same scale limits, centering and clip as initial layout.
+    func resetToFit() -> Bool {
+        guard visible, !updating, viewport != nil else { return false }
+        resizeSource = nil
+        viewport?.reset()
+        pending = nil
+        resize(to: frame)
+        #if canImport(UIKit)
+        layer.displayIfNeeded()
+        #else
+        draw(bounds)
+        #endif
+        return fitted != nil
+    }
+
     /// Called from the host's layout pass, including rotation and the page tray.
     func resize(to rect: CGRect) {
         guard !updating, let canvas, !rect.isEmpty else { return }
@@ -92,6 +110,8 @@ final class PDFPaper: UIView {
             if viewport == nil {
                 viewport = PaperViewport(pageID: binding.page.id, paper: binding.page.geometry.paperSize, size: size)
             }
+            if resizeSource == nil { resizeSource = viewport }
+            viewport = resizeSource
             viewport?.resize(to: size)
             if let viewport {
                 let fresh = viewport.frame
@@ -130,6 +150,7 @@ final class PDFPaper: UIView {
             setNeedsDisplay()
             return
         }
+        if viewport?.frame != live.frame { resizeSource = nil }
         viewport = live
         if let pending, renderer.underlay.accepts(pending, live: live), !failed { return }
         pending = renderer.underlay.place(binding, in: live)

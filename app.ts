@@ -4,6 +4,20 @@ import type { Answer, NativeModule, Result, Sources } from './app.contract.d.ts'
 
 export const grants = '';
 
+async function confirmedSelection(native: NativeModule, expected: Record<string, string>, denied: {ok: boolean, error: string}) {
+  try {
+    const result = await native.later({ ...expected });
+    const receipt = result.receipt;
+    if (result.ok !== true || result.error !== '' || !receipt || typeof receipt !== 'object' ||
+        Array.isArray(receipt) || Object.keys(receipt).length !== Object.keys(expected).length ||
+        !Object.entries(expected).every(([key, value]) =>
+          (receipt as Record<string, unknown>)[key] === value)) return denied;
+    return { ok: true, error: '' };
+  } catch {
+    return denied;
+  }
+}
+
 const offline = (error: string): Result<'writingState'> => ({
   ready: false,
   selection: unavailableSelection,
@@ -23,7 +37,7 @@ const offline = (error: string): Result<'writingState'> => ({
   paperArea: {left: 0, top: 0, width: 0, height: 0},
   fingerMode: '',
   fingerTicket: '',
-  eraserMode: '', eraserTicket: '',
+  eraserMode: '', eraserTicket: '', fitTicket: '',
   shelf: { visit: '', items: [], positions: [], recent: null, recoveryBook: null },
   book: '',
   visit: '',
@@ -199,23 +213,21 @@ export const sources: Sources = {
       return denied;
     }
   },
+  async fitPage(args, _store, _storage, native) {
+    const [ticket, page, book, visit, revision] = args;
+    const denied = { ok: false, error: 'Finish the current gesture and try Fit again.' };
+    if (!native?.available || args.length !== 5 || !uuid(ticket) || !uuid(page) ||
+        !uuid(book) || !uuid(visit) || !version(revision)) return denied;
+    const expected = { op: 'fitPage', ticket, page, book, visit, revision };
+    return confirmedSelection(native, expected, denied);
+  },
   async setEraserMode(args, _store, _storage, native) {
     const [mode, ticket, page, book, visit, revision] = args;
     const denied = { ok: false, error: 'Check the eraser mode and try again.' };
     if (!native?.available || args.length !== 6 || (mode !== 'stroke' && mode !== 'pixel') ||
         !uuid(ticket) || !uuid(page) || !uuid(book) || !uuid(visit) || !version(revision)) return denied;
     const expected = { op: 'eraserMode', mode, ticket, page, book, visit, revision };
-    try {
-      const result = await native.later({ ...expected });
-      const receipt = result.receipt;
-      if (result.ok !== true || result.error !== '' || !receipt || typeof receipt !== 'object' ||
-          Array.isArray(receipt) || Object.keys(receipt).length !== Object.keys(expected).length ||
-          !Object.entries(expected).every(([key, value]) =>
-            (receipt as Record<string, unknown>)[key] === value)) return denied;
-      return { ok: true, error: '' };
-    } catch {
-      return denied;
-    }
+    return confirmedSelection(native, expected, denied);
   },
   async fingerInput(args, _store, _storage, native) {
     const [mode, ticket, page, book, visit, revision] = args;
@@ -235,7 +247,7 @@ export const sources: Sources = {
     native.watch('writing');
     try {
       // Exact validates the reply against the WritingState shape above the native bridge.
-      return await native.later({ op: 'state', eraserModes: true }) as Result<'writingState'>;
+      return await native.later({ op: 'state', eraserModes: true, fitPage: true }) as Result<'writingState'>;
     } catch {
       return offline('Couldn’t open the notebook.');
     }

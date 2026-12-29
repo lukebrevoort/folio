@@ -110,7 +110,7 @@ impl DataSource for Writer {
                 "selection ready inLibrary canFile thumbnailSession paperStyle paperTicket paperChoosing exportTicket
                 notebookTicket insertTicket insertTitle inserting pdfSheet pdfChoosing pdfSelection swipeAvailable fixedPages
                 pageTicket pageSelecting pageRecovery selectedPages pageTrash paperArea fingerMode
-                fingerTicket eraserMode eraserTicket shelf book visit revision canvasMounted visibleStrokeCount error pages active
+                fingerTicket eraserMode eraserTicket fitTicket shelf book visit revision canvasMounted visibleStrokeCount error pages active
                 tool dirty failed canUndo canRedo undoTicket redoTicket",
             ));
         }
