@@ -142,7 +142,7 @@ if [[ "$mode" == schedule ]]; then
     exit 0
 fi
 if [[ "$mode" == mixed ]]; then
-    for phase in seed unsaved after end ink organize move export reopen neighbors; do
+    for phase in seed unsaved after sheet-export end ink organize move export reopen neighbors; do
         "${entry[@]}" '' "mixed-$phase" | tee -a "$out/checks.log"
     done
     python3 -B PDF/Export/Tests/inspect_mixed.py "$out" | tee -a "$out/checks.log"

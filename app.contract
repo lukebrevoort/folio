@@ -99,6 +99,7 @@ component Folio
   state revision = 0
   state pageListVisit = ""
   state gridOpening = 0
+  state hadInsertButton = false
   state measuredGrid = ""
   state gridSequence = 0
   state gridTop = 0
@@ -141,6 +142,9 @@ component Folio
   derive paperOpen = showingPages and writing.paperChoosing
   derive copyTicket = writing.fixedPages ? writing.exportTicket : writing.notebookTicket
   derive pickingPDF = showingPages and writing.pdfChoosing
+  // Resizing an inserted sheet retires its canvas export ticket during repaint.
+  // Keep the same header wrapping and two action rows while choosing pages.
+  derive pickingSheet = pickingPDF and writing.pdfSheet and not writing.fixedPages
   derive locked = writing.inserting or blocked or unsaved or turning or paperOpen or pickingPDF or organizing
   derive visit = `${writing.book}/${writing.visit}/${writing.active}/${writing.revision}/${unsaved}`
   derive scope = `${visit}/${revision}/${locked}/${writing.dirty}/${writing.canUndo}/${writing.canRedo}/${erasing}/${selecting}/${writing.selection.ticket}/${writing.tool.color}/${writing.tool.width}`
@@ -225,6 +229,8 @@ component Folio
 
   action pickPDF(held: string, actionName: string, id: string)
     if showingPages and not organizing and not paperOpen and writing.canvasMounted and not inputBlocked and not turning and not selecting and held != "" and held == copyTicket and (pickingPDF != (actionName == "begin"))
+      if actionName == "begin"
+        hadInsertButton = writing.insertTicket != ""
       send operation = selectPDF(held, actionName, id)
 
   action exportPicked(held: string, ids: string)
@@ -451,19 +457,19 @@ component Folio
                     row align-items="center" justify-content="space-between" padding="10px 16px 2px" gap=8 flex-wrap="wrap"
                       text "Pages" font-family="Georgia, serif" font-size="min(1.25rem, 23px)" font-weight=600 color=lettering()
                       text `${activeTitle} of ${writing.pages.length}` testId="page-position" font-size="min(0.875rem, 17px)" font-weight=600 font-variant-numeric="tabular-nums" color=oxide()
-                      if not organizing and not pickingPDF and not selecting and writing.insertTicket != ""
+                      if not organizing and not selecting and (writing.insertTicket != "" or (pickingSheet and hadInsertButton))
                         for held in [writing.insertTicket] key=held
                           button class=WriterAction testId="insert-pdf" press=insertDocument(held, "begin") disabled=locked color=oxide() font-size=15
                             text "Insert PDF"
                       if organizing
                         button class=WriterAction testId="pages-cancel" press=changePages("cancel", "", pageScope) disabled=blocked color=oxide() font-size=15
                           text "Cancel"
-                      else if not writing.fixedPages and not pickingPDF and not selecting and writing.pageTicket != ""
+                      else if not writing.fixedPages and (not pickingPDF or pickingSheet) and not selecting and writing.pageTicket != ""
                         if writing.pageTrash != ""
-                          button class=WriterAction testId="pages-restore" press=changePages("restore", writing.pageTrash, pageScope) disabled=pageGate color=oxide() font-size=15
+                          button class=WriterAction testId="pages-restore" press=changePages("restore", writing.pageTrash, pageScope) disabled=(pageGate or pickingPDF) color=oxide() font-size=15
                             text "Restore pages"
                         else
-                          button class=WriterAction testId="pages-select" press=changePages("begin", "", pageScope) disabled=pageGate color=oxide() font-size=15
+                          button class=WriterAction testId="pages-select" press=changePages("begin", "", pageScope) disabled=(pageGate or pickingPDF) color=oxide() font-size=15
                             text "Select"
                     if writing.pageTrash != ""
                       text "Restore pages before adding or organizing more." testId="pages-held" padding="4px 16px" font-size=14 color=lettering()
@@ -531,6 +537,8 @@ component Folio
                     if not organizing and not selecting and (writing.fixedPages or copyTicket != "")
                       for held in [copyTicket] key=held
                         if pickingPDF
+                          if pickingSheet
+                            text "Select pages to export" min-height=44 margin="0 10px 4px" padding="0 8px" display="flex" align-items="center" font-size=15 color=lettering()
                           row gap=6 margin="0 10px 8px" justify-content="space-between"
                             button class=WriterAction testId=(writing.fixedPages ? "pdf-cancel" : "notebook-pdf-cancel") press=pickPDF(held, "cancel", "") disabled=inputBlocked min-height=44
                               text "Cancel" color=lettering() font-size=15
@@ -545,7 +553,7 @@ component Folio
                             svg viewBox="0 0 22 22" width=20 height=20 aria-hidden=true
                               path d="M11 14V2M6 7L11 2L16 7M4 10H2V19Q2 20 3 20H19Q20 20 20 19V10H18" fill="none" stroke=oxide() stroke-width=1.75 stroke-linecap="round" stroke-linejoin="round"
                             text (pending(exportJob) ? "Exporting…" : "Export PDF") font-size=15 color=lettering()
-                      if not pickingPDF and not pending(exportJob) and exportNotice != ""
+                      if (not pickingPDF or pickingSheet) and not pending(exportJob) and exportNotice != ""
                         text exportNotice role="status" testId="export-notice" margin="0 16px 12px" color=lettering() font-size=14
                     if not organizing and not pickingPDF and not writing.fixedPages and not selecting and writing.paperStyle != ""
                       for held in [writing.paperTicket] key=held
