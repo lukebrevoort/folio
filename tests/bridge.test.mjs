@@ -53,7 +53,7 @@ test('native state is observed and unsaved or undo state is preserved', async ()
     later: request => { events.push(request); return state; },
   };
   assert.deepEqual(await call('writingState', ['ios'], native), state);
-  assert.deepEqual(events, ['writing', { op: 'state' }]);
+  assert.deepEqual(events, ['writing', { op: 'state', eraserModes: true }]);
 });
 
 test('page-scoped commands and tool changes reach native with only their expected fields', async () => {
@@ -131,4 +131,26 @@ test('native refusal and transport failure cannot become successful saves', asyn
   assert.equal((await command('retry', b, broken)).ok, false);
   assert.equal((await call('writingState', ['ios'], broken)).ready, false);
   assert.equal((await command('unknown', b, refused)).ok, false);
+});
+
+test('Eraser mode requires an exact visit-bound receipt and refuses malformed packets', async () => {
+  const args = ['pixel', a, b, book, visit, scope.revision];
+  const packet = {op:'eraserMode', mode:'pixel', ticket:a, page:b, book, visit, revision:scope.revision};
+  const change = (fields, later) => call('setEraserMode', fields, {available:true, later});
+  let calls = 0;
+  for (const [i, value] of [[0,'bitmap'], [1,''], [2,''], [3,''], [4,''], [5,'00'], [5,'18446744073709551616']]) {
+    assert.equal((await change(args.with(i,value), () => calls++)).ok,false);
+  }
+  assert.equal((await change([...args,'extra'], () => calls++)).ok,false);
+  assert.equal(calls,0);
+  for (const receipt of [null, {}, {...packet, extra:''}, ...Object.keys(packet).map(k => ({...packet,[k]:'wrong'}))]) {
+    assert.equal((await change(args, () => ({ok:true,error:'',receipt}))).ok,false);
+  }
+  for (const mode of ['stroke','pixel']) {
+    const result = await change(args.with(0,mode), request => {
+      assert.deepEqual(request,{...packet, mode});
+      return {ok:true, error:'', receipt:request};
+    });
+    assert.deepEqual(result,{ok:true,error:''});
+  }
 });
