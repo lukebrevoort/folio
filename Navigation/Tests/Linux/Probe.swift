@@ -26,6 +26,13 @@
 
     mutating func run(_ request: [String: Any]) async throws -> [String: Any] {
         switch request["fixture"] as? String {
+        case "fitContact":
+            guard let canvas, let phase = request["phase"] as? String else { return ["ok": false] }
+            canvas.isDragging = phase == "pan"
+            canvas.isZooming = phase == "zoom"
+            canvas.isDecelerating = phase == "decelerate"
+            canvas.drawingGestureRecognizer.numberOfTouches = phase == "draw" ? 1 : 0
+            return ["ok": true]
         case "feedback":
             await module.drainFixtureQueue()
             return ["requests": UISelectionFeedbackGenerator.requests]

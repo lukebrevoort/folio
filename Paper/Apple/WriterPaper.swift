@@ -141,10 +141,24 @@ final class NotebookUnderlay: UIView {
         return selection.pattern(book: book, visit: visit, viewport: live)
     }
 
+    func paintFit() -> Bool {
+        guard let pattern = pattern(), pattern.scale == 1, pattern.clip == bounds else { return false }
+        #if canImport(UIKit)
+        paintedFit = false
+        setNeedsDisplay()
+        layer.displayIfNeeded()
+        return paintedFit
+        #else
+        return true
+        #endif
+    }
+
     #if canImport(UIKit)
+    private var paintedFit = false
     override func draw(_ rect: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        pattern()?.draw(in: context, dark: traitCollection.userInterfaceStyle == .dark)
+        guard let context = UIGraphicsGetCurrentContext(), let pattern = pattern() else { return }
+        pattern.draw(in: context, dark: traitCollection.userInterfaceStyle == .dark)
+        paintedFit = pattern.scale == 1 && pattern.clip == bounds
     }
     #endif
 }

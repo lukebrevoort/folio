@@ -53,7 +53,7 @@ test('native state is observed and unsaved or undo state is preserved', async ()
     later: request => { events.push(request); return state; },
   };
   assert.deepEqual(await call('writingState', ['ios'], native), state);
-  assert.deepEqual(events, ['writing', { op: 'state', eraserModes: true }]);
+  assert.deepEqual(events, ['writing', { op: 'state', eraserModes: true, fitPage: true }]);
 });
 
 test('page-scoped commands and tool changes reach native with only their expected fields', async () => {
@@ -153,4 +153,22 @@ test('Eraser mode requires an exact visit-bound receipt and refuses malformed pa
     });
     assert.deepEqual(result,{ok:true,error:''});
   }
+});
+
+test('Fit requires a single scoped request and an exact host acknowledgement', async () => {
+  const args = [a,b,book,visit,scope.revision];
+  const packet = {op:'fitPage',ticket:a,page:b,book,visit,revision:scope.revision};
+  const fit = (fields, later) => call('fitPage', fields, {available:true, later});
+  for (const fields of [...args.map((_,i) => args.with(i,'')),args.with(4,'01'),[...args,'extra']]) {
+    let calls = 0;
+    assert.equal((await fit(fields, () => calls++)).ok,false);
+    assert.equal(calls,0);
+  }
+  for (const receipt of [null,{}, {...packet,extra:''}, ...Object.keys(packet).map(k => ({...packet,[k]:'wrong'}))]) {
+    assert.equal((await fit(args, () => ({ok:true,error:'',receipt}))).ok,false);
+  }
+  assert.deepEqual(await fit(args, request => {
+    assert.deepEqual(request,packet);
+    return {ok:true,error:'',receipt:request};
+  }), {ok:true,error:''});
 });

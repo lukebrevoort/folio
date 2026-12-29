@@ -1,0 +1,109 @@
+// Actual toolbar and Swift writer. Verify ink pixels independently of the PDF clip.
+import assert from 'node:assert/strict';
+import {join} from 'node:path';
+
+export async function fit(mode,{page,get,send,state,mounted,inventory,out,requests}) {
+  const rotated=mode.endsWith('-rotated'), tray=mode.endsWith('-tray');
+  if(rotated) {
+    const s=await mounted(), i=s.pages.findIndex(p=>p.id===s.active);
+    await get('pages').click();
+    await get('open-page-'+s.pages[i+1].id).click();
+    await get('page-list').waitFor({state:'detached'});
+    await mounted();
+    assert((await send({fixture:'stroke',value:0x1e52ad,x:48,y:56,width:32})).ok);
+    await mounted();
+  }
+  const live=await mounted(), files=inventory();
+  const vp=fields=>send({fixture:'viewport',...fields});
+  const button=get('fit-page');
+  const enabled=()=>page.locator('[data-testid="fit-page"]:enabled').waitFor();
+  const pixels=async frame=>{
+    await page.waitForFunction(({scale,offset,rotated})=>{
+      const c=document.querySelector('folio-ink')?.shadowRoot?.querySelector('canvas');
+      if(!c || +c.dataset.scale!==scale || c.width!==c.clientWidth || c.height!==c.clientHeight)return false;
+      const ctx=c.getContext('2d');
+      return [[64,58,30,82,173],...(rotated?[]:[[60,74,30,82,173],[66,114,173,57,70]])]
+        .every(([x,y,r,g,b])=>{
+          const p=ctx.getImageData(Math.floor(x*scale-offset[0]),Math.floor(y*scale-offset[1]),1,1).data;
+          return p[0]===r && p[1]===g && p[2]===b;
+        });
+    },{...frame,rotated});
+  };
+  for(const [width,height,key] of [[390,844,'Enter'],[768,1024,'Space'],[1024,768,'click']]){
+    await page.setViewportSize({width,height});
+    await page.emulateMedia({colorScheme:width===390?'dark':'light'});
+    await page.evaluate(size=>document.documentElement.style.fontSize=size,width===390?'24px':'16px');
+    await page.waitForFunction(w=>{
+      const el=document.querySelector('folio-ink'),c=el?.shadowRoot?.querySelector('canvas');
+      return el?.clientWidth===w && c?.width===w && c.height===el.clientHeight && +c.dataset.ink>0;
+    },width);
+    await mounted();
+    const start=await vp();
+    const box=await get('folio-ink').boundingBox();
+    const [w,h]=live.pdfSheet ? (rotated?[420,310]:[280,380]) : [box.width,box.height];
+    const scale=Math.min(box.width/w,box.height/h);
+    assert(Math.abs(start.min-scale)<1e-6);
+    if(!tray) {
+      assert.equal(start.scale,start.min);
+      assert(await button.isDisabled());
+      assert.equal(await page.getByRole('button',{name:'Fit page',exact:true}).count(),1);
+    }
+    const bounds=await button.boundingBox();
+    assert(bounds.width>=44 && bounds.height>=44 && bounds.x>=0 && bounds.x+bounds.width<=width);
+    const before=await vp({zoom:2.5,x:21,y:32});
+    await state();
+    await enabled();
+    await pixels(before);
+    assert.deepEqual(await button.boundingBox(),bounds);
+    if(tray) {
+      const toggle=async()=>get('pages').press('Enter');
+      await toggle();
+      await get('page-list').waitFor();
+      await page.waitForFunction(h=>document.querySelector('folio-ink').shadowRoot.querySelector('canvas').height<h,box.height);
+      assert(await button.isDisabled());
+      await toggle();
+      await get('page-list').waitFor({state:'detached'});
+      await page.waitForFunction(h=>document.querySelector('folio-ink').shadowRoot.querySelector('canvas').height===h,box.height);
+      await mounted();
+      const after=await vp();
+      assert(Math.abs(after.scale-before.scale)<1e-6);
+      assert(after.offset.every((v,i)=>Math.abs(v-before.offset[i])<0.5),JSON.stringify(after));
+      await pixels(before);
+    } else {
+      if(width===390){
+        const count=()=>requests.filter(r=>r.op==='fitPage').length;
+        const n=count();
+        await page.mouse.move(bounds.x+16,bounds.y+16);
+        await page.mouse.down();
+        await vp({x:22,y:32});await state();await enabled();
+        await page.mouse.up();
+        await page.waitForTimeout(100);
+        assert.equal(count(),n);
+        assert.equal((await vp()).offset[0],22);
+      }
+      if(key==='click')await button.click();
+      else {
+        await get('pages').focus();
+        await page.keyboard.press('Tab');
+        assert(await button.evaluate(el=>el===document.activeElement));
+        await page.keyboard.press(key);
+      }
+      await page.locator('[data-testid="fit-page"]:disabled').waitFor();
+      const packet=requests.findLast(r=>r.op==='fitPage');
+      assert(packet);
+      assert.equal((await send(packet)).ok,false);
+      const after=await vp();
+      assert.deepEqual(after,start);
+      assert(Math.abs(after.offset[0]-Math.min(0,(w*scale-box.width)/2))<0.5);
+      assert(Math.abs(after.offset[1]-Math.min(0,(h*scale-box.height)/2))<0.5);
+      assert(Math.abs(after.extent[0]-w*scale)<0.5 && Math.abs(after.extent[1]-h*scale)<0.5);
+      await pixels(after);
+    }
+    const current=await mounted();
+    for(const field of ['book','visit','active','revision','canUndo','canRedo','visibleStrokeCount'])
+      assert.equal(current[field],live[field]);
+    assert.deepEqual(inventory(),files);
+    await page.screenshot({path:join(out,mode+'-'+width+'.png')});
+    console.log('PASS',mode,width,tray?'Pages round trip':key,scale);
+  }
+}

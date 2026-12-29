@@ -78,6 +78,20 @@ final class PDFPaper: UIView {
         return sample()?.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize)
     }
 
+    // Reuse the same scale limits, centering and clip as initial layout.
+    func resetToFit() -> Bool {
+        guard visible, !updating, viewport != nil else { return false }
+        viewport?.reset()
+        pending = nil
+        resize(to: frame)
+        #if canImport(UIKit)
+        layer.displayIfNeeded()
+        #else
+        draw(bounds)
+        #endif
+        return fitted != nil
+    }
+
     /// Called from the host's layout pass, including rotation and the page tray.
     func resize(to rect: CGRect) {
         guard !updating, let canvas, !rect.isEmpty else { return }
