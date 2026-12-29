@@ -90,7 +90,14 @@ export async function fit(mode,{page,get,send,state,mounted,inventory,out,reques
     await pixels(before);
     assert.deepEqual(await button.boundingBox(),bounds);
     if(tray) {
-      const toggle=async()=>get('pages').press('Enter');
+      // Seeing a resized surface does not imply that the writing refresh
+      // has completed. Deliver one Enter only to a live, focused control.
+      const toggle=async()=>{
+        const pages=page.locator('[data-testid="pages"]:enabled');
+        await pages.focus();
+        await page.locator('[data-testid="pages"]:enabled:focus').waitFor();
+        await page.keyboard.press('Enter');
+      };
       await toggle();
       await get('page-list').waitFor();
       await page.waitForFunction(h=>document.querySelector('folio-ink').shadowRoot.querySelector('canvas').height<h,box.height);
