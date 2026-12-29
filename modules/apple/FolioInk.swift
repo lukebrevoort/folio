@@ -890,6 +890,8 @@ final class FolioInkModule: ExactModule {
                     reply.send(["ok": false, "error": "Eraser mode could not be changed."])
                     return
                 }
+                // switchEraser consumed the ticket and verified the installed tool.
+                surface.selectionFeedback()
                 changed()
                 reply.send(["ok": true, "error": "", "receipt": packet])
                 return
@@ -979,6 +981,10 @@ final class FolioInkModule: ExactModule {
                         }
                     }
                     try await perform(command, tool: tool, notebook: notebook, navigation: navigation)
+                    if command.op == "openPage" || command.op == "newPage",
+                       let origin, let source = command.source {
+                        pageFeedback(origin, from: source, visit: command.visit, book: command.book)
+                    }
                     var result: [String: Any] = ["ok": true, "error": ""]
                     if let history { result["receipt"] = history.receipt }
                     reply.send(result)
@@ -1109,8 +1115,21 @@ final class FolioInkModule: ExactModule {
                 return
             }
             let result = await navigation.routes.release(token, at: point, contact: contact)
+            if result == .selected {
+                let old = contact.displayed
+                pageFeedback(sender, from: old.pageID, visit: old.session, book: old.book)
+            }
             if result == .selected || result == .reconcile { changed() }
         }
+    }
+
+    // Only the successful command or swipe owns this transition. Neither a
+    // remount nor a state refresh can replay it, even after returning to A.
+    @MainActor
+    private func pageFeedback(_ origin: InkSurface, from source: UUID, visit: UUID, book: UUID) {
+        guard !closed, surface === origin, case let .page(now)? = navigation?.committedLocation,
+              now.book == book, now.session != visit, now.pageID != source else { return }
+        origin.selectionFeedback()
     }
 
     @MainActor
@@ -1672,6 +1691,13 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var eraseStart: PKDrawing?
     private var settling = false
     private var settleGeneration = 0
+    // Same selection request as Exact’s iOS host. UIKit owns availability
+    // and suppression. No substitute sound, vibration or deferred delivery.
+    func selectionFeedback() {
+        guard !retired, window != nil, !isHidden, allowsTransition, drawingContactIdle else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
     var allowsTransition: Bool { !usingTool && !settling }
     // A touch can reach the canvas before the tool delegate begins. Turns and history
     // can replace the canvas, so check the recognizer on admission and on dequeue.

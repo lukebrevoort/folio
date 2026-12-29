@@ -57,6 +57,12 @@ struct UIColor: Equatable {
     }
     static let black = UIColor(), clear = UIColor(alpha: 0)
 }
+// Count host requests only. Linux has no physical feedback in this fixture.
+@MainActor struct UISelectionFeedbackGenerator {
+    private(set) static var requests = 0
+    func selectionChanged() { Self.requests += 1 }
+}
+
 struct UndoManager {}
 @MainActor class UIView {
     enum Resize { case flexibleWidth, flexibleHeight }
