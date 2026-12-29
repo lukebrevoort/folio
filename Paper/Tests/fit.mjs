@@ -1,5 +1,6 @@
 // Actual toolbar and Swift writer. Verify ink pixels independently of the PDF clip.
 import assert from 'node:assert/strict';
+import {coldPaint} from './cold.mjs';
 import {currentThumbnails} from '../../Thumbnails/Tests/primary.mjs';
 import {join} from 'node:path';
 import {renameSync,writeFileSync} from 'node:fs';
@@ -39,6 +40,18 @@ export async function fit(mode,{page,get,send,state,mounted,inventory,out,reques
     return;
   }
   const rotated=mode.endsWith('-rotated'), tray=mode.endsWith('-tray');
+  if(!rotated && !tray) {
+    const deadline=performance.now()+6000, original=inventory();
+    const initial=await mounted();
+    const scale=initial.pdfSheet ? 644/380 : 1;
+    const extent=initial.pdfSheet ? [280*scale,380*scale] : [1024,644];
+    const fit={min:scale,max:8*scale,scale,extent,offset:[(extent[0]-1024)/2,0]};
+    await coldPaint({page,state,send},initial,fit,[
+      [64,58,0x1e52ad],[60,74,0x1e52ad],[66,114,0xad3946]
+    ],deadline);
+    assert.deepEqual(inventory(),original);
+    console.log('PASS measured cold paint',mode);
+  }
   if(rotated) {
     const s=await mounted(), i=s.pages.findIndex(p=>p.id===s.active);
     await get('pages').click();
