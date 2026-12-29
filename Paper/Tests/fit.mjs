@@ -1,5 +1,6 @@
 // Actual toolbar and Swift writer. Verify ink pixels independently of the PDF clip.
 import assert from 'node:assert/strict';
+import {currentThumbnails} from '../../Thumbnails/Tests/primary.mjs';
 import {join} from 'node:path';
 import {renameSync,writeFileSync} from 'node:fs';
 
@@ -41,6 +42,7 @@ export async function fit(mode,{page,get,send,state,mounted,inventory,out,reques
   if(rotated) {
     const s=await mounted(), i=s.pages.findIndex(p=>p.id===s.active);
     await get('pages').click();
+    await currentThumbnails(page,state,s.pages.length);
     await get('open-page-'+s.pages[i+1].id).click();
     await get('page-list').waitFor({state:'detached'});
     await mounted();
@@ -101,6 +103,7 @@ export async function fit(mode,{page,get,send,state,mounted,inventory,out,reques
       await toggle();
       await get('page-list').waitFor();
       await page.waitForFunction(h=>document.querySelector('folio-ink').shadowRoot.querySelector('canvas').height<h,box.height);
+      await currentThumbnails(page,state,live.pages.length);
       assert(await button.isDisabled());
       await toggle();
       await get('page-list').waitFor({state:'detached'});
