@@ -17,6 +17,7 @@ for kind in ordinary fixed after end; do
     args=("$build/host/connected" "$build/organization" "$out" "$build/primary/site" '')
     node Library/Tests/entry.mjs "${args[@]}" "paper-drag-$kind-seed"
     node Library/Tests/entry.mjs "${args[@]}" "paper-fit-$kind"
+    node Library/Tests/entry.mjs "${args[@]}" "paper-fit-$kind-tray"
     if [[ $kind != ordinary ]]; then
         node Library/Tests/entry.mjs "${args[@]}" "paper-fit-$kind-rotated"
     fi
