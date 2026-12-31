@@ -99,6 +99,37 @@ async function run() {
   const first = await c.state();
   if (mode !== 'before') await c.get('new-page').waitFor({state:'detached'});
   await c.image('writer');
+  if (mode === 'motion') {
+    // The Exact UI is real. Paper-layer motion still requires an iPad.
+    await c.page.evaluate(() => {
+      window.folioMotion = [];
+      document.addEventListener('animationstart', e => window.folioMotion.push(e.animationName));
+    });
+    const pages = c.get('pages');
+    const anchor = await pages.boundingBox();
+    for (let i = 0; i < 10; i++) {
+      await pages.click();
+      await c.get('page-list').waitFor();
+      await pages.click();
+      await c.get('page-list').waitFor({state:'detached'});
+    }
+    assert.deepEqual(await pages.boundingBox(), anchor);
+    await c.get('pen-palette-toggle').click();
+    await c.get('pen-palette-close').click();
+    await c.get('eraser').click();
+    await c.get('eraser-tools').waitFor();
+    await c.get('lasso').click();
+    await c.get('lasso-done').click();
+    await c.get('return-library').click();
+    await c.get('library').waitFor();
+    await c.page.waitForFunction(() => window.folioMotion.includes('revealShelf'));
+    const events = await c.page.evaluate(() => window.folioMotion);
+    assert.ok(events.includes('revealPanel') && events.includes('revealTools'));
+    await c.get('library-continue').click();
+    await c.wait(s => s.canvasMounted && s.active === first.active && !s.dirty, 'resume after burst');
+    check((await c.state()).pages.length === 1, 'repeated panels, tool feedback and resume preserve the page and hit area');
+    return;
+  }
   if (mode === 'before') {
     assert.equal(await c.get('return-library').count(), 0);
     console.log('BEFORE no Library command');
@@ -169,6 +200,10 @@ async function run() {
     await ink([17]);
     check(!(await c.send({...newSource,op:'returnToLibrary'})).ok, 'stale displayed revision refused after the edit');
     const neighbor = file(first.active);
+    for (let i = 0; i < 10; i++) {
+      assert.deepEqual(await custom('lockCost'), {encodes: 1});
+    }
+    check(file(first.active).equals(neighbor), 'ten input locks encode once each without rewriting saved ink');
     check((await c.state()).pages.length === 1, 'stroke immediately followed by a swipe during settlement created no page');
     const fit = await custom('viewport');
     assert.equal(fit.min, 1);

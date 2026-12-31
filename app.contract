@@ -85,9 +85,18 @@ shape CopyReply
   revision: string
   message: string
 
+// Animate the panel once, never a recycled page tile or the ink surface.
+keyframes revealPanel
+  from opacity=0.36 translate="0px -5px"
+  to opacity=1 translate="0px 0px"
+
 style WriterAction
   appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=10
   background-color="transparent" color="light-dark(#292722, #FAF6ED)" font-weight=600
+  transition="opacity 120ms ease-out, background-color 130ms ease-out"
+  :active
+    opacity=0.68
+    transition="opacity 45ms ease-out"
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=2
 
@@ -412,7 +421,7 @@ component Folio
                     WriterLassoActions(selection=writing.selection, disabled=locked, submit=submitLasso)
             if writing.inserting
               for held in [writing.insertTicket] key=held
-                column role="group" aria-label="Insert PDF" gap=4 padding="8px 12px" background-color=board()
+                column role="group" aria-label="Insert PDF" animation="revealPanel 155ms ease-out" gap=4 padding="8px 12px" background-color=board()
                   text `Insert PDF into “${writing.insertTitle}” · ${activeTitle} of ${writing.pages.length}` font-weight=600 color=lettering()
                   text "Choose where to insert all PDF pages. Your current page stays open." color=lettering() font-size=14
                   row gap=6 flex-wrap="wrap"
@@ -423,7 +432,7 @@ component Folio
                     button class=WriterAction testId="insert-cancel" press=insertDocument(held, "cancel") disabled=inputBlocked
                       text "Cancel"
             else if paperOpen
-              column testId="paper-picker" role="group" aria-label="Paper" width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)"
+              column testId="paper-picker" animation="revealPanel 155ms ease-out" role="group" aria-label="Paper" width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)"
                 for held in [writing.paperTicket] key=held
                   column width="calc(100% - 16px)" max-width=384 align-self="center" margin-bottom=10 padding="0 10px 12px" box-sizing="border-box"
                     border="1px solid light-dark(#D9D2C6, #625A51)" border-radius=16 background-color=board() box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
@@ -448,7 +457,7 @@ component Folio
                               path d="M10 10h.1M18 10h.1M26 10h.1M10 18h.1M18 18h.1M26 18h.1M10 26h.1M18 26h.1M26 26h.1M10 34h.1M18 34h.1M26 34h.1" fill="none" stroke=lettering() opacity=0.68 stroke-width=2 stroke-linecap="round"
                           text sheet.name color=(writing.paperStyle == sheet.value ? oxide() : lettering()) font-size="min(0.9375rem, 16px)" font-weight=600
             else if showingPages
-              column width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)"
+              column width="100%" flex-shrink=0 background-color="light-dark(#fffcf2, #262b27)" animation="revealPanel 155ms ease-out"
                 // The position stays visible while only the cards scroll. Open on the current
                 // row using the same column count as the grid and its 80pt cards + 8pt gap.
                 for columns in [pageColumns] key=gridKey

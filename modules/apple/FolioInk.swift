@@ -1030,9 +1030,12 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func lockInput() {
-        surface?.capture()
+        // Serialize the live drawing once, before the input fence. There is
+        // no suspension between this capture and closing the same canvas.
+        let origin = surface
+        origin?.capture()
         inputLocks += 1
-        surface?.updateInput()
+        surface?.updateInput(alreadyCaptured: surface === origin)
     }
 
     @MainActor
@@ -1143,6 +1146,9 @@ final class FolioInkModule: ExactModule {
         guard !closed, surface === origin, case let .page(now)? = navigation?.committedLocation,
               now.book == book, now.session != visit, now.pageID != source else { return }
         origin.selectionFeedback()
+        #if os(iOS)
+        origin.prepareTurn(from: source, visit: visit, to: now)
+        #endif
     }
 
     @MainActor
@@ -1324,6 +1330,34 @@ private enum EraserMode: String {
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
     private var canvas: PKCanvasView?
+
+    #if os(iOS)
+    private static let motionKey = "folio.paper"
+    private var turn: (page: UUID, visit: UUID, edge: CATransitionSubtype)?
+
+    // Only a committed move can arm the next binding. A refresh, history
+    // replacement or failed save must never look like a successful turn.
+    func prepareTurn(from source: UUID, visit: UUID, to next: NotebookRoutes.Page) {
+        turn = nil
+        guard pageID == source, self.visit == visit, book == next.book,
+              let from = next.order.firstIndex(of: source),
+              let to = next.order.firstIndex(of: next.pageID), from != to else { return }
+        turn = (next.pageID, next.session, to > from ? .fromRight : .fromLeft)
+    }
+
+    // Only the paper layer moves. The mounted target owns input immediately.
+    private func presentPaper(from edge: CATransitionSubtype? = nil) {
+        layer.removeAnimation(forKey: Self.motionKey)
+        guard window != nil, !isHidden, !bounds.isEmpty, UIView.areAnimationsEnabled,
+              !UIAccessibility.isReduceMotionEnabled, allowsTransition, drawingContactIdle else { return }
+        let motion = CATransition()
+        motion.type = edge == nil ? .fade : .push
+        motion.subtype = edge
+        motion.duration = edge == nil ? 0.13 : 0.235
+        motion.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.75, 0.24, 1)
+        layer.add(motion, forKey: Self.motionKey)
+    }
+    #endif
     #if canImport(UIKit) && canImport(PDFKit)
     private var paper: PDFPaper?
     fileprivate private(set) var underlay: NotebookUnderlay?
@@ -1622,9 +1656,13 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         #if canImport(UIKit) && canImport(PDFKit)
         guard let underlay, underlay.matches(page), underlay.paintFit() else { return false }
         #endif
-        return self.canvas === canvas && canvasMounted && canvas.zoomScale == 1 &&
-            canvas.contentOffset == .zero && canvas.adjustedContentInset == .zero &&
-            viewport.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize) != nil
+        guard self.canvas === canvas, canvasMounted, canvas.zoomScale == 1,
+              canvas.contentOffset == .zero, canvas.adjustedContentInset == .zero,
+              viewport.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize) != nil else { return false }
+        #if os(iOS)
+        presentPaper()
+        #endif
+        return true
     }
 
     private func reportFit() {
@@ -1813,6 +1851,12 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        #if os(iOS)
+        if window == nil {
+            turn = nil
+            layer.removeAnimation(forKey: Self.motionKey)
+        }
+        #endif
         #if canImport(UIKit) && canImport(PDFKit)
         paper?.setNeedsDisplay()
         #endif
@@ -1829,6 +1873,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         underlay?.frame = bounds
         #endif
         if paperBounds != bounds {
+            #if os(iOS)
+            layer.removeAnimation(forKey: Self.motionKey)
+            #endif
             if paperBounds.size != bounds.size { sizeOrdinaryCanvas() }
             paperBounds = bounds
             module.paperResized(self)
@@ -1848,6 +1895,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        #if os(iOS)
+        if event?.type == .touches { layer.removeAnimation(forKey: Self.motionKey) }
+        #endif
         if toolNeedsUpdate && bounds.contains(point) { finishToolChangeIfIdle() }
         return super.hitTest(point, with: event)
     }
@@ -1982,6 +2032,13 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             book = nextBook
             visit = nextVisit
             install(drawing, pageID: requestedID)
+            #if os(iOS)
+            if let turn, turn.page == requestedID, turn.visit == nextVisit,
+               canvasMounted, !usesPDF {
+                presentPaper(from: turn.edge)
+            }
+            turn = nil
+            #endif
         }
 
         module.attach(self)
@@ -2005,14 +2062,14 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         #endif
     }
 
-    func updateInput() {
+    func updateInput(alreadyCaptured: Bool = false) {
         let acceptsInput = !retired && module.owns(book: book, visit: visit) && pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
             issuedEraserTicket = nil
             endDrag()
             // Capture a late Pen sample before disconnecting. capture() rejects
             // an unfinished erase, even during a deferred switch back to Pen.
-            capture()
+            if !alreadyCaptured { capture() }
             // A temporary lock alone leaves an idle Eraser on its current page.
             if let pageID, canvas?.tool is PKEraserTool || erase != nil,
                erasing || module.selected(pageID) == nil {
@@ -2074,6 +2131,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private func disconnectCanvas() {
+        #if os(iOS)
+        layer.removeAnimation(forKey: Self.motionKey)
+        #endif
         endDrag()
         module.interruptTurn(self)
         let old = canvas

@@ -184,9 +184,17 @@ shape WriterSize
   width: number
   height: number
 
+keyframes revealTools
+  from opacity=0.45
+  to opacity=1
+
 style WriterButton
   width=44 height=44 min-width=44 min-height=44 padding=0 flex-shrink=0 box-sizing="border-box"
   appearance="none" display="flex" align-items="center" justify-content="center" border-radius=10
+  transition="opacity 120ms ease-out, background-color 130ms ease-out"
+  :active
+    opacity=0.68
+    transition="opacity 45ms ease-out"
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
 
@@ -196,12 +204,20 @@ style WriterDivider
 style WriterMenuAction
   appearance="none" min-width=44 min-height=44 padding="0 12px" box-sizing="border-box"
   border-radius=10 font-weight=600
+  transition="opacity 120ms ease-out, background-color 130ms ease-out"
+  :active
+    opacity=0.68
+    transition="opacity 45ms ease-out"
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
 
 style WriterColorAction
   appearance="none" display="flex" align-items="center" justify-content="center" box-sizing="border-box"
   flex-grow=1 min-width=44 min-height=44 padding="6px 10px" border-radius=10 font-weight=600
+  transition="opacity 120ms ease-out, background-color 130ms ease-out"
+  :active
+    opacity=0.68
+    transition="opacity 45ms ease-out"
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=1
 
@@ -662,14 +678,14 @@ component WriterPalette
               text "Lasso" font-size="min(1rem, 21px)" font-weight=600 color=(selecting ? oxide() : lettering())
         view class=WriterDivider background-color=rule()
         if selecting
-          row id="lasso-tools" testId="lasso-tools" role="group" aria-label="Selection actions" tabindex=-1 width=controlsWidth justify-content="center" align-items="center" gap=(viewport.width < 360 ? 0 : 4)
+          row id="lasso-tools" animation="revealTools 115ms ease-out" testId="lasso-tools" role="group" aria-label="Selection actions" tabindex=-1 width=controlsWidth justify-content="center" align-items="center" gap=(viewport.width < 360 ? 0 : 4)
             :focus-visible
               outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=-2
             children
             WriterControl(scope=scope, name="lasso-done", label="Done", disabled=blocked, selected=none, menu="", expanded=false, choose=tool("lasso"))
               text "Done" font-size=14 font-weight=600 color=oxide()
         else if eraserActive
-          row id="eraser-tools" testId="eraser-tools" role="group" aria-label="Eraser mode" tabindex=-1 width=controlsWidth justify-content="center" align-items="center" gap=4
+          row id="eraser-tools" animation="revealTools 115ms ease-out" testId="eraser-tools" role="group" aria-label="Eraser mode" tabindex=-1 width=controlsWidth justify-content="center" align-items="center" gap=4
             :focus-visible
               outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=-2
             for mode in ["stroke", "pixel"] key=mode
@@ -705,7 +721,7 @@ component WriterPalette
                     text `${width.toFixed(2)} pt` font-size=labelSize() font-weight=600 font-variant-numeric="tabular-nums" direction="ltr" color=lettering()
                   WriterChevron()
 
-      column popover="auto" id="pen-palette" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
+      column popover="auto" id="pen-palette" animation="revealTools 115ms ease-out" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
         width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
         border="1px solid -exact-separator" border-radius=14 background-color=board() color=lettering() position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
         row align-items="center" justify-content="space-between" flex-shrink=0
@@ -740,7 +756,7 @@ component WriterPalette
                   WriterSwatch(scope=ticket, hex=older, selected=color, label=penInkLabel(hues, older), target=`pen-older-${older.slice(1)}`, disabled=blocked, onPick=selectInk(older, false))
             button "Add color" press=editColor disabled=blocked id="pen-add-color" testId="pen-add-color" class=WriterMenuAction color=onOxide() background-color=oxide() font-size=labelSize() align-self="flex-start" flex-shrink=0
 
-      column popover="auto" id="pen-width-settings" testId="pen-width-settings" toggle=widthToggle key=escape role="dialog" aria-label="Stroke width"
+      column popover="auto" id="pen-width-settings" animation="revealTools 115ms ease-out" testId="pen-width-settings" toggle=widthToggle key=escape role="dialog" aria-label="Stroke width"
         width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
         border="1px solid -exact-separator" border-radius=14 background-color=board() color=lettering() position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
         row align-items="center" justify-content="space-between" flex-shrink=0

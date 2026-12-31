@@ -33,6 +33,8 @@
             canvas.isDecelerating = phase == "decelerate"
             canvas.drawingGestureRecognizer.numberOfTouches = phase == "draw" ? 1 : 0
             return ["ok": true]
+        case "lockCost":
+            return ["encodes": module.encodesPerLock()]
         case "feedback":
             await module.drainFixtureQueue()
             return ["requests": UISelectionFeedbackGenerator.requests]
