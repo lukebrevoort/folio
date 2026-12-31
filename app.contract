@@ -87,8 +87,8 @@ shape CopyReply
 
 // Animate the panel once, never a recycled page tile or the ink surface.
 keyframes revealPanel
-  from opacity=0.36 translate="0px -5px"
-  to opacity=1 translate="0px 0px"
+  from opacity=0.36
+  to opacity=1
 
 style WriterAction
   appearance="none" display="flex" align-items="center" justify-content="center" gap=8 min-width=44 min-height=44 box-sizing="border-box" padding="0 8px" border-radius=10
