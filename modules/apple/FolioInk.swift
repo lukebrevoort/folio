@@ -1659,8 +1659,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         #if canImport(UIKit) && canImport(PDFKit)
         if usesPDF { return paper?.fitted }
         #endif
+        // Use Fit's pixel-rounding tolerance for content size. The live
+        // transform must still be at rest, with no zoom or displaced ink.
         guard canvas.zoomScale == 1, canvas.contentOffset == .zero,
-              canvas.contentSize.width <= canvas.bounds.width, canvas.contentSize.height <= canvas.bounds.height,
               canvas.adjustedContentInset == .zero else { return nil }
         return ordinaryViewport?.fittedForTurn(minimum: canvas.minimumZoomScale, content: canvas.contentSize)
     }

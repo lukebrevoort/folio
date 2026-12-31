@@ -186,7 +186,7 @@ async function run() {
     const stayed = await c.state();
     check(stayed.visit === first.visit && stayed.pages.length === 1 && file(first.active).equals(neighbor),
       'zoomed and interrupted swipes preserved the saved page');
-    for (const mode of ['pencil','cancel','zoomed','pan','tall','multi','transient','short','right']) {
+    for (const mode of ['pencil','cancel','zoomed','pan','tall','overflow','multi','transient','short','right']) {
       await gesture(mode);
       const current = await c.state();
       check(current.active===first.active && current.pages.length===1, mode + ' creates no page');
@@ -242,6 +242,16 @@ async function run() {
     await c.get('open-page-'+saved.active).click();
     await onPage(2);
     await feedback(5);
+    await gesture('roundedRight');
+    const previous = await onPage(1);
+    assert.equal(previous.active, first.active);
+    await ink([17]);
+    await gesture('roundedLeft');
+    const returned = await onPage(2);
+    check(returned.active === saved.active && returned.pages.length === 3,
+      'pixel-rounded fit turns both ways without appending or changing ink');
+    await ink([34]);
+    await feedback(7);
     assert.deepEqual(file(saved.active),source);
     assert.deepEqual(file(first.active),neighbor);
     for (let i=0;i<2;i++) {
