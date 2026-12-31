@@ -99,6 +99,80 @@ async function run() {
   const first = await c.state();
   if (mode !== 'before') await c.get('new-page').waitFor({state:'detached'});
   await c.image('writer');
+  if (mode === 'motion') {
+    // The Exact UI is real. Paper-layer motion still requires an iPad.
+    await c.page.evaluate(() => {
+      window.folioMotion = [];
+      document.addEventListener('animationstart', e => window.folioMotion.push(e.animationName));
+    });
+    const pages = c.get('pages');
+    const anchor = await pages.boundingBox();
+    for (let i = 0; i < 10; i++) {
+      await pages.click();
+      await c.get('page-list').waitFor();
+      await pages.click();
+      await c.get('page-list').waitFor({state:'detached'});
+    }
+    assert.deepEqual(await pages.boundingBox(), anchor);
+    await c.get('pen-palette-toggle').click();
+    await c.get('pen-palette-close').click();
+    await c.get('eraser').click();
+    await c.get('eraser-tools').waitFor();
+    await c.get('lasso').click();
+    await c.get('lasso-done').click();
+    await c.get('return-library').click();
+    await c.get('library').waitFor();
+    await c.page.waitForFunction(() => window.folioMotion.includes('revealShelf'));
+    const events = await c.page.evaluate(() => window.folioMotion);
+    assert.ok(events.includes('revealPanel') && events.includes('revealTools'));
+    await c.get('library-continue').click();
+    await c.wait(s => s.canvasMounted && s.active === first.active && !s.dirty, 'resume after burst');
+    check((await c.state()).pages.length === 1, 'repeated panels, tool feedback and resume preserve the page and hit area');
+    // The current card is disabled. Create a neighbor so we can test a real destination.
+    assert.equal((await c.send({fixture:'gesture', mode:'left'})).ok, true);
+    await c.wait(s => s.canvasMounted && s.pages.length === 2 && s.active === s.pages[1].id, 'second page');
+    const card = c.get('open-page-' + first.active);
+    const results = [];
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await c.page.emulateMedia({reducedMotion});
+      await c.page.evaluate(() => {
+        window.panelMotion = null;
+        document.addEventListener('animationstart', function freeze(event) {
+          if (event.animationName !== 'revealPanel') return;
+          document.removeEventListener('animationstart', freeze);
+          const motion = event.target.getAnimations().find(a => a.animationName === event.animationName);
+          motion.pause();
+          window.panelMotion = motion;
+        });
+      });
+      await pages.click();
+      await card.waitFor();
+      assert.ok(await card.isEnabled());
+      await c.page.waitForFunction(() => !!window.panelMotion);
+      const result = await card.evaluate(button => {
+        const motion = window.panelMotion;
+        const duration = motion.effect.getTiming().duration;
+        motion.currentTime = 0;
+        const start = button.getBoundingClientRect();
+        const x = start.left + start.width / 2, y = start.top + 2;
+        const misses = [], shifts = [];
+        for (let frame = 0; frame <= 20; frame++) {
+          motion.currentTime = duration * frame / 20;
+          const box = button.getBoundingClientRect();
+          if (!button.contains(document.elementFromPoint(x, y))) misses.push(frame);
+          if (['top','left','width','height'].some(k => box[k] !== start[k])) shifts.push(frame);
+        }
+        motion.finish();
+        return {x, y, misses, shifts};
+      });
+      console.log('Pages hit test', reducedMotion, JSON.stringify(result));
+      results.push(result);
+      await pages.click();
+      await c.get('page-list').waitFor({state:'detached'});
+    }
+    check(results.every(r => !r.misses.length && !r.shifts.length), 'enabled page card stays hittable throughout both motion preferences');
+    return;
+  }
   if (mode === 'before') {
     assert.equal(await c.get('return-library').count(), 0);
     console.log('BEFORE no Library command');
@@ -169,6 +243,10 @@ async function run() {
     await ink([17]);
     check(!(await c.send({...newSource,op:'returnToLibrary'})).ok, 'stale displayed revision refused after the edit');
     const neighbor = file(first.active);
+    for (let i = 0; i < 10; i++) {
+      assert.deepEqual(await custom('lockCost'), {encodes: 1});
+    }
+    check(file(first.active).equals(neighbor), 'ten input locks encode once each without rewriting saved ink');
     check((await c.state()).pages.length === 1, 'stroke immediately followed by a swipe during settlement created no page');
     const fit = await custom('viewport');
     assert.equal(fit.min, 1);

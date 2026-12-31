@@ -126,7 +126,9 @@ struct PKDrawing: Equatable {
     init() {}
     init(data: Data) throws { strokes = try Marks.read(data) }
     @MainActor static var dropMasks = false
+    @MainActor static var encodes = 0
     @MainActor func dataRepresentation() -> Data {
+        Self.encodes += 1
         guard Self.dropMasks else { return try! Marks.write(strokes) }
         return try! Marks.write(strokes.map { mark in
             var flattened = mark

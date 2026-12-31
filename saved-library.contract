@@ -45,8 +45,16 @@ fn canTrash(shelf: SavedShelf, item: LibraryItem): bool = item.kind == "notebook
 
 fn reservedInTrash(items: LibraryItem[], kind: string, parent: option<string>, title: string): bool = items.filter(row => row.kind == kind and (kind == "trashedFolder" or row.parentID == parent) and row.title.toLowerCase() == title.toLowerCase()).length > 0
 
+keyframes revealShelf
+  from opacity=0.45
+  to opacity=1
+
 style LibraryButton
   appearance="none" box-sizing="border-box" text-align="start" border-radius=8
+  transition="opacity 120ms ease-out, background-color 130ms ease-out"
+  :active
+    opacity=0.68
+    transition="opacity 45ms ease-out"
   :focus-visible
     outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=2
   :disabled
@@ -277,7 +285,7 @@ component SavedLibrary
 
   view
     scroll testId="library" flex=1 min-height=0 width="100%" background-color=chalk()
-      column testId="library-content" padding="clamp(16px, 4vw, 40px)" gap="clamp(16px, 3vw, 24px)" width="100%" max-width="61.25rem" margin="0 auto" box-sizing="border-box"
+      column testId="library-content" animation="revealShelf 145ms ease-out" padding="clamp(16px, 4vw, 40px)" gap="clamp(16px, 3vw, 24px)" width="100%" max-width="61.25rem" margin="0 auto" box-sizing="border-box"
         if folderID != none and not editing
           button press=back(ticket) disabled=disabled key=folderKey(true) id=(match folderID { case some(id) => `library-back-${id}`, case none => "" }) testId="library-back" aria-label=`Back to ${backTitle}` min-height=48 min-width=72 max-width="100%" align-self="flex-start" class=LibraryButton padding=0 background-color="transparent"
             text `‹ ${backTitle}` testId="library-parent" overflow-wrap="anywhere" color=oxide() font-size=labelSize() font-weight=600
@@ -300,7 +308,7 @@ component SavedLibrary
         if notice != ""
           text notice testId="operation-error" role="alert" color=lettering() padding="12px 16px" background-color=board() border-radius=10 font-size=labelSize() overflow-wrap="anywhere"
         if moving
-          column role="group" aria-label="Move folder" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+          column role="group" aria-label="Move folder" animation="revealShelf 145ms ease-out" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
             text `Move “${heading}” and its contents from ${backTitle}` font-weight=600 color=lettering() overflow-wrap="anywhere"
             text "Choose a destination. Folders can be two levels deep." color=lettering() overflow-wrap="anywhere"
             button class=LibraryButton press=cancelMove(ticket) id="folder-move-cancel" testId="folder-move-cancel" disabled=disabled min-height=44 padding=10 background-color="transparent"
@@ -313,7 +321,7 @@ component SavedLibrary
                 text `Move to “${target.title}”` color=oxide() overflow-wrap="anywhere"
         else if confirming
           for target in pendingTrash key=`${shelf.visit}/${target.id}`
-            column testId="trash-confirmation" role="group" aria-label="Move to Trash" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+            column testId="trash-confirmation" animation="revealShelf 145ms ease-out" role="group" aria-label="Move to Trash" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
               text target.title font-size="min(1.25rem, 24px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
               text (target.kind == "folder" ? "You can restore this empty folder from Trash in the Library." : "You can restore this notebook and its pages from Trash in the Library.") color=lettering() font-size=labelSize() overflow-wrap="anywhere"
               row gap=8 flex-wrap="wrap"
@@ -322,7 +330,7 @@ component SavedLibrary
                 button class=LibraryButton press=confirmTrash(ticket, target) testId="trash-confirm" disabled=(disabled or not canFile or not canTrash(shelf, target)) min-height=44 max-width="100%" padding="10px 16px" background-color=oxide()
                   text "Move to Trash" color=onOxide() font-weight=600 overflow-wrap="anywhere"
         else if creating
-          column role="group" aria-label="New notebook" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+          column role="group" aria-label="New notebook" animation="revealShelf 145ms ease-out" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
             text "Notebook name" font-weight=600 color=lettering()
             input type="text" aria-label="Notebook name" id="notebook-name" testId="notebook-name" disabled=disabled input=changeNotebookName value=notebookDraft min-width=0 min-height=44
             if reservedNotebook
@@ -335,7 +343,7 @@ component SavedLibrary
               button class=LibraryButton press=createNotebook(ticket) testId="notebook-save" disabled=(disabled or not validNotebook or not canFile) min-height=44 max-width="100%" padding="10px 16px" background-color=oxide()
                 text "Create notebook" color=onOxide() font-weight=600 overflow-wrap="anywhere"
         else if folderEditing
-          column role="group" aria-label=folderAction gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+          column role="group" aria-label=folderAction animation="revealShelf 145ms ease-out" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
             text "Folder name" font-weight=600 color=lettering()
             input type="text" aria-label="Folder name" id="folder-name" testId="folder-name" disabled=disabled input=changeFolderName value=folderDraft min-width=0 min-height=44
             if reservedFolder
