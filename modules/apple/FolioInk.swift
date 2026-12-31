@@ -1332,7 +1332,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     private var canvas: PKCanvasView?
 
     #if os(iOS)
-    private static let motionKey = "folio.paper"
+    // QuartzCore stores every CATransition under this reserved key.
+    private static let motionKey = kCATransition
     private var turn: (page: UUID, visit: UUID, edge: CATransitionSubtype)?
 
     // Only a committed move can arm the next binding. A refresh, history
