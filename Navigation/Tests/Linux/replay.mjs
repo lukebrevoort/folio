@@ -99,6 +99,52 @@ async function run() {
   const first = await c.state();
   if (mode !== 'before') await c.get('new-page').waitFor({state:'detached'});
   await c.image('writer');
+  if (mode === 'continuity') {
+    const sampleControls = () => c.page.evaluate(() => ['eraser','pen','pages','return-library'].map(id => {
+      const button = document.querySelector('[data-testid="' + id + '"]');
+      // The Exact agent freezes transitions. Check their target contrast.
+      return [id, button.disabled, button.style.opacity];
+    }));
+    assert.ok((await sampleControls()).every(([,disabled,opacity]) => !disabled && opacity === '1'));
+    // Hold one ordinary refresh at the transport boundary so a one-frame
+    // opacity change cannot escape sampling on a faster machine.
+    await c.page.evaluate(() => {
+      const send = window.folioFixture;
+      window.folioFixture = async packet => {
+        if (packet.op === 'state') {
+          window.folioFixture = send;
+          await new Promise(resolve => { window.resumeRead = resolve; });
+        }
+        return send(packet);
+      };
+      window.dispatchEvent(new Event('fixture-writing'));
+    });
+    await c.page.waitForFunction(() => !!window.resumeRead);
+    const controls = await sampleControls();
+    await c.page.evaluate(() => window.resumeRead());
+    console.log('refresh sample', controls);
+    check(controls.every(([,disabled,opacity]) => disabled && opacity === '1'), 'pending refresh gates input without dimming available controls');
+    await c.page.waitForFunction(() => !document.querySelector('[data-testid="eraser"]').disabled);
+    const lift = await c.send({fixture:'lift'});
+    await c.wait(s => !s.dirty && s.visibleStrokeCount === 1, 'first mark saved');
+    const before = file(first.active);
+    const peek = await c.send({fixture:'peek'});
+    console.log({lift, peek});
+    check(lift.sameCanvas && lift.sameInk, 'lift retains the canvas and its mark');
+    check(lift.savingUpdates === 0, 'short save does not publish a transient busy toolbar');
+    assert.deepEqual(peek.widths, [0,-17,-85,0,-34,0]);
+    for (const interrupt of ['pencil','zoom']) {
+      assert.deepEqual((await c.send({fixture:'peek',interrupt})).widths, peek.widths);
+    }
+    check((await c.state()).active === first.active && before.equals(file(first.active)), 'cancel, Pencil and zoom keep identity and ink');
+    await c.send({fixture:'gesture',mode:'left'});
+    const second = await c.wait(s => s.pages.length === 2 && s.canvasMounted && s.active === s.pages[1].id, 'append after release');
+    const neighbor = file(second.active);
+    assert.deepEqual((await c.send({fixture:'peek'})).widths, [0,-17,-85,68,-34,0]);
+    check((await c.state()).active === second.active && before.equals(file(first.active)) &&
+      neighbor.equals(file(second.active)), 'reversing the hint does not select or change either page');
+    return;
+  }
   if (mode === 'motion') {
     // The Exact UI is real. Paper-layer motion still requires an iPad.
     await c.page.evaluate(() => {

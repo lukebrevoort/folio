@@ -1098,6 +1098,7 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     fileprivate func interruptTurn(_ sender: InkSurface) {
+        sender.clearPeek()
         if surface === sender { navigation?.routes.interrupt() }
     }
 
@@ -1117,6 +1118,22 @@ final class FolioInkModule: ExactModule {
     fileprivate func beginTurn(_ sender: InkSurface, at point: CGPoint) -> NotebookRoutes.Swipe.Token? {
         guard let contact = contact(sender) else { return nil }
         return navigation?.routes.begin(at: point, contact: contact)
+    }
+
+    @MainActor
+    fileprivate func showTurn(_ sender: InkSurface, _ token: NotebookRoutes.Swipe.Token,
+                              at point: CGPoint, contact: NotebookRoutes.Contact) {
+        guard let hint = navigation?.routes.preview(token, at: point, contact: contact) else {
+            return sender.clearPeek()
+        }
+        let append = hint.index == contact.displayed.order.count
+        if append {
+            guard notebook?.deleted == nil else { return sender.clearPeek() }
+            #if canImport(UIKit) && canImport(PDFKit)
+            guard library?.fixedPages != true else { return sender.clearPeek() }
+            #endif
+        }
+        sender.showPeek(offset: hint.offset, title: append ? "New page" : "Page \(hint.index + 1)")
     }
 
     @MainActor
@@ -1173,16 +1190,29 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func persist(_ edit: InkPages.Edit, in notebook: InkNotebook) async throws {
-        try await saving(edit.pageID) {
+        try await saving(edit.pageID, autosave: true) {
             guard try await notebook.pages.persist(edit) else { throw WritingRefusal("That edit was superseded.") }
         }
     }
 
     @MainActor
-    private func saving(_ pageID: UUID, _ write: () async throws -> Void) async throws {
+    private func saving(_ pageID: UUID, autosave: Bool = false, _ write: () async throws -> Void) async throws {
         savingPage = pageID
-        changed()
+        // Keep the admission fence synchronous. A short autosave publishes only
+        // its result, so the toolbar need not dim and flash Saving on each lift.
+        let notice: Task<Void, Never>?
+        if autosave {
+            notice = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+                guard !Task.isCancelled, self?.savingPage == pageID else { return }
+                self?.changed()
+            }
+        } else {
+            notice = nil
+            changed()
+        }
         defer {
+            notice?.cancel()
             savingPage = nil
             changed()
         }
@@ -1326,12 +1356,74 @@ private enum EraserMode: String {
     }
 }
 
+#if os(iOS)
+// BEGIN PaperPeek
+/// A noninteractive paper edge. Never snapshot, move or mask the live drawing.
+@MainActor
+private final class PaperPeek {
+    private let sheet = CALayer()
+    private let caption = CATextLayer()
+
+    init() {
+        sheet.backgroundColor = CGColor(red: 0.985, green: 0.974, blue: 0.935, alpha: 1)
+        sheet.borderColor = CGColor(red: 0.36, green: 0.46, blue: 0.41, alpha: 0.45)
+        sheet.borderWidth = 1
+        sheet.cornerRadius = 9
+        sheet.shadowOpacity = 0.18
+        sheet.shadowRadius = 7
+        sheet.shadowOffset = .zero
+        caption.foregroundColor = CGColor(red: 0.12, green: 0.32, blue: 0.28, alpha: 1)
+        caption.fontSize = 15
+        caption.alignmentMode = .center
+        sheet.addSublayer(caption)
+    }
+
+    func show(on layer: CALayer, leftEdge: Bool, width: CGFloat, title: String,
+              reduced: Bool, scale: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        sheet.removeAllAnimations()
+        if sheet.superlayer !== layer { layer.addSublayer(sheet) }
+        let bounds = layer.bounds
+        let reveal = min(reduced ? 104 : width, bounds.width * 0.4)
+        let x = leftEdge ? bounds.minX : bounds.maxX - reveal
+        sheet.frame = CGRect(x: x, y: bounds.minY + 5, width: reveal, height: max(0, bounds.height - 10))
+        sheet.shadowPath = CGPath(roundedRect: sheet.bounds, cornerWidth: 9, cornerHeight: 9, transform: nil)
+        sheet.opacity = 1
+        caption.contentsScale = scale
+        caption.string = reveal < 78 ? (leftEdge ? "‹" : "›") : title
+        caption.frame = CGRect(x: 0, y: sheet.bounds.midY - 10, width: reveal, height: 20)
+    }
+
+    func dismiss(animated: Bool) {
+        guard sheet.superlayer != nil else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if animated && sheet.opacity > 0 {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = sheet.opacity
+            fade.toValue = 0
+            fade.duration = 0.12
+            sheet.opacity = 0
+            sheet.add(fade, forKey: "return")
+        } else {
+            sheet.removeAllAnimations()
+            sheet.removeFromSuperlayer()
+        }
+    }
+}
+// END PaperPeek
+#endif
+
 @MainActor
 private final class InkSurface: UIView, PKCanvasViewDelegate {
     private let module: FolioInkModule
     private var canvas: PKCanvasView?
 
     #if os(iOS)
+    private let peek = PaperPeek()
     // QuartzCore stores every CATransition under this reserved key.
     private static let motionKey = kCATransition
     private var turn: (page: UUID, visit: UUID, edge: CATransitionSubtype)?
@@ -1727,6 +1819,24 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         }
     }
 
+    private(set) var peekOffset: CGFloat = 0
+
+    func showPeek(offset: CGFloat, title: String) {
+        peekOffset = offset
+        #if os(iOS)
+        peek.show(on: layer, leftEdge: offset > 0, width: abs(offset), title: title,
+                  reduced: UIAccessibility.isReduceMotionEnabled || !UIView.areAnimationsEnabled,
+                  scale: traitCollection.displayScale)
+        #endif
+    }
+
+    func clearPeek(animated: Bool = false) {
+        peekOffset = 0
+        #if os(iOS)
+        peek.dismiss(animated: animated && UIView.areAnimationsEnabled && !UIAccessibility.isReduceMotionEnabled)
+        #endif
+    }
+
     // Observe rather than win recognition. Any lost sample, Pencil or
     // additional finger invalidates the gesture for the entire contact.
     private final class DirectTurn: UIGestureRecognizer {
@@ -1779,8 +1889,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-            guard let owner, let finger, onlyFinger(touches, event) === finger,
-                  owner.module.contact(owner) != nil else { return cancelTurn() }
+            guard let owner, let finger, let held, onlyFinger(touches, event) === finger,
+                  let contact = owner.module.contact(owner) else { return cancelTurn() }
+            owner.module.showTurn(owner, held, at: finger.location(in: owner), contact: contact)
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -1791,6 +1902,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             held = nil
             self.finger = nil
             state = .failed
+            owner.clearPeek(animated: true)
             owner.module.finishTurn(owner, token, at: point)
             owner.invalidateInputTickets()
         }
@@ -1897,7 +2009,10 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         #if os(iOS)
-        if event?.type == .touches { layer.removeAnimation(forKey: Self.motionKey) }
+        if event?.type == .touches {
+            if peekOffset == 0 { clearPeek() }
+            layer.removeAnimation(forKey: Self.motionKey)
+        }
         #endif
         if toolNeedsUpdate && bounds.contains(point) { finishToolChangeIfIdle() }
         return super.hitTest(point, with: event)
