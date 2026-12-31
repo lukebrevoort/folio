@@ -228,8 +228,11 @@
         if mode == "zoomed" { canvas.zoomScale = 2 }
         if mode == "pan" { canvas.contentSize.width = 1600 }
         if mode == "tall" { canvas.contentSize.height = 1600 }
+        // Model a settled canvas whose content extent rounded up to a device pixel.
+        if mode == "roundedLeft" || mode == "roundedRight" { canvas.contentSize.height += 0.25 }
+        if mode == "overflow" { canvas.contentSize.height += 0.75 }
         gesture.touchesBegan([touch], with: event)
-        touch.point.x += mode == "right" ? 100 : mode == "short" ? -20 : -100
+        touch.point.x += (mode == "right" || mode == "roundedRight") ? 100 : mode == "short" ? -20 : -100
         if mode == "multi" {
             let extra = UITouch()
             gesture.touchesBegan([extra], with: UIEvent(allTouches: [touch, extra]))
