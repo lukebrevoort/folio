@@ -133,8 +133,10 @@ def turn_contacts(executable, root):
     check("standalone")
     shelf = w.leave()
     assert w.send(op="fileNotebook", visit=shelf["visit"], folder="", title="Mixed", destination="createNotebook")["ok"]
-    shelf = w.state()["shelf"]
+    opened = w.mount([])
+    shelf = w.leave()
     book = next(item["id"] for item in shelf["items"] if item["title"] == "Mixed")
+    assert opened["book"] == book == shelf["recent"]
     assert w.resume(shelf, next(p for p in shelf["positions"] if p["notebookID"] == book))
     page = w.mount([])
     w.send(fixture="paperFrame", width=800, height=900)

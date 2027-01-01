@@ -125,7 +125,7 @@ final class WriterNavigation: NotebookRouteOwner {
     }
 
     /// A blank writer needs asynchronous initialization. Fence other Library
-    /// actions until its catalog entry is published and the shelf replaced.
+    /// actions until its catalog entry and active writer are committed together.
     func applyFiling(_ request: FilingVisit.Request, admitted: @MainActor () -> Bool) async -> UUID? {
         guard case let .createNotebook(visit, input) = request else {
             return fileNotebook(request, admitted: admitted)
@@ -143,8 +143,8 @@ final class WriterNavigation: NotebookRouteOwner {
         guard live() else { return nil }
         do {
             try await books.createBlank(title: title, admitted: live)
-            library = makeLibrary(from: held.source)
-            return filingVisit
+            library = nil
+            return books.current.writer.paperSession
         } catch { return nil }
     }
 

@@ -91,7 +91,7 @@ struct TransactionCheck {
       let original = cat.current.savedPage!
       try await cat.createBlank(title: "Fixture", admitted: { true })
       let item = cat.shelf(visit: UUID()).items.last!
-      try await cat.open(book: item.id, page: item.pageIDs[0], admitted: { true })
+      precondition(cat.current.savedPage?.book == item.id && cat.current.savedPage?.pageID == item.pageIDs[0])
       for i in 2...4 {
         try await cat.current.writer.create(blank: Data([UInt8(i)]))
       }

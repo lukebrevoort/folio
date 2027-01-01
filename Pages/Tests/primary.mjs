@@ -60,8 +60,10 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     await get('notebook-action').click();
     await get('notebook-name').fill('Page order');
     await get('notebook-save').click();
-    await get('notebook-action').waitFor();
+    const opened = await mounted();
+    await shelf();
     const book=(await state()).shelf.items.find(i=>i.title==='Page order').id;
+    assert.equal(opened.book,book);
     await get('library-open-'+book).click();
     const ids=[];
     for(const value of [17,34,51]){

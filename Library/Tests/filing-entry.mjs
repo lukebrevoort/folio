@@ -9,6 +9,51 @@ export async function exercise(mode, host) {
   const layout = join(out,'store','folio-library-layout.plist');
   const sidecar = () => existsSync(layout) ? readFileSync(layout) : null;
   const priorLayout = sidecar();
+  if (mode === 'create-return' || mode === 'create-button') {
+    const keyboard = mode === 'create-return';
+    const original = await mounted();
+    await page.setViewportSize(keyboard ? {width:320,height:760} : {width:1024,height:768});
+    await page.emulateMedia({reducedMotion:keyboard ? 'reduce' : 'no-preference'});
+    let root = await shelf();
+    if (keyboard) {
+      await get('folder-action').click();
+      await get('folder-name').fill('Course');
+      await get('folder-save').click();
+      await get('folder-action').waitFor();
+      root = (await state()).shelf;
+      const folder = root.items.find(i=>i.title==='Course');
+      await get('library-open-'+folder.id).click();
+      await get('library-empty').waitFor();
+      await get('library-back').click();
+    }
+    await get('notebook-action').click();
+    const input = get('notebook-name');
+    await input.fill('Chemistry');
+    const creates = () => requests.filter(r=>r.destination==='createNotebook');
+    for (const flag of ['repeat','isComposing']) {
+      await input.dispatchEvent('keydown',{key:'Enter',[flag]:true});
+      assert(await input.evaluate(e=>e===document.activeElement));
+      assert.equal(creates().length,0);
+    }
+    if (keyboard) await input.press('Enter');
+    else await get('notebook-save').click();
+    const opened = await mounted();
+    assert.equal(creates().length,1);
+    assert.notEqual(opened.book,original.book);
+    assert.deepEqual(opened.pages.map(p=>p.id),[opened.active]);
+    assert.deepEqual(await send({fixture:'inspect'}),{drawing:[],input:true});
+    assert.equal((await send(creates()[0])).ok,false);
+    assert((await send({fixture:'stroke',value:42,x:39,y:49})).ok);
+    assert.deepEqual(await send({fixture:'inspect'}),{drawing:[42],input:true});
+    const after = await shelf();
+    assert.equal(after.recent,opened.book);
+    assert.deepEqual(after.items.filter(i=>i.id!==opened.book),root.items);
+    const item = after.items.find(i=>i.id===opened.book);
+    assert(item && !item.parentID && item.title==='Chemistry');
+    assert.deepEqual(item.pageIDs,[opened.active]);
+    console.log('PASS',mode,'one creation, direct input, retained shelf');
+    return;
+  }
   if (mode === 'trash' || mode === 'trash-cold') {
     const current = async () => (await state()).shelf;
     const row = (s,id) => s.items.find(item=>item.id===id);
@@ -100,9 +145,11 @@ export async function exercise(mode, host) {
     await get('notebook-action').click();
     await get('notebook-name').fill('Field sketches');
     await get('notebook-save').click();
-    await get('notebook-action').waitFor();
+    const opened = await mounted();
+    await shelf();
     const created = (await current()).items.find(i=>i.title==='Field sketches');
     const book = created.id, [one] = created.pageIDs;
+    assert.deepEqual([opened.book,opened.active],[book,one]);
     await get('library-open-'+book).click();
     await mounted();
     assert((await send({fixture:'stroke',value:42,x:71,y:92})).ok);
@@ -234,6 +281,7 @@ export async function exercise(mode, host) {
     await get('notebook-name').fill('MY NOTEBOOK');
     await page.getByText('A notebook here already has that name.',{exact:true}).waitFor();
     assert(await get('notebook-save').isDisabled());
+    await get('notebook-name').press('Enter');
     assert(!requests.some(r=>r.destination==='createNotebook'));
     const long = 'x'.repeat(101);
     await get('notebook-name').fill(long);
@@ -245,15 +293,17 @@ export async function exercise(mode, host) {
     assert.deepEqual(inventory(),files);
     assert.deepEqual(sidecar(),priorLayout);
     await get('notebook-name').fill('  '+title+'  ');
-    await get('notebook-save').click();
-    await get('notebook-action').waitFor();
-    const created = (await state()).shelf;
+    await get('notebook-name').press('Enter');
+    const opened = await mounted();
+    await check(opened.book,[opened.active],opened.active,null);
+    const created = await shelf();
     assert.notEqual(created.visit,raw.visit);
-    assert.equal(created.recent,original.book);
+    assert.equal(created.recent,opened.book);
     assert.equal(created.items.length,raw.items.length+1);
     const item = created.items.find(i=>i.kind==='notebook' && i.title===title);
     assert(item && !item.parentID && item.id!==original.book && item.pageIDs.length===1);
     const id = item.id, [one] = item.pageIDs;
+    assert.deepEqual([id,one],[opened.book,opened.active]);
     assert.notEqual(one,original.active);
     const replay = requests.findLast(r=>r.destination==='createNotebook');
     assert.deepEqual(replay,{op:'fileNotebook',visit:raw.visit,folder:'',title,destination:'createNotebook'});

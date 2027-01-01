@@ -90,10 +90,12 @@ private struct Check {
             gate.refuseDecode = false
             check(await nav.applyFiling(request, admitted: { true }) != nil)
             check(await nav.applyFiling(request, admitted: { true }) == nil)
-            guard case let .library(created)? = nav.committedLocation else { fatalError() }
+            let opened = page(nav)
+            let created = await leave(nav)
             let item = created.items.last!
-            check(created.items.count == 2 && created.recent == original && item.parentID == nil)
-            check(source == catalog.current.savedPage && item.title == "Travel" && item.pageIDs.count == 1)
+            check(created.items.count == 2 && created.recent == item.id && item.parentID == nil)
+            check(source == catalog.ordinary.savedPage && item.title == "Travel" && item.pageIDs.count == 1)
+            check(opened.book == item.id && opened.order == item.pageIDs && opened.pageID == item.pageIDs[0])
             check(await nav.navigate(command(created, item, item.pageIDs[0])) == .selected)
             check(nav.book == item.id && nav.writer !== catalog.ordinary.writer)
             check(!catalog.fixedPages && catalog.openedPDF == nil && catalog.background == nil)
@@ -101,7 +103,7 @@ private struct Check {
             await swipe(nav, .selected)
             try await mark(nav, [22])
             check(page(nav).order.count == 2)
-            print("PASS blank late cancellation, decode refusal, root creation, unchanged Continue, append and ink")
+            print("PASS blank late cancellation, decode refusal, root creation, direct open and updated Continue, append and ink")
         case "blankCold":
             let live = page(nav)
             check(live.book != original && live.order.count == 2 && live.pageID == live.order[1])
@@ -110,8 +112,9 @@ private struct Check {
             check(nav.writer.pages.snapshot(for: live.order[0])?.archive == Data([11]))
             let shelf = await leave(nav)
             check(await nav.applyFiling(.createNotebook(shelf.visit, "Weather"), admitted: { true }) != nil)
-            guard case let .library(next)? = nav.committedLocation else { fatalError() }
-            check(next.recent == live.book && next.items[1].pageIDs == live.order)
+            let weather = page(nav)
+            let next = await leave(nav)
+            check(weather.book == next.items[2].id && next.recent == weather.book && next.items[1].pageIDs == live.order)
             check(next.recoveryBook == original)
             let removeRecovery = FilingVisit.Request.trash(.init(visit: next.visit, id: original,
                 title: next.items[0].title, action: .trashNotebook))

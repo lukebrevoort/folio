@@ -59,8 +59,10 @@ def run(writer, root):
     shelf = writer.leave()
     assert writer.send(op="fileNotebook", visit=shelf["visit"], folder="", title="Mixed",
                        destination="createNotebook")["ok"]
-    shelf = writer.state()["shelf"]
+    opened = writer.mount([])
+    shelf = writer.leave()
     book = next(i["id"] for i in shelf["items"] if i["title"] == "Mixed")
+    assert opened["book"] == book == shelf["recent"]
     assert writer.resume(shelf, next(p for p in shelf["positions"] if p["notebookID"] == book))
     page = writer.mount([])
     writer.send(fixture="paperFrame", width=800, height=900)
