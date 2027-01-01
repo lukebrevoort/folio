@@ -99,6 +99,32 @@ async function run() {
   const first = await c.state();
   if (mode !== 'before') await c.get('new-page').waitFor({state:'detached'});
   await c.image('writer');
+  if (mode === 'tips') {
+    for (const width of [1032,320]) {
+      await c.page.setViewportSize({width,height:768});
+      for (const tip of ['pencil','marker','pen']) {
+        await c.get('pen-width-toggle').click();
+        await c.get('pen-width-settings').waitFor();
+        // The Exact agent pauses CSS animations. Sample the final visual frame.
+        await c.get('pen-width-settings').evaluate(el=>el.getAnimations().forEach(a=>a.finish()));
+        await c.image('tips-'+width+'-'+tip);
+        const choice=c.get('tip-'+tip);
+        await choice.waitFor();
+        assert(await choice.evaluate(el=>{
+          const r=el.getBoundingClientRect();
+          return r.right<=innerWidth && r.left>=0 && r.width>=76 && r.height>=54;
+        }));
+        if(tip==='marker') await choice.press('Enter');
+        else await choice.click();
+        await c.get('pen-width-settings').waitFor({state:'hidden'});
+        await c.page.waitForFunction(t=>document.querySelector('[data-testid="pen"]').getAttribute('aria-label')===t,tip[0].toUpperCase()+tip.slice(1));
+        assert.equal((await c.send({fixture:'tip'})).tip,tip);
+        await c.image('selected-'+width+'-'+tip);
+        check((await c.state()).active===first.active && (await c.state()).visibleStrokeCount===0, width+' '+tip+' selected on live surface without drawing');
+      }
+    }
+    return;
+  }
   if (mode === 'spot') {
     // Forward the measured native slot from the primary app, including the
     // loss of vertical space to Pages. Swift owns the resulting transform.
@@ -225,6 +251,9 @@ async function run() {
     const before = file(first.active);
     const peek = await c.send({fixture:'peek'});
     console.log({lift, peek});
+    const threshold = await c.send({fixture:'peek', threshold:true});
+    assert.deepEqual(threshold.states,['off','new','new','release','release','release','new','off','off']);
+    assert.equal((await c.state()).pages.length,1);
     check(lift.sameCanvas && lift.sameInk, 'lift retains the canvas and its mark');
     check(lift.savingUpdates === 0, 'short save does not publish a transient busy toolbar');
     assert.deepEqual(peek.widths, [0,-17,-85,0,-34,0]);

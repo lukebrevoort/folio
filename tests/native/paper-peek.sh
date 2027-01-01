@@ -30,6 +30,20 @@ trap 'rm -rf -- "$d"' EXIT
             precondition(surface.sublayers?.isEmpty != false)
         }
     }
+    for reduced in [false, true] {
+        for dx: CGFloat in [10, 63, 64, 91, 92, 150, 63] {
+            peek.show(on: surface, leftEdge: false, width: dx * 0.85, title: "New page", creationReady: dx >= 64, reduced: reduced, scale: 2)
+            let sheet = surface.sublayers!.first!
+            let label = sheet.sublayers!.compactMap { $0 as? CATextLayer }.first!
+            let expected = dx >= 64 ? "Release to add" : "New page"
+            guard label.string as? String == expected else {
+                print("FAIL", dx, label.string ?? "", "expected", expected)
+                exit(1)
+            }
+            precondition(surface.bounds.contains(sheet.convert(label.frame, to: surface)))
+        }
+        peek.dismiss(animated: false)
+    }
     print("PASS progressive edges, static reduced cue, return and interruption")
 }
 MainActor.assumeIsolated { checkPeek() }

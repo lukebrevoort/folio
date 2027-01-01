@@ -65,6 +65,9 @@
         case "unreported":
             guard let canvas, canvas.isUserInteractionEnabled else { return ["ok": false] }
             canvas.drawing.strokes.append(Mark("69", 69, 69))
+        case "tip":
+            guard let tool = canvas?.tool as? PKInkingTool else { return ["tip": "other"] }
+            return ["tip": String(describing: tool.inkType)]
         case "inspect":
             return ["drawing": canvas.map { $0.drawing.strokes.map { Int($0.ink)! } } ?? [],
                     "input": canvas?.isUserInteractionEnabled == true]
@@ -177,10 +180,13 @@
             let start = touch.point
             gesture.touchesBegan([touch], with: event)
             var widths = [Int]()
+            var states = [String]()
             func sample() {
                 widths.append(Int(surface.peekOffset))
+                states.append(surface.creationArmed.map { $0 ? "release" : "new" } ?? "off")
             }
-            for dx in [-4, -20, -100, 80, -40] {
+            let steps = request["threshold"] as? Bool == true ? [-9,-10,-63,-64,-91,-92,-63,10] : [-4,-20,-100,80,-40]
+            for dx in steps {
                 touch.point.x = start.x + CGFloat(dx)
                 gesture.touchesMoved([touch], with: event)
                 sample()
@@ -202,7 +208,7 @@
             gesture.touchesEnded([touch], with: event)
             gesture.reset()
             await module.drainFixtureQueue()
-            return ["widths": widths]
+            return ["widths": widths, "states": states]
         case "lift":
             guard let canvas, let delegate = canvas.delegate else { return ["ok": false] }
             let owner = module
