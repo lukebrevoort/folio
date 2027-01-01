@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 
-export async function exercise(mode,{page,get,mounted,send,inventory,out}) {
+export async function exercise(mode,{page,get,mounted,send,inventory,out,requests}) {
   const width=Number(mode.split('-')[1]);
   const reducedMotion=mode.endsWith('reduce')?'reduce':'no-preference';
   await page.emulateMedia({reducedMotion});
@@ -27,6 +27,8 @@ export async function exercise(mode,{page,get,mounted,send,inventory,out}) {
   });
   const trigger=page.getByRole('button',{name:/^Pages/,disabled:false});
   await frame();
+  const fullHeight=await get('folio-ink').evaluate(el=>el.clientHeight);
+  const start=requests.length;
   let entered=0,restored=0;
   for(let i=0;i<10;i++) {
     await trigger.press('Enter');
@@ -48,7 +50,11 @@ export async function exercise(mode,{page,get,mounted,send,inventory,out}) {
     if(await list.count()) await pages.click();
     await list.waitFor({state:'detached'});
   }
-  console.log(width,reducedMotion,{entered,restored});
+  // Keep all ten cycles and the remaining actions on the original request
+  // ledger. Observe actual native frame requests without polling the writer.
+  const frames=requests.slice(start).filter(r=>r.fixture==='paperFrame');
+  const heights=new Set(frames.map(r=>r.height).filter(h=>h!==fullHeight));
+  console.log(width,reducedMotion,{entered,restored,fullHeight,heights:[...heights]});
 
   await pages.tap();
   await list.waitFor();
@@ -101,6 +107,8 @@ export async function exercise(mode,{page,get,mounted,send,inventory,out}) {
     await name.waitFor({state:'detached'});
     assert.equal(await focused(),'notebook-action');
   }
+  assert.equal(heights.size,1,'Pages resized the paper again after presenting the tray');
+  assert([...heights][0]>0 && [...heights][0]<fullHeight);
   assert.deepEqual(Object.entries(inventory()).filter(([key])=>key.endsWith('.folio-page')),
     Object.entries(files).filter(([key])=>key.endsWith('.folio-page')));
 }

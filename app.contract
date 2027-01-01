@@ -152,6 +152,10 @@ component Folio
   derive turning = writing.fingerMode == "swipe"
   derive paperOpen = showingPages and writing.paperChoosing
   derive copyTicket = writing.fixedPages ? writing.exportTicket : writing.notebookTicket
+  // A writable paper canvas receives its export ticket only after the tray
+  // mounts. Lay out the disabled rows immediately so the canvas resizes once.
+  // PDFImports.maxPages caps writable export. Only a live ticket enables it.
+  derive preparingCopy = not writing.fixedPages and writing.paperStyle != "" and writing.canvasMounted and not unsaved and writing.pages.length <= 100
   derive pickingPDF = showingPages and writing.pdfChoosing
   // Resizing an inserted sheet retires its canvas export ticket during repaint.
   // Keep the same header wrapping and two action rows while choosing pages.
@@ -571,7 +575,7 @@ component Folio
                               text "Duplicate"
                             button class=WriterAction testId="pages-trash" press=promptPages("trash", pageScope) disabled=(pageGate or not trashable) opacity=(trashable ? 1 : 0.5) font-size=15 color=oxide()
                               text "Trash"
-                    if not organizing and not selecting and (writing.fixedPages or copyTicket != "")
+                    if not organizing and not selecting and (writing.fixedPages or copyTicket != "" or preparingCopy)
                       for held in [copyTicket] key=held
                         if pickingPDF
                           if pickingSheet
