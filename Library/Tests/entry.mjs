@@ -128,7 +128,7 @@ async function shelf() {
 }
 async function launch(path, projection = false) {
   await closePage();
-  page = await browser.newPage({viewport:{width:1024,height:768},hasTouch:filingCase?.startsWith('focus-')});
+  page = await browser.newPage({viewport:{width:1024,height:768},hasTouch:filingCase==='identity'||filingCase?.startsWith('focus-')});
   page.setDefaultTimeout(6000);
   page.on('pageerror', e => errors.push(e.message));
   await page.exposeFunction('folioFixture', async req => {
@@ -300,7 +300,7 @@ async function presentation() {
 connect(writer);
 try {
   if (filingCase) {
-    const {exercise} = filingCase.startsWith('focus-') ? await import('./focus.mjs') : filingCase.startsWith('organizer')
+    const {exercise} = filingCase==='identity' ? await import('./identity.mjs') : filingCase.startsWith('focus-') ? await import('./focus.mjs') : filingCase.startsWith('organizer')
       ? await import('../../Thumbnails/Tests/primary.mjs')
       : filingCase.startsWith('pages') ? await import('../../Pages/Tests/primary.mjs')
       : filingCase.startsWith('mixed-') ? await import('../../PDF/Export/Tests/mixed.mjs')
