@@ -111,7 +111,7 @@ impl DataSource for Writer {
                 notebookTicket insertTicket insertTitle inserting pdfSheet pdfChoosing pdfSelection swipeAvailable fixedPages
                 pageTicket pageSelecting pageRecovery selectedPages pageTrash paperArea fingerMode
                 fingerTicket eraserMode eraserTicket fitTicket shelf book visit revision canvasMounted visibleStrokeCount error pages active
-                tool dirty failed canUndo canRedo undoTicket redoTicket",
+                tool dirty failed canUndo canRedo undoTicket redoTicket bookTitle",
             ));
         }
         if source == "importPDF" {

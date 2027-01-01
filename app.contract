@@ -73,6 +73,7 @@ shape WritingState
   canRedo: bool
   undoTicket: string
   redoTicket: string
+  bookTitle: string
 
 shape WriteReply
   ok: bool
@@ -139,6 +140,7 @@ component Folio
   derive gridSerial = gridSequence * 2 + (gridReady ? 0 : 1)
   derive error = match operation { case some(reply) => reply.error, case none => "" }
   derive issue = failed(operation) and error == "" ? "Couldn’t complete that change." : error
+  derive pageIndex = writing.pages.map(p => p.id).indexOf(writing.active) + 1
   derive activeTitle = writing.pages.filter(p => p.id == writing.active).map(p => p.title).join("")
 
   // A held press must not survive a host refusal or return to the same page.
@@ -422,11 +424,14 @@ component Folio
                 text "Library" font-size=16
             // Keep the returned focus through a passive read only until blur. The lock
             // still fences activation, and real busy states always disable the button.
-            button class=WriterAction press=togglePages key=pagesTriggerKey id="writer-pages" blur=releasePagesFocus disabled=(dimmed or (refreshing and pagesFocusVisit != visit)) aria-disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages max-width=(viewport.width < 480 ? 44 : viewport.width < 720 ? "calc(100vw - 380px)" : "calc(100vw - 540px)") min-width=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
+            button class=WriterAction press=togglePages key=pagesTriggerKey id="writer-pages" blur=releasePagesFocus disabled=(dimmed or (refreshing and pagesFocusVisit != visit)) aria-disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages aria-describedby="writer-book" width=(viewport.width < 356 ? "calc(100vw - 182px)" : viewport.width < 720 ? "calc(100vw - 212px)" : "420px") min-width=44 gap=(viewport.width < 480 ? 4 : 8) height=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
                 path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
-              if viewport.width >= 480
-                text (activeTitle == "" ? "Pages" : activeTitle) font-family="Georgia, serif" font-size="min(1.5rem, 28px)" font-weight=600 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+              if pageIndex > 0
+                column min-width=0 align-items="flex-start" overflow="hidden"
+                  text writing.bookTitle id="writer-book" testId="writer-book" font-family="Georgia, serif" font-size=(viewport.width < 480 ? "15px" : "min(1.125rem, 19px)") font-weight=600 line-height="21px" max-width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  if not showingPages or paperOpen
+                    text (viewport.width < 480 ? `${pageIndex} / ${writing.pages.length}` : `${activeTitle} of ${writing.pages.length}`) testId="writer-position" font-size=13 font-weight=500 line-height="17px" font-variant-numeric="tabular-nums" white-space="nowrap"
             // Direct finger drawing and swiping cannot own the same input.
             if writing.ready and writing.canvasMounted and writing.fingerMode != ""
               WriterKey(quiet=false, scope=writing.fingerTicket, name="finger-mode", label=(turning ? "Draw with a finger" : "Swipe to turn pages"), disabled=(inputBlocked or selecting or paperOpen or organizing or pickingPDF), selected=none, menu="", expanded=false, choose=switchFinger)
@@ -435,7 +440,7 @@ component Folio
               button press=navigate("newPage", writing.active, visit) disabled=locked min-width=44 min-height=44 testId="new-page" class=WriterAction width=(viewport.width < 480 ? 44 : 92) aria-label="New page" font-size=15 opacity=(dimmed ? 0.48 : 1)
                 text (viewport.width < 480 ? "+" : "New page")
             // Retry should never take the place of a live creation or history target.
-            row flex=1 min-width=0 gap=6 align-items="center" justify-content="flex-end"
+            row flex-grow=1 flex-shrink=0 gap=6 align-items="center" justify-content="flex-end"
               if writing.ready and writing.failed
                 if viewport.width >= 720
                   text "Unsaved ink" role="alert" testId="unsaved-ink" color=lettering() font-size="min(0.9375rem, 17px)"

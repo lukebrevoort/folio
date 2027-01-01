@@ -54,6 +54,7 @@ const offline = (error: string): Result<'writingState'> => ({
   canRedo: false,
   undoTicket: '',
   redoTicket: '',
+  bookTitle: '',
 });
 
 const operations = new Set(['openNotebook', 'returnToLibrary', 'newPage', 'openPage', 'retry', 'saveTool']);

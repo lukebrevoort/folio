@@ -70,7 +70,22 @@ final class WriterNavigation: NotebookRouteOwner {
     }
 
     private let binding: FilingVisit.Binding?
-    private var library: Library?
+    private var library: Library? {
+        didSet { writerLabel = nil }
+    }
+    // Only Library can rename a notebook. Resolve the displayed name once
+    // per opening, including cold resume, never on each stroke or page turn.
+    private var writerLabel: (id: UUID, title: String)?
+
+    private func bookTitle() -> String {
+        guard !inLibrary else { return "" }
+        if let writerLabel, writerLabel.id == book { return writerLabel.title }
+        guard let page = current.savedPage else { return "" }
+        let items = makeLibrary(from: page).shelf.items
+        let title = items.first { $0.id == page.book && $0.kind == .notebook }?.title ?? ""
+        writerLabel = (page.book, title)
+        return title
+    }
     private(set) lazy var routes = NotebookRoutes(owner: self)
 
     static func originalID(_ writer: InkNotebook) throws -> UUID {
@@ -194,6 +209,7 @@ final class WriterNavigation: NotebookRouteOwner {
         state["swipeAvailable"] = swipe && !inLibrary
         state["fixedPages"] = catalog?.fixedPages == true
         state["book"] = book.uuidString
+        state["bookTitle"] = bookTitle()
         state["visit"] = (library?.shelf.visit ?? writer.paperSession).uuidString
         state["revision"] = writer.active.flatMap { writer.pages.snapshot(for: $0) }.map { String($0.revision) } ?? ""
         state["shelf"] = library?.shelf.payload ?? ["visit": "", "items": [], "positions": [], "recent": NSNull(), "recoveryBook": NSNull()]

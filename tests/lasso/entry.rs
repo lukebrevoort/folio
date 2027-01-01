@@ -133,7 +133,7 @@ impl Transport {
         values.push(Value::list(pages.collect()));
         values.push(field(&reply["active"]));
         values.push(record(&reply["tool"], &["color", "width", "custom", "recents"]));
-        for name in ["dirty", "failed", "canUndo", "canRedo", "undoTicket", "redoTicket"] {
+        for name in ["dirty", "failed", "canUndo", "canRedo", "undoTicket", "redoTicket", "bookTitle"] {
             values.push(field(&reply[name]));
         }
         Value::record(values)
