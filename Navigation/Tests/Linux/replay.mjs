@@ -118,7 +118,11 @@ async function run() {
         else await choice.click();
         await c.get('pen-width-settings').waitFor({state:'hidden'});
         await c.page.waitForFunction(t=>document.querySelector('[data-testid="pen"]').getAttribute('aria-label')===t,tip[0].toUpperCase()+tip.slice(1));
-        assert.equal((await c.send({fixture:'tip'})).tip,tip);
+        const installed=await c.send({fixture:'tip'});
+        const expected=({pen:3.35,pencil:5.35,marker:10.35})[tip];
+        assert.equal(installed.tip,tip);
+        assert.equal(installed.width,expected);
+        assert.ok((await c.get('pen-width-toggle').getAttribute('aria-label')).includes(expected.toFixed(2)));
         await c.image('selected-'+width+'-'+tip);
         check((await c.state()).active===first.active && (await c.state()).visibleStrokeCount===0, width+' '+tip+' selected on live surface without drawing');
       }

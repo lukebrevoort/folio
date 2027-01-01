@@ -3,6 +3,13 @@ import AppKit
 
 // Synthetic control points check archive fidelity, not physical Pencil response.
 let tips: [PKInk.InkType] = [.pen, .pencil, .marker]
+for (tip, offset) in zip(tips, [CGFloat(0), 2, 7]) {
+    let widths = [CGFloat(2.1), 3.35, 6.2].map { $0 + offset }
+    for width in widths {
+        precondition(tip.validWidthRange.contains(width))
+        precondition(abs(PKInkingTool(tip, color: .black, width: width).width - width) < 0.001)
+    }
+}
 let samples: [CGFloat] = [0.2, 0.55, 0.9]
 let strokes = tips.map { kind in
     let points = samples.enumerated().map { index, force in

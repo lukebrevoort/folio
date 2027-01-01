@@ -2574,7 +2574,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         case "lasso": return PKLassoTool()
         case "pen", "pencil", "marker":
             guard let rgb = PenSettings.rgb(props["penColor"] ?? PenSettings.initial.color),
-                  let size = Double(props["penWidth"] ?? "2.5"), (0.5...12).contains(size) else {
+                  let size = Double(props["penWidth"] ?? "2.5"), (0.5...(kind == "marker" ? 19 : kind == "pencil" ? 14 : 12)).contains(size) else {
                 throw ExactNativeRefusal("Invalid Folio ink color or width.")
             }
             let color = UIColor(red: CGFloat((rgb >> 16) & 255) / 255,

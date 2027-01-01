@@ -67,7 +67,7 @@
             canvas.drawing.strokes.append(Mark("69", 69, 69))
         case "tip":
             guard let tool = canvas?.tool as? PKInkingTool else { return ["tip": "other"] }
-            return ["tip": String(describing: tool.inkType)]
+            return ["tip": String(describing: tool.inkType), "width": tool.width]
         case "inspect":
             return ["drawing": canvas.map { $0.drawing.strokes.map { Int($0.ink)! } } ?? [],
                     "input": canvas?.isUserInteractionEnabled == true]

@@ -1,6 +1,6 @@
 use SavedLibrary, SavedShelf from "./saved-library.contract"
 use LassoFrame, WriterLasso, WriterLassoActions from "./lasso.contract"
-use WriterKey, WriterSize, WriterPalette, WriterHistory, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
+use WriterKey, WriterSize, WriterPalette, WriterHistory, tipPoints, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
 
 shape HostPage
   platform: string
@@ -644,7 +644,7 @@ component Folio
                 presentation=writing.thumbnailSession sourceRevision=writing.revision gridSequence=`${gridSerial}`
                 pageTray=(showingPages ? `${gridOpening}` : "") sheetWindow=`${viewport.width}/${viewport.height}`
                 gridColumns=`${pageColumns}` gridTop=`${gridTop}` gridHeight=`${gridReady ? gridHeight : 0}`
-                inkTool=(selecting ? "lasso" : erasing ? "eraser" : nib) penColor=writing.tool.color penWidth=`${writing.tool.width}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+                inkTool=(selecting ? "lasso" : erasing ? "eraser" : nib) penColor=writing.tool.color penWidth=`${tipPoints(nib, writing.tool.width)}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
               if selecting
                 if writing.pdfSheet
                   if writing.canvasMounted

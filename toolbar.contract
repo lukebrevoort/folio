@@ -7,6 +7,9 @@ shape PenWidthPreset
   width: number
 
 fn penHues(): PenSwatch[] = [PenSwatch(name="Graphite", hex="#23272c"), PenSwatch(name="Blue", hex="#1e52ad"), PenSwatch(name="Red", hex="#ad3946"), PenSwatch(name="Green", hex="#317158"), PenSwatch(name="Ochre", hex="#a46225"), PenSwatch(name="Purple", hex="#6341a4"), PenSwatch(name="Slate", hex="#697683"), PenSwatch(name="Coral", hex="#cd675f"), PenSwatch(name="Gold", hex="#c3892e"), PenSwatch(name="Teal", hex="#338e83"), PenSwatch(name="Sky", hex="#4d81c3"), PenSwatch(name="Plum", hex="#964264")]
+// The stored size is the pen setting. Translate it once for both the
+// PencilKit binding and the readout, preserving each preset's spacing.
+fn tipPoints(nib: string, width: number): number = nib == "marker" ? width + 7 : nib == "pencil" ? width + 2 : width
 fn penWidths(): PenWidthPreset[] = [PenWidthPreset(name="Fine", width=2.1), PenWidthPreset(name="Medium", width=3.35), PenWidthPreset(name="Bold", width=6.2)]
 fn normalizePenHex(raw: string): string = expandPenHex(raw.trim().toLowerCase().startsWith("#") ? raw.trim().toLowerCase().slice(1) : raw.trim().toLowerCase())
 fn expandPenHex(hex: string): string = hex.split("").filter(c => "0123456789abcdef".includes(c)).join("") != hex ? "" : hex.length == 6 ? `#${hex}` : hex.length == 3 ? `#${hex.split("").map(c => c + c).join("")}` : ""
@@ -733,13 +736,13 @@ component WriterPalette
                   WriterChevron()
             view class=WriterDivider background-color=rule()
             row id="pen-width-anchor" tabindex=-1 blur=cancelFocus border-radius=14
-              WriterKey(quiet=quiet, scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
+              WriterKey(quiet=quiet, scope=scope, name="pen-width-toggle", label=`Width settings, ${tipPoints(nib, width).toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
                 row align-items="center" gap=(showWidthValue(viewport.width) ? 6 : 3)
                   if showWidthLabel(viewport.width)
                     text "Style" font-size=labelSize() font-weight=600 color=lettering()
-                  view testId="pen-current-width" width=20 height=width border-radius=5 background-color=lettering()
+                  view testId="pen-current-width" width=20 height=tipPoints(nib, width) border-radius=5 background-color=lettering()
                   if showWidthValue(viewport.width)
-                    text `${width.toFixed(2)} pt` font-size=labelSize() font-weight=600 font-variant-numeric="tabular-nums" direction="ltr" color=lettering()
+                    text `${tipPoints(nib, width).toFixed(2)} pt` font-size=labelSize() font-weight=600 font-variant-numeric="tabular-nums" direction="ltr" color=lettering()
                   WriterChevron()
 
       column popover="auto" id="pen-palette" animation="revealTools 115ms ease-out" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
@@ -796,10 +799,10 @@ component WriterPalette
             for presetSize in widths key=`${menuKey}/${presetSize.name}`
               WriterKey(quiet=false, scope=scope, name=`pen-preset-${presetSize.name.toLowerCase()}`, label=`${presetSize.name} pen width`, disabled=blocked, selected=some(presetSize.width == width), menu="", expanded=false, choose=preset(presetSize.width))
                 view width=40 height=40 display="flex" align-items="center" justify-content="center" border-radius=12 box-sizing="border-box" border=(presetSize.width == width ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
-                  view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=presetSize.width border-radius=5 background-color=lettering()
-          text `${shownWidth.toFixed(2)} pt` testId="pen-width-value" font-size=labelSize() color=caption() font-weight=600 direction="ltr" font-variant-numeric="tabular-nums"
+                  view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=tipPoints(nib, presetSize.width) border-radius=5 background-color=lettering()
+          text `${tipPoints(nib, shownWidth).toFixed(2)} pt` testId="pen-width-value" font-size=labelSize() color=caption() font-weight=600 direction="ltr" font-variant-numeric="tabular-nums"
         for ticket in [sliderTicket] key=ticket
-          input type="range" id="pen-width-slider" testId="pen-width-slider" aria-label="Pen size" aria-valuetext=`${shownWidth.toFixed(2)} points`
+          input type="range" id="pen-width-slider" testId="pen-width-slider" aria-label="Pen size" aria-valuetext=`${tipPoints(nib, shownWidth).toFixed(2)} points`
             min=1 max=10 step=0.05 value=shownWidth input=previewSize(ticket) change=commitSize(ticket)
             pointerdown=beginDrag(ticket) pointerup=liftDrag(ticket) pointercancel=cancelDrag(ticket) disabled=blocked height=44 width="100%" flex-shrink=0 accent-color="light-dark(#913B26, #FFB499)"
 
