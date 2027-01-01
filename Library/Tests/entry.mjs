@@ -2,6 +2,7 @@
 // Files and drawing doubles. Optional projection below supplies display data
 // only. Never rewrite an open request, a receipt, the writer or its catalog.
 import assert from 'node:assert/strict';
+import {drainAndClose} from './drain.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -18,8 +19,8 @@ const inventory = () => Object.fromEntries(readdirSync(root, {recursive:true,wit
   .filter(f => f.isFile() && join(f.parentPath,f.name) !== join(root,'folio-library-layout.plist'))
   .map(f => [join(f.parentPath, f.name), hash(join(f.parentPath, f.name))]));
 const browser = await chromium.launch({executablePath:process.env.CHROME});
-let child, exit, lines, attachedTiles;
-const observeFit=filingCase?.startsWith('paper-fit-') || filingCase==='organizer-supersession';
+let child, exit, lines, attachedTiles, pixels;
+const observePaint=filingCase?.startsWith('paper-fit-') || filingCase==='organizer-supersession' || filingCase?.startsWith('pages');
 const publications = new Map();
 // Only these seed workflows have a known four-page pixel oracle.
 const inserted=filingCase==='organizer-supersession' ? 'after' :
@@ -29,13 +30,13 @@ function connect(binary) {
   child = spawn(binary, [root], {stdio:['pipe','pipe','inherit','pipe']});
   // Relay native image updates separately from request/response. Never
   // derive a window, pick a page or paint a tile in this transport.
-  let pixels=Promise.resolve();
+  pixels=Promise.resolve();
   createInterface({input:child.stdio[3]}).on('line',line=>{
     const target=page;
     pixels=pixels.then(async()=>{
       if (!target || target.isClosed()) return;
       const event=JSON.parse(line);
-      if(observeFit) {
+      if(observePaint) {
         if(event.png) publications.set(event.number,event);
         else publications.delete(event.number);
       }
@@ -46,10 +47,19 @@ function connect(binary) {
   exit = once(child, 'exit');
   lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
 }
-async function disconnect() {
-  if (page) await page.close();
-  page = undefined;
+async function closePage() {
+  if (!page) return;
+  await drainAndClose(() => [queue, pixels], () => {
+    const target = page;
+    page = undefined;
+    return target;
+  });
+  // Finish any final transport requests sent as the document unloads.
   await queue;
+  assert.deepEqual(errors,[]);
+}
+async function disconnect() {
+  await closePage();
   if(attachedTiles) assert((await send({fixture:'closeTiles'})).ok);
   child.stdin.end();
   assert.deepEqual(await exit,[0,null]);
@@ -83,7 +93,7 @@ const send = req => queue = queue.then(async () => {
 const state = () => send({op:'state'});
 // Observe the live Swift bindings and the independent image channel. Never
 // send tile props, trigger a draw, or manufacture a presentation in this probe.
-if(observeFit) state.thumbnailPaint = async () => {
+if(observePaint) state.thumbnailPaint = async () => {
   const {bindings}=await send({fixture:'rasterLog'});
   const live=new Map();
   for(const r of requests) {
@@ -117,7 +127,7 @@ async function shelf() {
   return s.shelf;
 }
 async function launch(path, projection = false) {
-  if (page) { await page.close(); await queue; }
+  await closePage();
   page = await browser.newPage({viewport:{width:1024,height:768}});
   page.setDefaultTimeout(6000);
   page.on('pageerror', e => errors.push(e.message));
@@ -304,6 +314,5 @@ try {
     assert.deepEqual(errors,[]);
   } else await presentation();
 } finally {
-  await disconnect();
-  await browser.close();
+  try { await disconnect(); } finally { await browser.close(); }
 }

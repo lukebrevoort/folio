@@ -18,7 +18,7 @@ function correctSheets(cards,position) {
     b.colors.includes(0x0000ff) && !b.colors.includes(0x1e52ad) &&
     green.colors.length===1 && green.colors[0]===0x317158;
 }
-function validPaint({initial,first,last,before,after,screen,count}) {
+export function validPaint({initial,first,last,before,after,screen,count}) {
   const stamp=last.thumbnailSession;
   const {grid,channels,bindings}=after;
   const {cards,port}=screen;
@@ -81,7 +81,7 @@ function screenPaint(){
 }
 
 export async function currentThumbnails(page,state,count) {
-  // Only Fit opts into the live binding probe. Other suites may intentionally
+  // Fit and Pages opt into the live binding probe. Other suites may intentionally
   // hold a second, non-DOM tile or budget their own writer observations.
   if(state.thumbnailPaint) return observePaint(page,state,count,performance.now()+6000);
   await page.waitForFunction(()=>{

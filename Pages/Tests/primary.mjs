@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {currentThumbnails} from '../../Thumbnails/Tests/primary.mjs';
+import {currentThumbnails, validPaint} from '../../Thumbnails/Tests/primary.mjs';
 
 export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,inventory,out}) {
   const record=join(out,'pages.json');
@@ -14,7 +14,15 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
   const open=async n=>{
     await get('pages').click();
     await get('page-list').waitFor();
-    await currentThumbnails(page,state,n);
+    const sample=await currentThumbnails(page,state,n);
+    if(mode==='pages-cold') {
+      // Challenge the same validator with copies of this five-page paint.
+      const stale=structuredClone(sample), missing=structuredClone(sample);
+      for(const card of stale.screen.cards) card.stamp='retired';
+      missing.screen.cards.pop();
+      assert(!validPaint(stale),'Accepted thumbnails from a different session');
+      assert(!validPaint(missing),'Accepted an incomplete thumbnail set');
+    }
   };
   const closed=async ()=>{
     await get('page-list').waitFor({state:'detached'});
