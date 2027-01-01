@@ -28,6 +28,19 @@ export async function exercise(mode,{page,get,mounted,send,inventory,out,request
   const trigger=page.getByRole('button',{name:/^Pages/,disabled:false});
   await frame();
   const fullHeight=await get('folio-ink').evaluate(el=>el.clientHeight);
+  // A mounted writer may still be resizing after the tray detaches. Wait
+  // for the full paper to publish before resolving the enabled trigger.
+  // Share the original locator deadline and issue exactly one key press.
+  const reopen=async key=>{
+    const deadline=performance.now()+6000;
+    await page.waitForFunction(height=>{
+      const canvas=document.querySelector('folio-ink')?.shadowRoot?.querySelector('canvas');
+      return canvas?.height===height && !!canvas.dataset.painted;
+    },fullHeight);
+    const timeout=deadline-performance.now();
+    assert(timeout>0,'Paper did not publish before the key deadline');
+    await trigger.press(key,{timeout});
+  };
   const start=requests.length;
   let entered=0,restored=0;
   for(let i=0;i<10;i++) {
@@ -65,7 +78,7 @@ export async function exercise(mode,{page,get,mounted,send,inventory,out,request
   assert.equal((await mounted()).active,current.active);
   assert.deepEqual(await send({fixture:'inspect'}),{drawing:[42],input:true});
   assert.deepEqual(inventory(),files);
-  await trigger.press('Space');
+  await reopen('Space');
   await list.waitFor();
   await frame();
   assert(await get(active).isDisabled());
@@ -78,7 +91,7 @@ export async function exercise(mode,{page,get,mounted,send,inventory,out,request
   await page.keyboard.press('Escape');
   await list.waitFor({state:'detached'});
   assert.equal(await focused(),'pages');
-  await trigger.press('Enter');
+  await reopen('Enter');
   await list.waitFor();
   await frame();
   await page.locator('[data-testid="open-page-'+first.active+'"]:enabled').press('Enter');

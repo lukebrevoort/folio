@@ -286,6 +286,16 @@ component Folio
       let opening = not showingPages
       setPages(opening, activation.detail == 0 and activation.pointerType == "")
 
+  // Space normally clicks on release. A paper refresh can disable the
+  // trigger between down and up. Accept one enabled press, never queue one.
+  action pagesTriggerKey(name: string, event: KeyboardEvent)
+    if name == " "
+      preventDefault()
+      if not event.repeat and not event.isComposing and not locked and not writing.inLibrary
+        setPages(not showingPages, true)
+    else
+      pagesKey(name, event)
+
   action pagesKey(name: string, event: KeyboardEvent)
     if event.repeat and (name == "Enter" or name == " ")
       preventDefault()
@@ -412,7 +422,7 @@ component Folio
                 text "Library" font-size=16
             // Keep the returned focus through a passive read only until blur. The lock
             // still fences activation, and real busy states always disable the button.
-            button class=WriterAction press=togglePages key=pagesKey id="writer-pages" blur=releasePagesFocus disabled=(dimmed or (refreshing and pagesFocusVisit != visit)) aria-disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages max-width=(viewport.width < 480 ? 44 : viewport.width < 720 ? "calc(100vw - 380px)" : "calc(100vw - 540px)") min-width=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
+            button class=WriterAction press=togglePages key=pagesTriggerKey id="writer-pages" blur=releasePagesFocus disabled=(dimmed or (refreshing and pagesFocusVisit != visit)) aria-disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages max-width=(viewport.width < 480 ? 44 : viewport.width < 720 ? "calc(100vw - 380px)" : "calc(100vw - 540px)") min-width=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
                 path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
               if viewport.width >= 480
