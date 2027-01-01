@@ -140,6 +140,7 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor private var previews: OrganizerPresentation?
+    @MainActor private weak var trayAwaitingRead: InkSurface?
     @MainActor private var sheets: PaperChoices?
     @MainActor fileprivate var choosingPaper: Bool { sheets?.isChoosing == true }
 
@@ -503,12 +504,22 @@ final class FolioInkModule: ExactModule {
         #endif
     }
 
+    #if canImport(UIKit) && canImport(PDFKit)
+    @MainActor
+    fileprivate func trayChanged(_ sender: InkSurface) {
+        trayAwaitingRead = sender
+        canvasChanged()
+    }
+    #endif
+
     @MainActor
     fileprivate func paperResized(_ sender: InkSurface) {
         #if canImport(UIKit) && canImport(PDFKit)
         guard surface === sender, let previews, previews.paper != sender.bounds.size else { return }
         retirePreviews()
-        canvasChanged()
+        // A pending tray read samples the live bounds and creates a fresh
+        // presentation. If it already sampled the old size, notify again.
+        if trayAwaitingRead !== sender { canvasChanged() }
         #endif
     }
 
@@ -694,6 +705,9 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation, eraserModes: Bool, fitPage: Bool) {
+        #if canImport(UIKit) && canImport(PDFKit)
+        trayAwaitingRead = nil
+        #endif
         surface?.finishToolChangeIfIdle()
         var state = navigation.state(saving: savingPage != nil, mounted: surface?.canvasMounted == true,
                                      strokes: surface?.visibleStrokeCount ?? 0, swipe: surface?.supportsTurns == true)
@@ -2216,7 +2230,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             sheetWindow = window
             #if canImport(UIKit) && canImport(PDFKit)
             reportFit()
-            if module.library?.fixedPages == false { module.canvasChanged() }
+            if module.library?.fixedPages == false { module.trayChanged(self) }
             #endif
         }
         #if canImport(UIKit) && canImport(PDFKit)
