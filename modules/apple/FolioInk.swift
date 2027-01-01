@@ -657,6 +657,7 @@ final class FolioInkModule: ExactModule {
                   let next = await owner.applyFiling(request, admitted: {
                       self.filingIdle(owner, book, locks: 1)
                   }) else { return reply.send(refusal) }
+            if case .createNotebook = request { activate(owner.writer) }
             reply.send(["ok": true, "error": "", "receipt": receipt, "nextVisit": next.uuidString])
         }
     }

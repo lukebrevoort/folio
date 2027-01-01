@@ -64,8 +64,10 @@ export async function exercise(mode,{page,get,send,state,mounted,shelf,requests,
     await get('notebook-action').click();
     await get('notebook-name').fill('Lecture margins');
     await get('notebook-save').click();
-    await get('notebook-action').waitFor();
+    const opened = await mounted();
+    await shelf();
     const book=(await state()).shelf.items.find(i=>i.title==='Lecture margins').id;
+    assert.equal(opened.book,book);
     await get('library-open-'+book).click();
     const a=await mounted();
     assert.equal(a.book,book);

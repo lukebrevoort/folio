@@ -574,9 +574,13 @@ final class PDFLibrary<Background>: FilingCatalog {
             // v1 readers would silently drop new fields on their next write.
             next.version = max(next.version, 2)
             next.notebooks = (next.notebooks ?? []) + [
-                Writable(id: id, title: title, order: [first], parked: first)
+                Writable(id: id, title: title, order: [first], parked: nil)
             ]
-            try publish(next, document, writable, admitted: { admitted() && current.savedPage == origin })
+            // Register and select in one publication so a failed open cannot leave a duplicate on retry.
+            next.recent = id
+            let created = OriginalPageTurns(originalID: id, writer: writer)
+            try commit(next, nil, notebook: created, admitted: { admitted() && current.savedPage == origin })
+            surfaces = [:]
         } catch {
             // An uncertain write may already have published this ID.
             if definitelyUnlisted(id) { try? files.removeItem(at: root) }

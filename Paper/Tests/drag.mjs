@@ -26,8 +26,10 @@ export async function drag(mode,{page,get,send,state,mounted,shelf,inventory,out
       if(pdf){
         await shelf();await get('notebook-action').click();
         await get('notebook-name').fill('Fieldwork');await get('notebook-save').click();
-        await get('notebook-action').waitFor();
+        const opened = await mounted();
+        await shelf();
         const book=(await state()).shelf.items.find(b=>b.title==='Fieldwork');
+        assert.equal(opened.book,book.id);
         await get('library-open-'+book.id).click();await mounted();
       }
       const origin=(await state()).active;
