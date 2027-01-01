@@ -108,6 +108,12 @@
             g.touchesEnded([touch], with: event)
             g.reset()
             finger = nil
+        case "layout":
+            guard let view = instance?.view, let canvas, let w = request["width"] as? Double,
+                  let h = request["height"] as? Double else { return ["ok": false] }
+            view.bounds.size = CGSize(width: w, height: h)
+            canvas.bounds.size = view.bounds.size
+            view.layoutSubviews()
         case "viewport":
             guard let canvas, let owner = instance?.view as? InkSurface else { return ["ok": false] }
             // Supply scroll view samples only. The writer owns limits, input

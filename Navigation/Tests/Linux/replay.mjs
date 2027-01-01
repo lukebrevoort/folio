@@ -49,7 +49,7 @@ async function start() {
     if (++requests > 400) throw Error('Repeated refresh');
     return reply;
   });
-  const page = await browser.newPage({ viewport: {width:1032, height:1376}, colorScheme: 'light', deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: mode === 'spot' ? {width:1024,height:768} : {width:1032, height:1376}, colorScheme: 'light', deviceScaleFactor: 1 });
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -99,6 +99,101 @@ async function run() {
   const first = await c.state();
   if (mode !== 'before') await c.get('new-page').waitFor({state:'detached'});
   await c.image('writer');
+  if (mode === 'spot') {
+    // Forward the measured native slot from the primary app, including the
+    // loss of vertical space to Pages. Swift owns the resulting transform.
+    const layout = async () => {
+      const {width,height} = await c.get('folio-ink').boundingBox();
+      assert.ok((await c.send({fixture:'layout',width,height})).ok);
+      return height;
+    };
+    const viewport = (args={}) => c.send({fixture:'viewport',...args});
+    const tray = async open => {
+      await c.get('pages').click();
+      await c.get('page-list').waitFor({state:open?'visible':'detached'});
+      return layout();
+    };
+    const full = await layout();
+    const errors = [];
+    for (const count of [1,9]) {
+      if (count === 9) {
+        await c.stop();
+        c = await start();
+        await c.show();
+        await layout();
+        for (let n=2; n<=count; n++) {
+          await c.send({fixture:'gesture',mode:'left'});
+          await c.wait(s => s.canvasMounted && s.pages.length===n && s.active===s.pages[n-1].id, 'append for tray');
+        }
+        await layout();
+      }
+      const page = (await c.state()).active;
+      assert.ok((await c.send({fixture:'stroke',value:count,x:250,y:505})).ok);
+      await c.wait(s => !s.dirty && s.visibleStrokeCount===1, 'mark saved');
+      const bytes = file(page);
+      const ink = await c.send({fixture:'geometry',page});
+      assert.deepEqual(ink.live,ink.saved);
+      assert.deepEqual(ink.live[0].slice(0,3),[count,250,505]);
+      const position = v => [250*v.scale-v.offset[0],505*v.scale-v.offset[1]];
+      for (const reducedMotion of ['no-preference','reduce']) {
+        await c.page.emulateMedia({reducedMotion});
+        const shifts = [];
+        for (let i=0; i<10; i++) {
+          const start = await viewport({zoom:2.5,x:210,y:850});
+          assert.ok((await tray(true)) < full);
+          if (i%2) {
+            await c.send({fixture:'holdTurn'});
+            await c.send({fixture:'releaseTurn',cancel:true});
+          }
+          assert.equal(await tray(false),full);
+          const end = await viewport();
+          const shift = Math.max(...position(start).map((x,j)=>Math.abs(x-position(end)[j])));
+          shifts.push(shift);
+          assert.equal(end.scale,start.scale);
+          assert.equal((await c.state()).active,page);
+          assert.ok(bytes.equals(file(page)));
+        }
+        console.log(count, reducedMotion, 'max shift', Math.max(...shifts), 'px');
+        errors.push(...shifts);
+      }
+    }
+    check(Math.max(...errors)<=1, 'marked point returns within one pixel on all forty Pages round trips');
+    await c.stop();
+    c = await start();
+    await c.show();
+    await layout();
+    const ninth = (await c.state()).active;
+    const lastInk = file(ninth), firstInk = file(first.active);
+    const zoom = {zoom:2.5,x:210,y:850};
+    await viewport(zoom);
+    await tray(true);
+    await viewport({x:150,y:120});
+    await tray(false);
+    assert.deepEqual((await viewport()).offset,[150,120]);
+    check((await c.state()).active === ninth, 'a deliberate pan wins over the saved position');
+    await viewport(zoom);
+    await tray(true);
+    await viewport({zoom:2,x:90,y:45});
+    await tray(false);
+    const pinched = await viewport();
+    assert.deepEqual([pinched.scale,...pinched.offset],[2,90,45]);
+    await viewport(zoom);
+    await tray(true);
+    await c.get('open-page-'+first.active).click();
+    await c.get('page-list').waitFor({state:'detached'});
+    await c.wait(s => s.active === first.active && s.canvasMounted, 'selected original page');
+    await layout();
+    const fresh = await viewport();
+    assert.deepEqual([fresh.scale,...fresh.offset],[1,0,0]);
+    check(file(ninth).equals(lastInk) && file(first.active).equals(firstInk), 'page change drops the old pan and leaves both archives intact');
+    await c.stop();
+    c = await start();
+    await c.show();
+    await layout();
+    assert.deepEqual(await viewport(),fresh);
+    check((await c.state()).active===first.active && file(ninth).equals(lastInk) && file(first.active).equals(firstInk), 'cold reopen retains selection and both pages');
+    return;
+  }
   if (mode === 'continuity') {
     const sampleControls = () => c.page.evaluate(() => ['eraser','pen','pages','return-library'].map(id => {
       const button = document.querySelector('[data-testid="' + id + '"]');
