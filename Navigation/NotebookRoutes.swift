@@ -136,6 +136,12 @@ final class NotebookRoutes {
         return token
     }
 
+    func preview(_ token: Swipe.Token, at point: CGPoint, contact: Contact) -> (offset: CGFloat, index: Int)? {
+        guard let (held, page) = tracking, held == token, available,
+              contact.singleDirectFinger, contact.displayed == page else { return nil }
+        return swipe.preview(token, at: point, in: contact.context(page))
+    }
+
     func release(_ token: Swipe.Token, at point: CGPoint, contact: Contact) async -> Result {
         guard let (held, page) = tracking, held == token else { return .ignored }
         tracking = nil

@@ -225,6 +225,7 @@ style WriterColorAction
 // also need to know when to return keyboard focus after the canvas refresh.
 component WriterKey
   props
+    quiet: bool
     scope: string
     name: string
     label: string
@@ -247,7 +248,7 @@ component WriterKey
       focus("eraser-tools", preventScroll=true)
 
   view
-    WriterControl(scope=scope, name=name, label=label, disabled=disabled, selected=selected, menu=menu, expanded=expanded, choose=run)
+    WriterControl(quiet=quiet, scope=scope, name=name, label=label, disabled=disabled, selected=selected, menu=menu, expanded=expanded, choose=run)
       children
 
 // The caller rotates scope on every availability or selection change, including
@@ -255,6 +256,7 @@ component WriterKey
 // ID in Exact. Pair the preceding down and up here, then consume them once.
 component WriterControl
   props
+    quiet: bool
     scope: string
     name: string
     label: string
@@ -330,7 +332,7 @@ component WriterControl
           width=(modeKey ? (size.width < 600 ? 88 : 106) : toolKey ? toolWidth : name == "pen-width-toggle" ? sizeKeyWidth(size.width) : name == "pen-palette-toggle" ? colorKeyWidth(size.width) : name == "lasso-done" ? doneWidth : showAction ? (size.width < 752 ? 80 : 100) : 44)
           gap=6 color=lettering()
           border=(framed ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
-          background-color=(framed or (active and swatch) ? sand() : "transparent") opacity=(blocked ? 0.48 : 1)
+          background-color=(framed or (active and swatch) ? sand() : "transparent") opacity=(blocked and (not quiet or scope == "") ? 0.48 : 1)
           :focus-visible
             outline-offset="clamp(-3px, 10vw - 35px, 1px)"
           children
@@ -347,11 +349,13 @@ component WriterSwatch
     disabled: bool
     onPick: action
   view
-    WriterKey(scope=scope, name=target, label=label, disabled=disabled, selected=some(selected == hex), menu="", expanded=false, choose=onPick)
+    WriterKey(quiet=false, scope=scope, name=target, label=label, disabled=disabled, selected=some(selected == hex), menu="", expanded=false, choose=onPick)
       view width=20 height=20 box-sizing="border-box" border-radius=10 background-color=hex border=(selected == hex ? "2px solid -exact-label" : "1px solid light-dark(#68766c, #a6b8aa)")
 
 component WriterHistory
   props
+    quietUndo: bool
+    quietRedo: bool
     scope: string
     undoBlocked: bool
     redoBlocked: bool
@@ -362,7 +366,7 @@ component WriterHistory
   view
     row role="group" aria-label="Ink history" testId="writer-history" align-items="center" flex-shrink=0
       for item in ["undo", "redo"] key=item
-        WriterKey(scope=scope, name=item, label=(item == "undo" ? "Undo" : "Redo"), disabled=(item == "undo" ? undoBlocked : redoBlocked), selected=none, menu="", expanded=false, choose=step(item))
+        WriterKey(quiet=(item == "undo" ? quietUndo : quietRedo), scope=scope, name=item, label=(item == "undo" ? "Undo" : "Redo"), disabled=(item == "undo" ? undoBlocked : redoBlocked), selected=none, menu="", expanded=false, choose=step(item))
           svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
             path d=((item == "undo") != rtl ? "M8 4L3 9L8 14M3 9H15C22.5 9 22.5 20 15 20H10" : "M16 4L21 9L16 14M21 9H9C1.5 9 1.5 20 9 20H14") fill="none" stroke=lettering() stroke-width=2 stroke-linecap="round" stroke-linejoin="round"
 
@@ -375,6 +379,7 @@ component WriterHistory
 
 component WriterPalette
   props
+    quiet: bool
     scope: string
     visit: string
     disabled: bool
@@ -655,21 +660,21 @@ component WriterPalette
         gap="clamp(0px, 10vw - 32px, 4px)" padding="6px clamp(0px, 10vw - 32px, 12px)" box-sizing="border-box"
         border="1px solid light-dark(#d9d2c6, #625a51)" border-radius="clamp(10px, 10vw - 22px, 16px)" background-color=board()
         box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
-        WriterControl(scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(penActive), menu="", expanded=false, choose=tool("pen"))
+        WriterControl(quiet=quiet, scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(penActive), menu="", expanded=false, choose=tool("pen"))
           row align-items="center" gap=6
             if showToolIcons(viewport.width)
               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
                 path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(penActive ? oxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
             if showToolNames(viewport.width)
               text "Pen" font-size="min(1rem, 21px)" font-weight=600 color=(penActive ? oxide() : lettering())
-        WriterControl(scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(eraserActive), menu="", expanded=false, choose=tool("eraser"))
+        WriterControl(quiet=quiet, scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(eraserActive), menu="", expanded=false, choose=tool("eraser"))
           row align-items="center" gap=6
             if showToolIcons(viewport.width)
               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
                 path d="M4 16Q2 14 4 12L12.5 3.5Q14 2 15.5 3.5L21 9Q22.5 10.5 21 12L13 20H8ZM7 9L15.5 17.5M13 20H21" stroke=(eraserActive ? oxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
             if showToolNames(viewport.width)
               text "Eraser" font-size="min(1rem, 21px)" font-weight=600 color=(eraserActive ? oxide() : lettering())
-        WriterControl(scope=scope, name="lasso", label="Lasso", disabled=(blocked or (not selecting and not mounted)), selected=some(selecting), menu="", expanded=false, choose=tool("lasso"))
+        WriterControl(quiet=(quiet and (selecting or mounted)), scope=scope, name="lasso", label="Lasso", disabled=(blocked or (not selecting and not mounted)), selected=some(selecting), menu="", expanded=false, choose=tool("lasso"))
           row align-items="center" gap=6
             if showToolIcons(viewport.width)
               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
@@ -682,24 +687,24 @@ component WriterPalette
             :focus-visible
               outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=-2
             children
-            WriterControl(scope=scope, name="lasso-done", label="Done", disabled=blocked, selected=none, menu="", expanded=false, choose=tool("lasso"))
+            WriterControl(quiet=quiet, scope=scope, name="lasso-done", label="Done", disabled=blocked, selected=none, menu="", expanded=false, choose=tool("lasso"))
               text "Done" font-size=14 font-weight=600 color=oxide()
         else if eraserActive
           row id="eraser-tools" animation="revealTools 115ms ease-out" testId="eraser-tools" role="group" aria-label="Eraser mode" tabindex=-1 width=controlsWidth justify-content="center" align-items="center" gap=4
             :focus-visible
               outline="2px solid light-dark(#292722, #FAF6ED)" outline-offset=-2
             for mode in ["stroke", "pixel"] key=mode
-              WriterKey(scope=eraserTicket, name=`eraser-${mode}`, label=(mode == "stroke" ? "Stroke" : "Pixel"), disabled=(blocked or not mounted or eraserMode == ""), selected=some(eraserMode == mode), menu="", expanded=false, choose=changeEraser(mode))
+              WriterKey(quiet=(quiet and mounted and eraserMode != ""), scope=eraserTicket, name=`eraser-${mode}`, label=(mode == "stroke" ? "Stroke" : "Pixel"), disabled=(blocked or not mounted or eraserMode == ""), selected=some(eraserMode == mode), menu="", expanded=false, choose=changeEraser(mode))
                 text (mode == "stroke" ? "Stroke" : "Pixel") font-size="min(1rem, 20px)" font-weight=600 color=(eraserMode == mode ? oxide() : lettering())
         else
           row width=controlsWidth justify-content="center" align-items="center" gap=4
             if not compact
               for hex in quick key=hex
-                WriterKey(scope=scope, name=`pen-favorite-${hex.slice(1)}`, label=penInkLabel(hues, hex), disabled=blocked, selected=some(color == hex), menu="", expanded=false, choose=pick(hex))
+                WriterKey(quiet=quiet, scope=scope, name=`pen-favorite-${hex.slice(1)}`, label=penInkLabel(hues, hex), disabled=blocked, selected=some(color == hex), menu="", expanded=false, choose=pick(hex))
                   view width=28 height=28 border-radius=14 border=(color == hex ? "2px solid light-dark(#913B26, #FFB499)" : "2px solid transparent") box-sizing="border-box" display="flex" align-items="center" justify-content="center"
                     view width=18 height=18 border-radius=9 box-sizing="border-box" background-color=hex border="1px solid light-dark(#68766c, #a6b8aa)"
             row id="pen-palette-anchor" tabindex=-1 blur=cancelFocus border-radius=14
-              WriterKey(scope=scope, name="pen-palette-toggle", label=`Color palette, ${penInkLabel(hues, color)}`, disabled=blocked, selected=none, menu="pen-palette", expanded=colorsOpen, choose=openColors)
+              WriterKey(quiet=quiet, scope=scope, name="pen-palette-toggle", label=`Color palette, ${penInkLabel(hues, color)}`, disabled=blocked, selected=none, menu="pen-palette", expanded=colorsOpen, choose=openColors)
                 row align-items="center" gap=(showColorLabel(viewport.width) ? 6 : 3)
                   if compact or not quick.includes(color)
                     view testId="pen-current-color" width=20 height=20 border-radius=10 background-color=color border="1px solid light-dark(#68766c, #a6b8aa)"
@@ -712,7 +717,7 @@ component WriterPalette
                   WriterChevron()
             view class=WriterDivider background-color=rule()
             row id="pen-width-anchor" tabindex=-1 blur=cancelFocus border-radius=14
-              WriterKey(scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
+              WriterKey(quiet=quiet, scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
                 row align-items="center" gap=(showWidthValue(viewport.width) ? 6 : 3)
                   if showWidthLabel(viewport.width)
                     text "Width" font-size=labelSize() font-weight=600 color=lettering()
@@ -738,8 +743,8 @@ component WriterPalette
               button "Palette" class=WriterColorAction press=back background-color=sand() color=lettering()
               // A held action belongs to one draft. Editing leaves the field mounted but retires both actions.
               for ink in [valid] key=ink
-                WriterKey(scope=ticket, name="pen-use-color", label="Use color", disabled=(blocked or ink == ""), selected=none, menu="", expanded=false, choose=selectInk(ink, false))
-                WriterKey(scope=ticket, name="pen-add-favorite", label=(known ? "Already a favorite" : "Add to favorites"), disabled=(blocked or ink == "" or known), selected=none, menu="", expanded=false, choose=selectInk(ink, true))
+                WriterKey(quiet=false, scope=ticket, name="pen-use-color", label="Use color", disabled=(blocked or ink == ""), selected=none, menu="", expanded=false, choose=selectInk(ink, false))
+                WriterKey(quiet=false, scope=ticket, name="pen-add-favorite", label=(known ? "Already a favorite" : "Add to favorites"), disabled=(blocked or ink == "" or known), selected=none, menu="", expanded=false, choose=selectInk(ink, true))
           else
             row role="group" aria-label="Colors by hue" flex-wrap="wrap" flex-shrink=0
               for swatch in hues key=swatch.hex
@@ -765,7 +770,7 @@ component WriterPalette
         row align-items="center" justify-content="space-between" flex-shrink=0
           row role="group" aria-label="Pen widths"
             for presetSize in widths key=`${menuKey}/${presetSize.name}`
-              WriterKey(scope=scope, name=`pen-preset-${presetSize.name.toLowerCase()}`, label=`${presetSize.name} pen width`, disabled=blocked, selected=some(presetSize.width == width), menu="", expanded=false, choose=preset(presetSize.width))
+              WriterKey(quiet=false, scope=scope, name=`pen-preset-${presetSize.name.toLowerCase()}`, label=`${presetSize.name} pen width`, disabled=blocked, selected=some(presetSize.width == width), menu="", expanded=false, choose=preset(presetSize.width))
                 view width=40 height=40 display="flex" align-items="center" justify-content="center" border-radius=12 box-sizing="border-box" border=(presetSize.width == width ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
                   view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=presetSize.width border-radius=5 background-color=lettering()
           text `${shownWidth.toFixed(2)} pt` testId="pen-width-value" font-size=labelSize() color=caption() font-weight=600 direction="ltr" font-variant-numeric="tabular-nums"

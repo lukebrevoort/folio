@@ -6,10 +6,12 @@ typealias Message = [String: Any]
 final class ExactModuleContext {
     let data: URL
     var changes = 0
+    var observeChange: (() -> Void)?
     init(_ data: URL) { self.data = data }
     func changed(_ name: String) {
         precondition(name == "writing")
         changes += 1
+        observeChange?()
     }
 }
 

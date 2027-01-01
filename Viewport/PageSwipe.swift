@@ -121,6 +121,21 @@ final class PageSwipe<Edit: PageSwipeEdit> {
         }
     }
 
+    /// A read-only hint from the same contact that owns release. Never
+    /// grant a turn here, even past the 64-point release threshold.
+    func preview(_ token: Token, at point: CGPoint, in context: Context) -> (offset: CGFloat, index: Int)? {
+        guard let current = pending, token == current.token,
+              case let .tracking(start) = current.phase, context.matches(current.origin),
+              context.ink == current.origin.ink, onPaper(point, context.viewport.frame),
+              let index = context.pages.firstIndex(of: context.viewport.pageID) else { return nil }
+        let dx = point.x - start.x
+        guard abs(dx) >= 10, abs(dx) > 2 * abs(point.y - start.y) else { return nil }
+        let target = index + (dx < 0 ? 1 : -1)
+        guard context.pages.indices.contains(target) ||
+                (allowCreation && target == context.pages.endIndex) else { return nil }
+        return (min(128, max(-128, dx * 0.85)), target)
+    }
+
     func release(_ token: Token, at point: CGPoint, singleDirectFinger: Bool,
                  in context: Context) -> Decision {
         guard let current = pending, token == current.token,

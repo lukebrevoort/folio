@@ -163,6 +163,58 @@
             }
             delegate.canvasViewDrawingDidChange(canvas)
             delegate.canvasViewDidEndUsingTool(canvas)
+        case "peek":
+            guard let canvas, let gesture = canvas.gestureRecognizers?.first,
+                  let surface = instance?.view as? InkSurface else { return ["ok": false] }
+            let touch = UITouch()
+            let event = UIEvent(allTouches: [touch])
+            let start = touch.point
+            gesture.touchesBegan([touch], with: event)
+            var widths = [Int]()
+            func sample() {
+                widths.append(Int(surface.peekOffset))
+            }
+            for dx in [-4, -20, -100, 80, -40] {
+                touch.point.x = start.x + CGFloat(dx)
+                gesture.touchesMoved([touch], with: event)
+                sample()
+            }
+            switch request["interrupt"] as? String {
+            case "pencil":
+                let pencil = UITouch()
+                pencil.type = .pencil
+                gesture.touchesBegan([pencil], with: UIEvent(allTouches: [touch, pencil]))
+            case "zoom":
+                canvas.zoomScale = 2
+                gesture.touchesMoved([touch], with: event)
+                canvas.zoomScale = 1
+            default:
+                gesture.touchesCancelled([touch], with: event)
+            }
+            sample()
+            touch.point.x = start.x - 120
+            gesture.touchesEnded([touch], with: event)
+            gesture.reset()
+            await module.drainFixtureQueue()
+            return ["widths": widths]
+        case "lift":
+            guard let canvas, let delegate = canvas.delegate else { return ["ok": false] }
+            let owner = module
+            var busyUpdates = 0
+            owner.context.observeChange = {
+                MainActor.assumeIsolated {
+                    if owner.fixtureSaving { busyUpdates += 1 }
+                }
+            }
+            defer { owner.context.observeChange = nil }
+            delegate.canvasViewDidBeginUsingTool(canvas)
+            canvas.drawing.strokes.append(Mark("42", 30, 30))
+            let mark = canvas.drawing
+            delegate.canvasViewDrawingDidChange(canvas)
+            delegate.canvasViewDidEndUsingTool(canvas)
+            await module.drainFixtureQueue()
+            return ["savingUpdates": busyUpdates, "sameCanvas": self.canvas === canvas,
+                    "sameInk": canvas.drawing == mark]
         case "stroke":
             guard let canvas, canvas.isUserInteractionEnabled, canvas.drawingGestureRecognizer.isEnabled,
                   let delegate = canvas.delegate else {
@@ -259,4 +311,8 @@ extension FolioInkModule {
         guard selected(page) != nil else { return nil }
         return notebook?.paperDirectory
     }
+}
+
+extension FolioInkModule {
+    @MainActor fileprivate var fixtureSaving: Bool { savingPage != nil }
 }
