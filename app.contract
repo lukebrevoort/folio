@@ -107,6 +107,7 @@ component Folio
   state erasing = false
   state revision = 0
   state pageListVisit = ""
+  state pagesFocusVisit = ""
   state gridOpening = 0
   state hadInsertButton = false
   state measuredGrid = ""
@@ -276,11 +277,29 @@ component Folio
       measuredGrid = grid
       gridSequence = gridSequence + 1
 
-  action togglePages
+  action togglePages(activation: MouseEvent)
     if not locked and not writing.inLibrary
-      pageListVisit = showingPages ? "" : writing.visit
-      gridOpening = gridOpening + 1
-      gridSequence = gridSequence + 1
+      let opening = not showingPages
+      setPages(opening, activation.detail == 0 and activation.pointerType == "")
+
+  action pagesKey(name: string, event: KeyboardEvent)
+    if event.repeat and (name == "Enter" or name == " ")
+      preventDefault()
+    if not event.isComposing and name == "Escape" and showingPages and not dimmed and not writing.inLibrary
+      preventDefault()
+      if not event.repeat
+        setPages(false, true)
+
+  action releasePagesFocus
+    pagesFocusVisit = ""
+
+  action setPages(opening: bool, keyboard: bool)
+    pageListVisit = opening ? writing.visit : ""
+    gridOpening = gridOpening + 1
+    gridSequence = gridSequence + 1
+    pagesFocusVisit = keyboard and not opening ? visit : ""
+    if keyboard
+      focus(opening ? `writer-page-${writing.active}` : "writer-pages", preventScroll=true)
 
   action promptPages(mode: string, held: string)
     if organizing and not blocked and held == pageScope
@@ -387,7 +406,9 @@ component Folio
                 path d="M3 4H7V20H3ZM10 4H14V20H10ZM16 5L19 4L23 19L20 20Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
               if viewport.width >= 720
                 text "Library" font-size=16
-            button class=WriterAction press=togglePages disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages max-width=(viewport.width < 480 ? 44 : viewport.width < 720 ? "calc(100vw - 380px)" : "calc(100vw - 540px)") min-width=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
+            // Keep the returned focus through a passive read only until blur. The lock
+            // still fences activation, and real busy states always disable the button.
+            button class=WriterAction press=togglePages key=pagesKey id="writer-pages" blur=releasePagesFocus disabled=(dimmed or (refreshing and pagesFocusVisit != visit)) aria-disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages max-width=(viewport.width < 480 ? 44 : viewport.width < 720 ? "calc(100vw - 380px)" : "calc(100vw - 540px)") min-width=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
                 path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
               if viewport.width >= 480
@@ -466,7 +487,7 @@ component Folio
                 // The position stays visible while only the cards scroll. Open on the current
                 // row using the same column count as the grid and its 80pt cards + 8pt gap.
                 for columns in [pageColumns] key=gridKey
-                  column role="group" aria-label="Pages" width="calc(100% - 16px)" max-width=max(240, columns * 122 + 18) align-self="center" margin-bottom=10 flex-shrink=0
+                  column role="group" aria-label="Pages" key=pagesKey width="calc(100% - 16px)" max-width=max(240, columns * 122 + 18) align-self="center" margin-bottom=10 flex-shrink=0
                     box-sizing="border-box" border="1px solid light-dark(#D9D2C6, #625A51)" border-radius=16 background-color=board() box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
                     row align-items="center" justify-content="space-between" padding="10px 16px 2px" gap=8 flex-wrap="wrap"
                       text "Pages" font-family="Georgia, serif" font-size="min(1.25rem, 23px)" font-weight=600 color=lettering()
@@ -501,7 +522,9 @@ component Folio
                                       aria-hidden=true pointer-events="none" width=60 height=46 flex-shrink=0
                                   text (picked ? `✓ ${page.title}` : page.title) color=(picked ? onOxide() : lettering()) font-size=15 font-weight=600
                           else
-                            button class=WriterAction press=pageCard(page.id, pageScope) disabled=(organizing ? pageGate or trashing or (moving and (page.id == firstPage or writing.selectedPages.includes(page.id))) : locked or page.id == writing.active) testId=`open-page-${page.id}`
+                            button class=WriterAction press=pageCard(page.id, pageScope) disabled=(organizing ? pageGate or trashing or (moving and (page.id == firstPage or writing.selectedPages.includes(page.id))) : dimmed or (refreshing and page.id != writing.active)) testId=`open-page-${page.id}`
+                              // The current page remains inert in pageCard. Keep it focusable for orientation only.
+                              id=`writer-page-${page.id}` aria-disabled=(not organizing and page.id == writing.active) tabindex=(not organizing and page.id == writing.active ? -1 : 0)
                               aria-current=(page.id == writing.active ? "page" : "false") aria-pressed=(organizing ? some(writing.selectedPages.includes(page.id)) : none)
                               aria-label=(moving ? `Move before ${page.title}` : organizing ? `Select ${page.title}` : page.id == writing.active ? page.title : `Open ${page.title}`)
                               position="relative" height=80 flex-direction="column" gap=4 padding="0 3px"

@@ -181,7 +181,10 @@ component SavedLibrary
       generation = generation + 1
       focus("notebook-action")
 
-  action submitNotebook(shown: string, name: string, event: KeyboardEvent)
+  action notebookKey(shown: string, name: string, event: KeyboardEvent)
+    if name == "Escape" and not event.isComposing and not event.repeat and notebookDraft == ""
+      preventDefault()
+      cancelNotebook(shown)
     if name == "Enter" and not event.isComposing
       preventDefault()
       if not event.repeat
@@ -338,7 +341,7 @@ component SavedLibrary
         else if creating
           column role="group" aria-label="New notebook" animation="revealShelf 145ms ease-out" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
             text "Notebook name" font-weight=600 color=lettering()
-            input type="text" aria-label="Notebook name" id="notebook-name" testId="notebook-name" disabled=disabled input=changeNotebookName key=submitNotebook(ticket) value=notebookDraft min-width=0 min-height=44
+            input type="text" aria-label="Notebook name" id="notebook-name" testId="notebook-name" disabled=disabled input=changeNotebookName key=notebookKey(ticket) value=notebookDraft min-width=0 min-height=44
             if reservedNotebook
               text "A notebook in Trash has this name. Restore it or choose another name." role="status" color=lettering()
             else if duplicateName
