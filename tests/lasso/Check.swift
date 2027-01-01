@@ -360,6 +360,36 @@ private enum Check {
         print("PASS whole word Cut, missing reply after commit, exact Undo/Redo and refused oversized Cut preserved clipboard")
     }
 
+    static func pasteSpacing(_ root: URL) async throws {
+        let pair = [Mark("blue", 60, 90, 80), Mark("blue", 60, 110, 80)]
+        for kind in ["room", "occupied", "edge", "depart"] {
+            let viewport = LassoViewport(offset: .zero, size: CGSize(width: 320, height: kind == "edge" ? 140 : 500), scale: 1)
+            let marks = kind == "occupied" ? pair + [Mark("other", 100, 147)] : pair
+            let s = try await Session(root.appendingPathComponent(kind), marks, view: viewport)
+            try await s.send(.select, "40,70 164,70 164,136 40,136 40,70")
+            try await s.send(.copy)
+            let ticket = s.frame.ticket
+            try check(!s.frame.pasted, "copy showed a paste")
+            if kind == "depart" {
+                try await s.lasso.perform(.paste, ticket: ticket, page: s.page, in: s.book,
+                                          canvas: s.canvas, viewport: viewport) { edit, _ in
+                    s.lasso.retire()
+                    try check(try await s.book.pages.persist(edit), "lost paste during retirement")
+                }
+                try check(!s.frame.pasted && s.frame.count == 0, "departure revived paste feedback")
+            } else {
+                try await s.send(.paste, writes: 1)
+                try await s.refuse(.paste, "", ticket: ticket, error: .stale)
+                try check(s.frame.pasted && s.frame.count == 2, "paste lost its selection")
+                try await s.send(.copy)
+                try check(!s.frame.pasted, "stale paste feedback")
+            }
+            let dy: CGFloat = kind == "room" || kind == "depart" ? 36 : 20
+            try s.verify(marks + pair.map { Marks.translated($0, by: CGSize(width: 20, height: dy)) }, revision: 1)
+        }
+        print("PASS paste clearance, occupied and edge fallback, stale ticket and departure")
+    }
+
     static func interrupted(_ root: URL) async throws {
         let s = try await Session(root, original)
         try await s.send(.select, loop)
@@ -411,6 +441,7 @@ private enum Check {
                 try await edges(root.appendingPathComponent("edges"))
                 try await transfer(root.appendingPathComponent("transfer"))
                 try await cut(root.appendingPathComponent("cut"))
+                try await pasteSpacing(root.appendingPathComponent("spacing"))
                 try await interrupted(root.appendingPathComponent("depart"))
             }
         } catch {

@@ -105,7 +105,7 @@ impl Transport {
         self.undo_ticket = reply["undoTicket"].as_str().unwrap().into();
         self.redo_ticket = reply["redoTicket"].as_str().unwrap().into();
         let mut values = vec![record(frame, &[
-            "ticket", "count", "canPaste", "left", "top", "right", "bottom",
+            "ticket", "count", "canPaste", "left", "top", "right", "bottom", "pasted",
         ])];
         let fields = ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing",
                      "exportTicket", "notebookTicket", "insertTicket", "insertTitle", "inserting", "pdfSheet",
