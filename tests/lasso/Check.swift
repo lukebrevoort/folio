@@ -200,6 +200,27 @@ private enum Check {
         print("PASS separate-process reopen → reselect pasted strokes → move → Undo. Neighbor byte-identical")
     }
 
+    static func resize(_ root: URL) async throws {
+        for zoom: CGFloat in [1, 2.5, 3.75] {
+            let view = LassoViewport(offset: .zero, size: CGSize(width: 320, height: 400), scale: zoom)
+            let s = try await Session(root.appendingPathComponent(String(Double(zoom))), original, view: view)
+            let x = 34 * zoom + 8, y = 38 * zoom + 8
+            let endX = x + 16 * zoom, endY = y + 14 * zoom
+            let loop = "0,0 \(40*zoom),0 \(40*zoom),\(42*zoom) 0,\(42*zoom)"
+            try await s.send(.select, loop)
+            let start = "br:\(x),\(y)"
+            try await s.refuse(.move, "\(start) 0,0", ticket: s.frame.ticket, error: .invalidPath)
+            try await s.send(.move, "\(start) \(endX),\(endY)", writes: 1)
+            var expected = original
+            expected[0].box = CGRect(x: 18, y: 24, width: 8, height: 8)
+            expected[2].box = CGRect(x: 42, y: 44, width: 8, height: 8)
+            try s.verify(expected, revision: 1)
+            try await history(s, redo: false, expected: original, revision: 2)
+            try await history(s, redo: true, expected: expected, revision: 3)
+        }
+        print("PASS anchored resize at 1x, 2.5x and 3.75x, inverted scale refused")
+    }
+
     static func fractionalZoom(_ root: URL) async throws {
         let view = LassoViewport(offset: .zero, size: CGSize(width: 400, height: 300), scale: 1.5)
         let s = try await Session(root, original, view: view)
@@ -437,6 +458,7 @@ private enum Check {
                 try await reopen(root)
             } else {
                 try await write(root)
+                try await resize(root.appendingPathComponent("resize"))
                 try await fractionalZoom(root.appendingPathComponent("fractional"))
                 try await edges(root.appendingPathComponent("edges"))
                 try await transfer(root.appendingPathComponent("transfer"))

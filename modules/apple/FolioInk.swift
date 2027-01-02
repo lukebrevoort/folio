@@ -1404,9 +1404,13 @@ private final class LassoPreview {
         #endif
     }
 
-    func move(_ offset: CGSize) {
+    func move(_ drag: PencilLasso.Drag, in viewport: LassoViewport) {
         #if canImport(UIKit)
-        ink.frame = origin.offsetBy(dx: offset.width, dy: offset.height)
+        let a = viewport.screen(CGRect(origin: drag.anchor, size: .zero)).origin
+        let k = drag.factor
+        ink.frame = CGRect(x: a.x + (origin.minX - a.x) * k + drag.offset.width,
+                           y: a.y + (origin.minY - a.y) * k + drag.offset.height,
+                           width: origin.width * k, height: origin.height * k)
         #endif
     }
 
@@ -2226,7 +2230,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             guard lassoTarget != nil else { return }
             preview = LassoPreview(drag, viewport: viewport, origin: paperArea.origin, canvas: canvas, surface: self)
         }
-        preview?.move(drag.offset)
+        preview?.move(drag, in: viewport)
     }
 
     func endDrag(matching ticket: String? = nil) {
