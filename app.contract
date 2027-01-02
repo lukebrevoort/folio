@@ -106,6 +106,7 @@ component Folio
   state lassoVisit = ""
   state lassoOwner = ""
   state lassoDrag = ""
+  state releasedDrag = ""
   state boardVisit = ""
   state boardDismissed = ""
   state erasing = false
@@ -252,6 +253,7 @@ component Folio
     let fromButton = name == "cut" or name == "copy" or name == "paste"
     if selecting and not inputBlocked and ticket != "" and ticket == writing.selection.ticket and (fromButton != lassoHeld)
       retire()
+      releasedDrag = name == "move" ? `${ticket}/${path}` : ""
       send operation = lasso(writing.active, name, ticket, path, writing.book, writing.visit, writing.revision)
 
   action insertDocument(held: string, choice: string)
@@ -662,7 +664,7 @@ component Folio
                 presentation=writing.thumbnailSession sourceRevision=writing.revision gridSequence=`${gridSerial}`
                 pageTray=(showingPages ? `${gridOpening}` : "") sheetWindow=`${viewport.width}/${viewport.height}`
                 gridColumns=`${pageColumns}` gridTop=`${gridTop}` gridHeight=`${gridReady ? gridHeight : 0}`
-                inkTool=(selecting ? "lasso" : erasing ? "eraser" : nib) penColor=writing.tool.color penWidth=`${tipPoints(nib, writing.tool.width)}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+                inkTool=(selecting ? "lasso" : erasing ? "eraser" : nib) penColor=writing.tool.color penWidth=`${tipPoints(nib, writing.tool.width)}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : pending(operation) and selecting ? releasedDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
               if selecting
                 if writing.pdfSheet
                   if writing.canvasMounted

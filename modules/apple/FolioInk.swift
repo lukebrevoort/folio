@@ -855,14 +855,20 @@ final class FolioInkModule: ExactModule {
 
     @MainActor
     private func dispatchLasso(_ request: [String: Any], reply: ExactReply) {
-        if let ticket = request["ticket"] as? String { surface?.endDrag(matching: ticket) }
+        let ticket = request["ticket"] as? String
         let refused = ["ok": false, "error": "Select the ink again on this page."] as [String: Any]
         guard !closed, inputLocks == 0, savingPage == nil, let book = notebook, let lasso,
               let command = WriterCommand(request), let navigation, navigation.accepts(command),
               book.pages.pendingPageIDs.isEmpty, let owner = surface, let start = owner.lassoTarget,
               let payload = request as? [String: String] else {
+            if let ticket { surface?.endDrag(matching: ticket) }
             reply.send(refused)
             return
+        }
+        if payload["action"] == "move", let ticket, let path = payload["path"] {
+            owner.holdDrop(ticket, path: path)
+        } else if let ticket {
+            owner.endDrag(matching: ticket)
         }
         // Keep ownership across the queue hop. No page or history action
         // can capture the previous drawing while this edit is being saved.
@@ -870,6 +876,7 @@ final class FolioInkModule: ExactModule {
         lassoBusy = true
         enqueue { [self] session in
             defer {
+                if let ticket { owner.endDrag(matching: ticket) }
                 lassoBusy = false
                 surface?.updateInput()
                 changed()
@@ -2199,7 +2206,15 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         return (canvas, viewport)
     }
 
+    private var dropping = false
+
+    func holdDrop(_ ticket: String, path: String) {
+        showDrag("\(ticket)/\(path)")
+        dropping = preview?.ticket == ticket
+    }
+
     private func showDrag(_ sample: String?) {
+        if dropping && style["inkTool"] == "lasso" { return }
         guard let sample, !sample.isEmpty, let canvas, let viewport = lassoViewport,
               let drag = module.drag(sample, on: self, canvas: canvas, viewport: viewport) else {
             endDrag()
@@ -2215,6 +2230,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func endDrag(matching ticket: String? = nil) {
         guard let preview, ticket == nil || ticket == preview.ticket else { return }
+        dropping = false
         preview.remove(from: canvas)
         self.preview = nil
     }
@@ -2225,6 +2241,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         module.lassoEdits[edit.pageID] = edit
         lassoEdit = edit
         paintProtected(drawing, on: owner)
+        endDrag()
     }
 
     // An accepted Lasso edit or a refused tool Begin supersedes late
@@ -2345,7 +2362,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         let acceptsInput = !retired && module.owns(book: book, visit: visit) && pageID.map { module.acceptsInk(on: $0) } == true && pageID == requestedID
         if !acceptsInput {
             issuedEraserTicket = nil
-            endDrag()
+            if !dropping { endDrag() }
             // Capture a late Pen sample before disconnecting. capture() rejects
             // an unfinished erase, even during a deferred switch back to Pen.
             if !alreadyCaptured { capture() }
@@ -2552,7 +2569,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard canvasView === canvas, !usingTool else { return }
-        endDrag()
+        if !dropping { endDrag() }
         capture()
         if protectedDrawing == nil { settleStroke() }
     }

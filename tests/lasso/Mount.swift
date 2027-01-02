@@ -307,8 +307,12 @@ final class Mounted {
         // ticket. No sleeps or assumed callback ordering.
         let delayed = await scoped(["op": "lasso", "page": page, "ticket": old,
                                 "action": "move", "path": Self.drag])
+        try preview(old)
         let refused: Message = await withCheckedContinuation { continuation in
             module.later(delayed, reply: ExactReply { continuation.resume(returning: $0) })
+            precondition(live.alpha == 0, "release exposed the old drawing before queued paint")
+            try! set("lasso")
+            precondition(live.alpha == 0, "prop refresh exposed old drawing")
             var duplicate: Message?
             module.later(delayed, reply: ExactReply { duplicate = $0 })
             precondition(duplicate?["ok"] as? Bool == false, "queued duplicate was not refused immediately")
