@@ -119,6 +119,14 @@ import Foundation
             try editor.applyStroke(line)
         }
         let snapshot = editor.document
+        let thin = snapshot.marks[0]
+        let corner = CGPoint(x: thin.bounds.maxX, y: thin.bounds.maxY)
+        let enlarged = snapshot.transformed([thin.id], from: corner,
+            to: CGPoint(x: corner.x + thin.bounds.width, y: corner.y + thin.bounds.height),
+            anchor: thin.bounds.origin)
+        precondition(enlarged[0].bounds.origin == thin.bounds.origin)
+        precondition(abs(enlarged[0].points.last!.x - enlarged[0].points.first!.x - 60) < 1e-9)
+        precondition(enlarged[1] == snapshot.marks[1])
         let saved = try await store.save(snapshot, camera: BoardCamera())
         let loaded = try await store.load(saved.id)
         precondition(loaded == saved && loaded.format == 4 && loaded.cards == [link])

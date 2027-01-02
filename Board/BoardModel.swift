@@ -556,7 +556,7 @@ extension BoardDocument {
 
     func transformed(_ ids: Set<UUID>, from start: CGPoint, to end: CGPoint, anchor: CGPoint?) -> [BoardMark] {
         let delta = CGPoint(x: end.x - start.x, y: end.y - start.y)
-        return marks.map { mark in
+        let changed = marks.map { mark in
             guard ids.contains(mark.id) else { return mark }
             guard let anchor else { return mark.translated(by: delta) }
             let x = start.x - anchor.x, y = start.y - anchor.y
@@ -568,6 +568,19 @@ extension BoardDocument {
             }
             return result
         }
+        guard let anchor else { return changed }
+        // The Board keeps stroke widths in world units. Re-align the outer
+        // ink edge as one group, including when different nibs define each edge.
+        func envelope(_ list: [BoardMark]) -> CGRect {
+            list.reduce(CGRect.null) { ids.contains($1.id) ? $0.union($1.bounds) : $0 }
+        }
+        let before = envelope(marks), after = envelope(changed)
+        guard !before.isNull, !after.isNull else { return changed }
+        let shift = CGPoint(
+            x: anchor.x == before.minX ? anchor.x - after.minX : anchor.x == before.maxX ? anchor.x - after.maxX : 0,
+            y: anchor.y == before.minY ? anchor.y - after.minY : anchor.y == before.maxY ? anchor.y - after.maxY : 0)
+        guard shift != .zero else { return changed }
+        return changed.map { ids.contains($0.id) ? $0.translated(by: shift) : $0 }
     }
 }
 

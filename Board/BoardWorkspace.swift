@@ -256,15 +256,21 @@
              CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY)]
         }
 
+        private func handleBox(_ box: CGRect, scale: CGFloat) -> CGRect {
+            // Keep a center drag area between the four touch targets, even on a hairline.
+            box.insetBy(dx: -max(0, 24 / scale - box.width / 2),
+                        dy: -max(0, 24 / scale - box.height / 2))
+        }
+
         private func adjustment(_ p: CGPoint) -> (moving: Bool, anchor: CGPoint?) {
             guard let region, !selected.isEmpty else { return (false, nil) }
-            let handles = corners(region)
+            let handles = corners(handleBox(region, scale: camera.scale))
             func distance(_ i: Int) -> CGFloat {
                 hypot(handles[i].x - p.x, handles[i].y - p.y) * camera.scale
             }
             if let i = handles.indices.min(by: { distance($0) < distance($1) }),
-               distance(i) < min(22, min(region.width, region.height) * camera.scale * 0.4) {
-                return (true, handles[3-i])
+               distance(i) <= 22 {
+                return (true, corners(region)[3-i])
             }
             return (region.contains(p), nil)
         }
@@ -456,6 +462,7 @@
                 context.strokePath()
             }
             if let box {
+                let box = selected.isEmpty ? box : handleBox(box, scale: view.scale)
                 context.setStrokeColor(BoardRender.oxide)
                 context.setLineWidth(2 / view.scale)
                 context.setLineDash(phase: 0, lengths: [6 / view.scale, 4 / view.scale])
