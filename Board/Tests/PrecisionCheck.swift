@@ -12,6 +12,17 @@ import Foundation
         let a = CGPoint(x: -310, y: -180)
         let b = CGPoint(x: -212, y: -172)
         let curve = [a, CGPoint(x: -240, y: -90), b]
+        for mode in [BoardPrecision.Mode.line, .adjust] {
+            var input = BoardInput()
+            input.choose(mode)
+            input.precision.snap = true
+            precondition(input.tool == .draw && input.precision.mode == mode)
+            input.tool = .pan // Linked pages → Locate
+            precondition(input.tool == .pan && input.precision == BoardPrecision())
+            input.tool = .draw
+            precondition(input.precision.preview(curve,color:.ink,scale:1,marks:[])?.points == curve)
+        }
+        print("PASS Locate exits Line and Adjust, clears snap, Draw resumes freehand")
         let normal = BoardPrecision()
         let free = normal.preview(curve, color: .ink, scale: 1, marks: [])
         precondition(free?.points == curve)

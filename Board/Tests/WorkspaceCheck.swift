@@ -35,8 +35,7 @@ import SwiftUI
             for width in [1024, 320] {
                 let content = BoardWorkspace(
                     store: store, editor: linked, camera: doc.camera, access: access, close: {},
-                    tool: mode == .freehand ? .pan : .draw,
-                    precision: BoardPrecision(mode: mode, snap: mode == .adjust)
+                    input:BoardInput(tool:.draw, precision:BoardPrecision(mode:mode,snap:mode == .adjust))
                 )
                 .frame(width: CGFloat(width), height: 768).tint(Color(cgColor: BoardRender.oxide))
                 .environment(

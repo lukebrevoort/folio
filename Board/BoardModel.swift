@@ -402,3 +402,23 @@ extension BoardEditor {
         try commit(next)
     }
 }
+
+// All tool changes, including Locate and Link page, leave precision together.
+struct BoardInput {
+        enum Tool: String, CaseIterable {
+            case pan = "Pan"
+            case draw = "Draw"
+            case move = "Move"
+            case frame = "Frame"
+        }
+
+    var tool: Tool = .pan {
+        didSet { if tool != .draw { precision.disable() } }
+    }
+    var precision = BoardPrecision()
+
+    mutating func choose(_ mode: BoardPrecision.Mode) {
+        tool = .draw
+        if mode == .freehand { precision.disable() } else { precision.mode = mode }
+    }
+}
