@@ -121,9 +121,11 @@ final class PageSwipe<Edit: PageSwipeEdit> {
         }
     }
 
+    private var releaseDistance: CGFloat { 64 }
+
     /// A read-only hint from the same contact that owns release. Never
     /// grant a turn here, even past the 64-point release threshold.
-    func preview(_ token: Token, at point: CGPoint, in context: Context) -> (offset: CGFloat, index: Int)? {
+    func preview(_ token: Token, at point: CGPoint, in context: Context) -> (offset: CGFloat, index: Int, ready: Bool)? {
         guard let current = pending, token == current.token,
               case let .tracking(start) = current.phase, context.matches(current.origin),
               context.ink == current.origin.ink, onPaper(point, context.viewport.frame),
@@ -133,7 +135,7 @@ final class PageSwipe<Edit: PageSwipeEdit> {
         let target = index + (dx < 0 ? 1 : -1)
         guard context.pages.indices.contains(target) ||
                 (allowCreation && target == context.pages.endIndex) else { return nil }
-        return (min(128, max(-128, dx * 0.85)), target)
+        return (min(128, max(-128, dx * 0.85)), target, abs(dx) >= releaseDistance)
     }
 
     func release(_ token: Token, at point: CGPoint, singleDirectFinger: Bool,
@@ -147,7 +149,7 @@ final class PageSwipe<Edit: PageSwipeEdit> {
         let dx = point.x - start.x
         let dy = point.y - start.y
         let pages = context.pages
-        guard abs(dx) >= 64, abs(dx) > 2 * abs(dy),
+        guard abs(dx) >= releaseDistance, abs(dx) > 2 * abs(dy),
               let index = pages.firstIndex(of: context.viewport.pageID),
               Set(pages).count == pages.count else { return .refuse }
         let next = index + (dx < 0 ? 1 : -1)

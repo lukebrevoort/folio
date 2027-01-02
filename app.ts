@@ -22,6 +22,7 @@ const offline = (error: string): Result<'writingState'> => ({
   ready: false,
   selection: unavailableSelection,
   inLibrary: false,
+  boardReturn: "",
   canFile: false,
   thumbnailSession: '',
   paperStyle: '',
@@ -248,7 +249,7 @@ export const sources: Sources = {
     native.watch('writing');
     try {
       // Exact validates the reply against the WritingState shape above the native bridge.
-      return await native.later({ op: 'state', eraserModes: true, fitPage: true }) as Result<'writingState'>;
+      return await native.later({ op: 'state', eraserModes: true, fitPage: true, boardLinks: true }) as Result<'writingState'>;
     } catch {
       return offline('Couldn’t open the notebook.');
     }

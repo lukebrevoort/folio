@@ -1,6 +1,6 @@
 use SavedLibrary, SavedShelf from "./saved-library.contract"
 use LassoFrame, WriterLasso, WriterLassoActions from "./lasso.contract"
-use WriterKey, WriterSize, WriterPalette, WriterHistory, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
+use WriterKey, WriterSize, WriterPalette, WriterHistory, tipPoints, chalk, lettering, board, oxide, onOxide from "./toolbar.contract"
 
 shape HostPage
   platform: string
@@ -31,6 +31,7 @@ shape WritingState
   selection: LassoFrame
   ready: bool
   inLibrary: bool
+  boardReturn: string
   canFile: bool
   thumbnailSession: string
   paperStyle: string
@@ -105,7 +106,10 @@ component Folio
   state lassoVisit = ""
   state lassoOwner = ""
   state lassoDrag = ""
+  state boardVisit = ""
+  state boardDismissed = ""
   state erasing = false
+  state nib = "pen"
   state revision = 0
   state pageListVisit = ""
   state pagesFocusVisit = ""
@@ -187,6 +191,12 @@ component Folio
 
   action retire
     revision = revision + 1
+
+  action selectNib(next: string, ticket: string)
+    if ticket == scope and not locked and not selecting and writing.canvasMounted and ["pen", "pencil", "marker"].includes(next)
+      nib = next
+      erasing = false
+      retire()
 
   action useTool(next: bool, ticket: string)
     if ticket == scope and not locked
@@ -404,6 +414,15 @@ component Folio
       let custom = [color].concat(old.custom.filter(c => c != color))
       send operation = write("saveTool", writing.active, color, old.width, custom, recents, writing.book, writing.visit, writing.active, writing.revision, "")
 
+  action browseBoards(shown: string)
+    if shown != "" and shown == writing.shelf.visit and writing.inLibrary and writing.canFile and not blocked and not unsaved and not writing.pageRecovery
+      boardVisit = shown
+
+  action leaveBoards(shown: string)
+    if shown == writing.shelf.visit
+      boardVisit = ""
+      boardDismissed = shown
+
   action chooseWidth(ticket: string, width: number)
     if ticket == scope and not locked
       retire()
@@ -414,14 +433,18 @@ component Folio
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
         if writing.ready and writing.inLibrary
-          SavedLibrary(shelf=writing.shelf, disabled=(blocked or writing.pageRecovery), canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
+          if (boardVisit != "" and boardVisit == writing.shelf.visit) or (writing.boardReturn != "" and boardDismissed != writing.shelf.visit and writing.canFile and not writing.pageRecovery)
+            for held in [writing.shelf.visit] key=held
+              folio-board visitId=held resumeId=(boardDismissed == held ? "" : writing.boardReturn) submit=leaveBoards(held) testId="board-workspace" flex=1 min-height=0 width="100%"
+          else
+            SavedLibrary(browseBoards=browseBoards, shelf=writing.shelf, disabled=(blocked or writing.pageRecovery), canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
         else
           row testId="page-controls" align-items="center" gap=(viewport.width < 356 ? 0 : 4) padding=(viewport.width < 356 ? "6px 2px 0" : "6px 6px 0") flex-shrink=0 background-color=chalk() color=lettering()
-            button class=WriterAction press=navigate("returnToLibrary", writing.active, visit) testId="return-library" aria-label="Library" disabled=locked min-width=44 opacity=(dimmed ? 0.6 : 1)
+            button class=WriterAction press=navigate("returnToLibrary", writing.active, visit) testId="return-library" aria-label=(writing.boardReturn == "" ? "Library" : "Back to board") disabled=locked min-width=44 opacity=(dimmed ? 0.6 : 1)
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
                 path d="M3 4H7V20H3ZM10 4H14V20H10ZM16 5L19 4L23 19L20 20Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
               if viewport.width >= 720
-                text "Library" font-size=16
+                text (writing.boardReturn == "" ? "Library" : "Board") font-size=16
             // Keep the returned focus through a passive read only until blur. The lock
             // still fences activation, and real busy states always disable the button.
             button class=WriterAction press=togglePages key=pagesTriggerKey id="writer-pages" blur=releasePagesFocus disabled=(dimmed or (refreshing and pagesFocusVisit != visit)) aria-disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages aria-describedby="writer-book" width=(viewport.width < 356 ? "calc(100vw - 182px)" : viewport.width < 720 ? "calc(100vw - 212px)" : "420px") min-width=44 gap=(viewport.width < 480 ? 4 : 8) height=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
@@ -459,7 +482,7 @@ component Folio
                 row testId="swipe-mode" role="status" height=74 justify-content="center" align-items="center" padding="0 14px"
                   text (writing.fixedPages ? "Swipe to turn PDF pages. Tap Draw to write." : writing.pageTrash != "" ? "Swipe to turn pages. Restore pages before adding more." : "Swipe to turn pages. Swipe left on the last page to add one. Tap Draw to write.") color=lettering() font-size=15
               else
-                WriterPalette(quiet=refreshing, scope=scope, visit=visit, disabled=locked, erasing=erasing, eraserMode=writing.eraserMode, eraserTicket=writing.eraserTicket, changeEraser=changeEraser, selecting=selecting, mounted=writing.canvasMounted, lassoReady=(writing.selection.ticket != ""), color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), useLasso=toggleLasso, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
+                WriterPalette(nib=nib, chooseNib=selectNib, quiet=refreshing, scope=scope, visit=visit, disabled=locked, erasing=erasing, eraserMode=writing.eraserMode, eraserTicket=writing.eraserTicket, changeEraser=changeEraser, selecting=selecting, mounted=writing.canvasMounted, lassoReady=(writing.selection.ticket != ""), color=writing.tool.color, width=writing.tool.width, custom=writing.tool.custom, recents=writing.tool.recents, usePen=useTool(false), useEraser=useTool(true), useLasso=toggleLasso, chooseColor=chooseColor, addFavorite=addFavorite, chooseWidth=chooseWidth)
                   // A paper contact can briefly lock the toolbar without changing
                   // the selection ticket. Retire any clipboard press held across it.
                   for controls in [scope] key=controls
@@ -571,7 +594,9 @@ component Folio
                           text "Choose a page to move before, or move to the end." color=lettering() font-size=14
                         else if trashing
                           text "Move selected pages to Trash? You can restore them from Pages." color=lettering() font-size=14
-                        else if selectedCount > 0 and not trashable
+                        else
+                          // Keep the hint in the initial selection layout. Inserting it
+                          // on toggle resizes the paper and can disable Move mid-press.
                           text "The first and current pages can’t be trashed." color=lettering() font-size=14
                         row gap=6 flex-wrap="wrap"
                           if moving or trashing
@@ -637,7 +662,7 @@ component Folio
                 presentation=writing.thumbnailSession sourceRevision=writing.revision gridSequence=`${gridSerial}`
                 pageTray=(showingPages ? `${gridOpening}` : "") sheetWindow=`${viewport.width}/${viewport.height}`
                 gridColumns=`${pageColumns}` gridTop=`${gridTop}` gridHeight=`${gridReady ? gridHeight : 0}`
-                inkTool=(selecting ? "lasso" : erasing ? "eraser" : "pen") penColor=writing.tool.color penWidth=`${writing.tool.width}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
+                inkTool=(selecting ? "lasso" : erasing ? "eraser" : nib) penColor=writing.tool.color penWidth=`${tipPoints(nib, writing.tool.width)}` lassoDrag=(lassoHeld and not inputBlocked ? lassoDrag : "") aria-label="Writing paper" testId="folio-ink" flex=1 min-height=0 width="100%" background-color="light-dark(#fffcf2, #262b27)"
               if selecting
                 if writing.pdfSheet
                   if writing.canvasMounted

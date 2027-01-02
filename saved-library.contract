@@ -81,6 +81,7 @@ component LibraryCover
 
 component SavedLibrary
   props
+    browseBoards: action
     shelf: SavedShelf
     disabled: bool
     openNotebook: action
@@ -303,6 +304,8 @@ component SavedLibrary
           if canFile and not editing and folderID == none
             button class=LibraryButton press=beginNotebook(ticket) disabled=disabled id="notebook-action" testId="notebook-action" min-height=46 max-width="100%" padding="8px 14px" background-color=oxide()
               text "New notebook" color=onOxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
+            button class=LibraryButton press=browseBoards(shelf.visit) disabled=disabled testId="library-boards" min-height=46 padding="8px 14px" background-color=sand()
+              text "Boards" color=oxide() font-size=labelSize() font-weight=600
           if canFile and not editing and (folderID == none or current != none)
             button class=LibraryButton press=beginFolder(ticket) disabled=disabled id="folder-action" testId="folder-action" min-height=46 padding="8px 14px" background-color=sand()
               text folderAction color=oxide() font-size=labelSize() font-weight=600

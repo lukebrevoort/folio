@@ -7,6 +7,9 @@ shape PenWidthPreset
   width: number
 
 fn penHues(): PenSwatch[] = [PenSwatch(name="Graphite", hex="#23272c"), PenSwatch(name="Blue", hex="#1e52ad"), PenSwatch(name="Red", hex="#ad3946"), PenSwatch(name="Green", hex="#317158"), PenSwatch(name="Ochre", hex="#a46225"), PenSwatch(name="Purple", hex="#6341a4"), PenSwatch(name="Slate", hex="#697683"), PenSwatch(name="Coral", hex="#cd675f"), PenSwatch(name="Gold", hex="#c3892e"), PenSwatch(name="Teal", hex="#338e83"), PenSwatch(name="Sky", hex="#4d81c3"), PenSwatch(name="Plum", hex="#964264")]
+// The stored size is the pen setting. Translate it once for both the
+// PencilKit binding and the readout, preserving each preset's spacing.
+fn tipPoints(nib: string, width: number): number = nib == "marker" ? width + 7 : nib == "pencil" ? width + 2 : width
 fn penWidths(): PenWidthPreset[] = [PenWidthPreset(name="Fine", width=2.1), PenWidthPreset(name="Medium", width=3.35), PenWidthPreset(name="Bold", width=6.2)]
 fn normalizePenHex(raw: string): string = expandPenHex(raw.trim().toLowerCase().startsWith("#") ? raw.trim().toLowerCase().slice(1) : raw.trim().toLowerCase())
 fn expandPenHex(hex: string): string = hex.split("").filter(c => "0123456789abcdef".includes(c)).join("") != hex ? "" : hex.length == 6 ? `#${hex}` : hex.length == 3 ? `#${hex.split("").map(c => c + c).join("")}` : ""
@@ -329,7 +332,8 @@ component WriterControl
         button class=WriterButton id=name testId=name aria-label=label aria-pressed=selected border-radius=(swatch ? 8 : 10)
           aria-haspopup=(menu == "" ? "false" : "dialog") aria-controls=menu aria-expanded=(menu == "" ? none : some(expanded))
           disabled=blocked key=bindKey blur=cancel pointerdown=start pointerup=lift pointercancel=cancel press=press(ticket)
-          width=(modeKey ? (size.width < 600 ? 88 : 106) : toolKey ? toolWidth : name == "pen-width-toggle" ? sizeKeyWidth(size.width) : name == "pen-palette-toggle" ? colorKeyWidth(size.width) : name == "lasso-done" ? doneWidth : showAction ? (size.width < 752 ? 80 : 100) : 44)
+          height=(name.startsWith("tip-") ? 54 : 44)
+          width=(name.startsWith("tip-") ? 76 : modeKey ? (size.width < 600 ? 88 : 106) : toolKey ? toolWidth : name == "pen-width-toggle" ? sizeKeyWidth(size.width) : name == "pen-palette-toggle" ? colorKeyWidth(size.width) : name == "lasso-done" ? doneWidth : showAction ? (size.width < 752 ? 80 : 100) : 44)
           gap=6 color=lettering()
           border=(framed ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
           background-color=(framed or (active and swatch) ? sand() : "transparent") opacity=(blocked and (not quiet or scope == "") ? 0.48 : 1)
@@ -379,6 +383,8 @@ component WriterHistory
 
 component WriterPalette
   props
+    nib: string
+    chooseNib: action
     quiet: bool
     scope: string
     visit: string
@@ -554,6 +560,14 @@ component WriterPalette
       else
         dismissColors()
 
+  action switchNib(next: string, ticket: string)
+    if not blocked and mounted and not selecting and ticket == scope and visit == dialogVisit and widthsOpen
+      widthsOpen = false
+      retireSlider()
+      hidePopover("pen-width-settings")
+      waitForButton("pen-width")
+      chooseNib(next, ticket)
+
   action preset(next: number, ticket: string)
     if not blocked and ticket == scope and visit == dialogVisit and widthsOpen
       if next != width
@@ -660,13 +674,18 @@ component WriterPalette
         gap="clamp(0px, 10vw - 32px, 4px)" padding="6px clamp(0px, 10vw - 32px, 12px)" box-sizing="border-box"
         border="1px solid light-dark(#d9d2c6, #625a51)" border-radius="clamp(10px, 10vw - 22px, 16px)" background-color=board()
         box-shadow="0 2px 5px light-dark(#42271617, #00000047)"
-        WriterControl(quiet=quiet, scope=scope, name="pen", label="Pen", disabled=blocked, selected=some(penActive), menu="", expanded=false, choose=tool("pen"))
+        WriterControl(quiet=quiet, scope=scope, name="pen", label=(nib == "pen" ? "Pen" : nib == "pencil" ? "Pencil" : "Marker"), disabled=blocked, selected=some(penActive), menu="", expanded=false, choose=tool("pen"))
           row align-items="center" gap=6
             if showToolIcons(viewport.width)
               svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-                path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(penActive ? oxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
+                if nib == "marker"
+                  path d="M3 19L9 13L12 16L8 21H3Z M8 12L17 3L22 8L13 17Z" fill=(penActive ? oxide() : lettering())
+                else if nib == "pencil"
+                  path d="M3 21L5 15L17 3L21 7L9 19ZM5 15L9 19M14 6L18 10" stroke=(penActive ? oxide() : lettering()) fill="none" stroke-width=1.8 stroke-linejoin="round"
+                else
+                  path d="M3 21L5 11L13 7L17 11L13 19ZM13 7L17 3Q18 2 19 3L21 5Q22 6 21 7L17 11M3 21L10 14M10 14L11 13" stroke=(penActive ? oxide() : lettering()) fill="none" stroke-width=1.8 stroke-linecap="round" stroke-linejoin="round"
             if showToolNames(viewport.width)
-              text "Pen" font-size="min(1rem, 21px)" font-weight=600 color=(penActive ? oxide() : lettering())
+              text (nib == "pen" ? "Pen" : nib == "pencil" ? "Pencil" : "Marker") font-size=(nib == "pen" ? "min(1rem, 21px)" : "min(0.875rem, 14px)") font-weight=600 color=(penActive ? oxide() : lettering())
         WriterControl(quiet=quiet, scope=scope, name="eraser", label="Eraser", disabled=blocked, selected=some(eraserActive), menu="", expanded=false, choose=tool("eraser"))
           row align-items="center" gap=6
             if showToolIcons(viewport.width)
@@ -717,13 +736,13 @@ component WriterPalette
                   WriterChevron()
             view class=WriterDivider background-color=rule()
             row id="pen-width-anchor" tabindex=-1 blur=cancelFocus border-radius=14
-              WriterKey(quiet=quiet, scope=scope, name="pen-width-toggle", label=`Width settings, ${width.toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
+              WriterKey(quiet=quiet, scope=scope, name="pen-width-toggle", label=`Width settings, ${tipPoints(nib, width).toFixed(2)} points`, disabled=blocked, selected=none, menu="pen-width-settings", expanded=widthsOpen, choose=openWidths)
                 row align-items="center" gap=(showWidthValue(viewport.width) ? 6 : 3)
                   if showWidthLabel(viewport.width)
-                    text "Width" font-size=labelSize() font-weight=600 color=lettering()
-                  view testId="pen-current-width" width=20 height=width border-radius=5 background-color=lettering()
+                    text "Style" font-size=labelSize() font-weight=600 color=lettering()
+                  view testId="pen-current-width" width=20 height=tipPoints(nib, width) border-radius=5 background-color=lettering()
                   if showWidthValue(viewport.width)
-                    text `${width.toFixed(2)} pt` font-size=labelSize() font-weight=600 font-variant-numeric="tabular-nums" direction="ltr" color=lettering()
+                    text `${tipPoints(nib, width).toFixed(2)} pt` font-size=labelSize() font-weight=600 font-variant-numeric="tabular-nums" direction="ltr" color=lettering()
                   WriterChevron()
 
       column popover="auto" id="pen-palette" animation="revealTools 115ms ease-out" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
@@ -765,17 +784,25 @@ component WriterPalette
         width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
         border="1px solid -exact-separator" border-radius=14 background-color=board() color=lettering() position-area="bottom" position-try-fallbacks="flip-block" margin-top=6
         row align-items="center" justify-content="space-between" flex-shrink=0
-          text "Stroke width" font-size="1rem" font-weight=600
+          text "Pen & width" font-size="1rem" font-weight=600
           button "Done" id="pen-width-close" testId="pen-width-close" press=dismissWidth blur=cancelFocus class=WriterMenuAction color=oxide() background-color=sand() font-size=labelSize()
+        text "Pressure varies with a compatible Apple Pencil." font-size=13 color=caption()
+        row role="group" aria-label="Ink type" justify-content="space-between" flex-shrink=0 gap=4
+          for tip in ["pen", "pencil", "marker"] key=`${menuKey}/${tip}`
+            WriterKey(quiet=false, scope=scope, name=`tip-${tip}`, label=(tip == "pen" ? "Pen" : tip == "pencil" ? "Pencil" : "Marker"), disabled=(blocked or selecting or not mounted), selected=some(nib == tip), menu="", expanded=false, choose=switchNib(tip))
+              column width=76 height=54 align-items="center" justify-content="center" gap=3 border-radius=10 background-color=(nib == tip ? sand() : board())
+                svg viewBox="0 0 56 16" width=56 height=16 aria-hidden=true
+                  path d="M4 11Q17 1 28 8T52 5" fill="none" stroke=(nib == tip ? oxide() : lettering()) stroke-width=(tip == "marker" ? 9 : tip == "pencil" ? 1.5 : 3) stroke-linecap="round" opacity=(tip == "marker" ? 0.58 : 1)
+                text (tip == "pen" ? "Pen" : tip == "pencil" ? "Pencil" : "Marker") font-size=13 font-weight=600 color=(nib == tip ? oxide() : lettering())
         row align-items="center" justify-content="space-between" flex-shrink=0
           row role="group" aria-label="Pen widths"
             for presetSize in widths key=`${menuKey}/${presetSize.name}`
               WriterKey(quiet=false, scope=scope, name=`pen-preset-${presetSize.name.toLowerCase()}`, label=`${presetSize.name} pen width`, disabled=blocked, selected=some(presetSize.width == width), menu="", expanded=false, choose=preset(presetSize.width))
                 view width=40 height=40 display="flex" align-items="center" justify-content="center" border-radius=12 box-sizing="border-box" border=(presetSize.width == width ? "2px solid light-dark(#913B26, #FFB499)" : "0px solid transparent")
-                  view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=presetSize.width border-radius=5 background-color=lettering()
-          text `${shownWidth.toFixed(2)} pt` testId="pen-width-value" font-size=labelSize() color=caption() font-weight=600 direction="ltr" font-variant-numeric="tabular-nums"
+                  view testId=`pen-sample-${presetSize.name.toLowerCase()}` width=20 height=tipPoints(nib, presetSize.width) border-radius=5 background-color=lettering()
+          text `${tipPoints(nib, shownWidth).toFixed(2)} pt` testId="pen-width-value" font-size=labelSize() color=caption() font-weight=600 direction="ltr" font-variant-numeric="tabular-nums"
         for ticket in [sliderTicket] key=ticket
-          input type="range" id="pen-width-slider" testId="pen-width-slider" aria-label="Pen size" aria-valuetext=`${shownWidth.toFixed(2)} points`
+          input type="range" id="pen-width-slider" testId="pen-width-slider" aria-label="Pen size" aria-valuetext=`${tipPoints(nib, shownWidth).toFixed(2)} points`
             min=1 max=10 step=0.05 value=shownWidth input=previewSize(ticket) change=commitSize(ticket)
             pointerdown=beginDrag(ticket) pointerup=liftDrag(ticket) pointercancel=cancelDrag(ticket) disabled=blocked height=44 width="100%" flex-shrink=0 accent-color="light-dark(#913B26, #FFB499)"
 

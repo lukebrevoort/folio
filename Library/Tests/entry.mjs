@@ -300,7 +300,7 @@ async function presentation() {
 connect(writer);
 try {
   if (filingCase) {
-    const {exercise} = filingCase==='identity' ? await import('./identity.mjs') : filingCase.startsWith('focus-') ? await import('./focus.mjs') : filingCase.startsWith('organizer')
+    const {exercise} = filingCase==='linked' ? await import('../../Board/Tests/linked.mjs') : filingCase==='boards' ? await import('../../Board/Tests/library.mjs') : filingCase==='identity' ? await import('./identity.mjs') : filingCase.startsWith('focus-') ? await import('./focus.mjs') : filingCase.startsWith('organizer')
       ? await import('../../Thumbnails/Tests/primary.mjs')
       : filingCase.startsWith('pages') ? await import('../../Pages/Tests/primary.mjs')
       : filingCase.startsWith('mixed-') ? await import('../../PDF/Export/Tests/mixed.mjs')

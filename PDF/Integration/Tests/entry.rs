@@ -107,7 +107,7 @@ impl DataSource for Writer {
             self.state = reply;
             return Ok(record(
                 &self.state,
-                "selection ready inLibrary canFile thumbnailSession paperStyle paperTicket paperChoosing exportTicket
+                "selection ready inLibrary boardReturn canFile thumbnailSession paperStyle paperTicket paperChoosing exportTicket
                 notebookTicket insertTicket insertTitle inserting pdfSheet pdfChoosing pdfSelection swipeAvailable fixedPages
                 pageTicket pageSelecting pageRecovery selectedPages pageTrash paperArea fingerMode
                 fingerTicket eraserMode eraserTicket fitTicket shelf book visit revision canvasMounted visibleStrokeCount error pages active

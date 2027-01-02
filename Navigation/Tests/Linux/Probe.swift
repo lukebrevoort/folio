@@ -26,6 +26,15 @@
 
     mutating func run(_ request: [String: Any]) async throws -> [String: Any] {
         switch request["fixture"] as? String {
+        #if BOARD_ROUTE_TEST
+        case "boardJump":
+            guard let board = (request["board"] as? String).flatMap(UUID.init(uuidString:)),
+                  let book = (request["book"] as? String).flatMap(UUID.init(uuidString:)),
+                  let page = (request["page"] as? String).flatMap(UUID.init(uuidString:)),
+                  let visit = (request["visit"] as? String).flatMap(UUID.init(uuidString:)) else { return ["ok":false] }
+            let card = BoardLink(book:book,page:page,region:CGRect(x:-40,y:0,width:90,height:100))
+            return ["ok":await module.followBoardLink(board,card,visit:visit)]
+        #endif
         case "fitContact":
             guard let canvas, let phase = request["phase"] as? String else { return ["ok": false] }
             canvas.isDragging = phase == "pan"
@@ -65,6 +74,9 @@
         case "unreported":
             guard let canvas, canvas.isUserInteractionEnabled else { return ["ok": false] }
             canvas.drawing.strokes.append(Mark("69", 69, 69))
+        case "tip":
+            guard let tool = canvas?.tool as? PKInkingTool else { return ["tip": "other"] }
+            return ["tip": String(describing: tool.inkType), "width": Double(tool.width)]
         case "inspect":
             return ["drawing": canvas.map { $0.drawing.strokes.map { Int($0.ink)! } } ?? [],
                     "input": canvas?.isUserInteractionEnabled == true]
@@ -177,10 +189,13 @@
             let start = touch.point
             gesture.touchesBegan([touch], with: event)
             var widths = [Int]()
+            var states = [String]()
             func sample() {
                 widths.append(Int(surface.peekOffset))
+                states.append(surface.creationArmed.map { $0 ? "release" : "new" } ?? "off")
             }
-            for dx in [-4, -20, -100, 80, -40] {
+            let steps = request["threshold"] as? Bool == true ? [-9,-10,-63,-64,-91,-92,-63,10] : [-4,-20,-100,80,-40]
+            for dx in steps {
                 touch.point.x = start.x + CGFloat(dx)
                 gesture.touchesMoved([touch], with: event)
                 sample()
@@ -202,7 +217,7 @@
             gesture.touchesEnded([touch], with: event)
             gesture.reset()
             await module.drainFixtureQueue()
-            return ["widths": widths]
+            return ["widths": widths, "states": states]
         case "lift":
             guard let canvas, let delegate = canvas.delegate else { return ["ok": false] }
             let owner = module

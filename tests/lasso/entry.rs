@@ -107,7 +107,7 @@ impl Transport {
         let mut values = vec![record(frame, &[
             "ticket", "count", "canPaste", "left", "top", "right", "bottom", "pasted",
         ])];
-        let fields = ["ready", "inLibrary", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing",
+        let fields = ["ready", "inLibrary", "boardReturn", "canFile", "thumbnailSession", "paperStyle", "paperTicket", "paperChoosing",
                      "exportTicket", "notebookTicket", "insertTicket", "insertTitle", "inserting", "pdfSheet",
                      "pdfChoosing", "pdfSelection", "swipeAvailable", "fixedPages",
                      "pageTicket", "pageSelecting", "pageRecovery", "selectedPages", "pageTrash"];
