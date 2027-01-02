@@ -2301,7 +2301,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
             return
         }
 
-        let nextStyle = props.filter { ["inkTool", "penColor", "penWidth"].contains($0.key) }
+        let nextStyle = props.filter { ["inkTool", "penColor", "penWidth", "ruler"].contains($0.key) }
         if reactivated || requestedID != pageID { eraser = .stroke }
         if style != nextStyle || (nextStyle["inkTool"] == "eraser" && (reactivated || requestedID != pageID)) {
             if !reactivated, requestedID == pageID, fingerMode == "swipe" {
@@ -2482,6 +2482,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         next.addGestureRecognizer(DirectTurn(owner: self))
         #endif
         next.tool = tool
+        #if os(iOS)
+        next.isRulerActive = tool is PKInkingTool && style["ruler"] == "on"
+        #endif
         next.drawing = drawing
         // A canvas installed directly into Lasso has no prior Pen input.
         lassoEdit = module.lassoEdits[pageID]
@@ -2640,6 +2643,9 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         guard !usingTool, toolNeedsUpdate, let canvas, drawingContactIdle else { return }
         toolNeedsUpdate = false
         canvas.tool = tool
+        #if os(iOS)
+        canvas.isRulerActive = tool is PKInkingTool && style["ruler"] == "on"
+        #endif
     }
 
     private static func makeTool(_ props: [String: String], eraser: EraserMode) throws -> any PKTool {
