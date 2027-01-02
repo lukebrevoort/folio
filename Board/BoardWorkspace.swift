@@ -13,12 +13,14 @@
             private let host: UIHostingController<BoardLibrary>
 
             init(
-                root: URL, events: ExactNativeEvents, access: BoardAccess, resume: UUID?,
+                root: URL, events: ExactNativeEvents, access: BoardAccess, initialTitle: String?, resume: UUID?,
                 close: @escaping @MainActor () -> Void
             ) throws {
                 host = MainActor.assumeIsolated {
                     UIHostingController(
-                        rootView: BoardLibrary(root: root, access: access, resume: resume, close: { close() })
+                        rootView: BoardLibrary(root: root, access: access, resume: resume, close: { close() },
+                            title: initialTitle ?? "", creating: initialTitle != nil,
+                            fromLibrary: initialTitle != nil)
                     )
                 }
                 super.init(events: events)
@@ -41,7 +43,10 @@
         @State private var entries: [(id: UUID, title: String)] = []
         @State private var unavailable = 0
         @State private var document: BoardDocument?
-        @State private var title = ""
+        @State var title: String
+        @State var creating: Bool
+        @State var fromLibrary: Bool
+        @FocusState private var naming: Bool
         @State private var busy = false
         @State private var error = ""
 
@@ -65,6 +70,29 @@
             run { owner in (entries, unavailable) = try await owner.list() }
         }
 
+        private var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        private func createBoard() {
+            let requested = name
+            guard creating, !requested.isEmpty, requested.count <= 100 else { return }
+            run { owner in
+                document = try await owner.create(title: requested)
+                fromLibrary = false
+                creating = false
+                title = ""
+            }
+        }
+
+        @ViewBuilder private var creationActions: some View {
+            Button("Cancel") {
+                if fromLibrary { close() }
+                else { creating = false; title = ""; refresh() }
+            }.frame(minHeight: 44).keyboardShortcut(.cancelAction)
+            Button("Create board", action: createBoard)
+                .frame(minHeight: 44).buttonStyle(.borderedProminent)
+                .disabled(name.isEmpty || name.count > 100)
+        }
+
         var body: some View {
             Group {
                 if let document, let store {
@@ -78,23 +106,30 @@
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
-                            Button("‹ Library", action: close).frame(minHeight: 44)
-                            Text("Boards").font(.system(.largeTitle, design: .serif, weight: .bold))
-                            if error.isEmpty {
-                                Text("Draw freely, then frame a part of your board to save as an image.")
-                                HStack {
-                                    TextField("Board name", text: $title).textFieldStyle(.roundedBorder)
-                                    Button("New board") {
-                                        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        run { owner in
-                                            document = try await owner.create(title: name)
-                                            title = ""
-                                        }
-                                    }.buttonStyle(.borderedProminent)
-                                        .disabled(
-                                            title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                                || title.count > 100)
+                            if creating {
+                                Text("New board").font(.system(.largeTitle, design: .serif, weight: .bold))
+                                    .accessibilityAddTraits(.isHeader)
+                                Text("Library › Boards")
+                                TextField("Board name", text: $title).textFieldStyle(.roundedBorder)
+                                    .disabled(busy)
+                                    .frame(minHeight: 44).focused($naming).submitLabel(.done)
+                                    .onSubmit(createBoard).onAppear { naming = true }
+                                if name.count > 100 {
+                                    Text("Use 100 characters or fewer.").foregroundStyle(accent)
                                 }
+                                if !error.isEmpty { Text(error) }
+                                ViewThatFits(in: .horizontal) {
+                                    HStack { creationActions }
+                                    VStack(alignment: .leading) { creationActions }
+                                }
+                            } else {
+                                Button("‹ Library", action: close).frame(minHeight: 44)
+                                Text("Boards").font(.system(.largeTitle, design: .serif, weight: .bold))
+                                Button("New board") { error = ""; creating = true }.frame(minHeight: 44)
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            if !creating && error.isEmpty {
+                                Text("Write freely. Use Lasso to select ink or frame an area for export.")
                                 if unavailable > 0 {
                                     Text("Some boards could not be read. Their files were left untouched.")
                                 }
@@ -112,14 +147,14 @@
                                         }.padding().background(.white, in: RoundedRectangle(cornerRadius: 15))
                                     }
                                 }
-                            } else {
+                            } else if !creating {
                                 Text(error)
                                 Button("Retry", action: refresh)
                             }
                             if busy { ProgressView() }
                         }.frame(maxWidth: 760, alignment: .leading).padding(24).frame(maxWidth: .infinity)
                     }.disabled(busy).onAppear {
-                        guard store == nil else { return }
+                        guard !creating, store == nil else { return }
                         if let resume {
                             run { owner in
                                 do { document = try await owner.load(resume) } catch {
@@ -156,12 +191,16 @@
         @State private var jumping = false
         @State private var visible = false
         let close: () -> Void
+        @State var selected = Set<UUID>()
         @State var input = BoardInput()
         @State var placement: ObjectPlacement?
         @GestureState private var objectDrag: CGSize? = nil
         @State private var objectsOpen = false
         @State private var contact: BoardPrecision.Contact?
-        @State private var color = BoardMark.Color.ink
+        @State private var style = BoardMark.Style()
+        @State private var erasing = Set<UUID>()
+        @State private var choosingWidth = false
+        @State private var choosingColor = false
         @State private var saving = false
         @State private var dirty = false
         @State private var retry = false
@@ -203,8 +242,42 @@
             persist()
         }
 
-        private func frame(_ a: CGPoint, _ b: CGPoint) -> CGRect {
-            CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        private func clearSelection() {
+            selected = []
+            region = nil
+        }
+
+        private func bounds(_ marks: [BoardMark], _ ids: Set<UUID>) -> CGRect {
+            marks.reduce(CGRect.null) { ids.contains($1.id) ? $0.union($1.bounds) : $0 }
+        }
+
+        private func corners(_ box: CGRect) -> [CGPoint] {
+            [box.origin, CGPoint(x: box.maxX, y: box.minY),
+             CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY)]
+        }
+
+        private func handleBox(_ box: CGRect, scale: CGFloat) -> CGRect {
+            // Keep a center drag area between the four touch targets, even on a hairline.
+            box.insetBy(dx: -max(0, 24 / scale - box.width / 2),
+                        dy: -max(0, 24 / scale - box.height / 2))
+        }
+
+        private func adjustment(_ p: CGPoint) -> (moving: Bool, anchor: CGPoint?) {
+            guard let region, !selected.isEmpty else { return (false, nil) }
+            let handles = corners(handleBox(region, scale: camera.scale))
+            func distance(_ i: Int) -> CGFloat {
+                hypot(handles[i].x - p.x, handles[i].y - p.y) * camera.scale
+            }
+            if let i = handles.indices.min(by: { distance($0) < distance($1) }),
+               distance(i) <= 22 {
+                return (true, corners(region)[3-i])
+            }
+            return (region.contains(p), nil)
+        }
+
+        private func sweep(_ a: CGPoint, _ b: CGPoint, size: CGSize) -> Set<UUID> {
+            editor.document.erased(from: camera.world(a, size), to: camera.world(b, size),
+                                   radius: 9 / camera.scale)
         }
 
         private func finish(_ values: [CGPoint], size: CGSize) {
@@ -212,7 +285,6 @@
             let a = camera.world(start, size)
             let b = camera.world(end, size)
             notice = ""
-            region = nil
             do {
                 switch input.tool {
                 case .pan:
@@ -225,21 +297,30 @@
                         return
                     }
                     try editor.applyStroke(stroke)
-                case .move:
-                    guard let id = editor.document.hit(a, tolerance: 9 / camera.scale) else {
-                        notice = "Start on a stroke to move it."
+                case .erase:
+                    let ids = erasing.union(sweep(values.dropLast().last ?? start, end, size: size))
+                    guard !ids.isEmpty else { return }
+                    try editor.editSelection(ids, from: a, to: b, erase: true)
+                case .lasso:
+                    let drag = adjustment(a)
+                    if drag.moving {
+                        guard a != b else { return }
+                        try editor.editSelection(selected, from: a, to: b, anchor: drag.anchor)
+                        region = bounds(editor.document.marks, selected)
+                    } else {
+                        let path = values.map { camera.world($0, size) }
+                        let box = path.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                        if max(box.width, box.height) * camera.scale < 8 {
+                            selected = editor.document.hit(a, tolerance: 9 / camera.scale)
+                                .map { editor.document.expanded([$0]) } ?? []
+                            region = selected.isEmpty ? nil : bounds(editor.document.marks, selected)
+                        } else {
+                            selected = editor.document.enclosed(by: path)
+                            region = selected.isEmpty ? (min(box.width, box.height) > 0 ? box : nil)
+                                : bounds(editor.document.marks, selected)
+                        }
                         return
                     }
-                    editor.beginMove(id)
-                    editor.previewMove(CGPoint(x: b.x - a.x, y: b.y - a.y))
-                    try editor.finishMove()
-                case .frame:
-                    guard min(abs(start.x - end.x), abs(start.y - end.y)) >= 12 else {
-                        notice = "Drag a larger frame."
-                        return
-                    }
-                    region = frame(a, b)
-                    return
                 }
                 persist()
             } catch {
@@ -248,28 +329,32 @@
         }
 
         private func draft(_ samples: [CGPoint], _ size: CGSize) -> BoardMark? {
-            input.precision.preview(
-                samples.map { camera.world($0, size) }, color: color, scale: camera.scale,
+            var mark = input.precision.preview(
+                samples.map { camera.world($0, size) }, color: .ink, scale: camera.scale,
                 marks: editor.document.marks)
+            if input.precision.mode != .adjust { mark?.style = style }
+            return mark
         }
 
         private func drawing(_ size: CGSize) -> some Gesture {
             DragGesture(minimumDistance: 0).updating($touching) { _, state, _ in state = true }
                 .onChanged { value in
                     guard !pinching && magnification == nil else { return }
-                    if input.precision.mode != .freehand && points.isEmpty {
+                    if points.isEmpty {
                         contact = BoardPrecision.Contact(camera: camera, size: size, tool: input.precision)
                     }
-                    if input.tool != .draw || input.precision.mode != .freehand || points.isEmpty {
+                    if input.tool == .erase {
+                        erasing.formUnion(sweep(points.last ?? value.startLocation, value.location, size: size))
+                    }
+                    if input.tool == .pan || input.precision.mode != .freehand || points.isEmpty {
                         points = [value.startLocation]
                     }
                     points.append(value.location)
                 }
                 .onEnded { value in
-                    defer { contact = nil }
+                    defer { contact = nil; erasing = [] }
                     guard
-                        input.precision.mode == .freehand
-                            || contact?.admits(input.precision, camera, size) == true
+                        contact?.admits(input.precision, camera, size) == true
                     else {
                         points = []
                         return
@@ -285,6 +370,7 @@
             MagnifyGesture().updating($magnification) { value, state, _ in state = value }
                 .onChanged { _ in
                     contact = nil
+                    erasing = []
                     pinching = true
                     points = []
                 }
@@ -296,6 +382,7 @@
         }
 
         private func paint(_ context: CGContext, size: CGSize) {
+            var outline: [CGPoint] = []
             var view = camera
             var marks = editor.document.marks
             var box = placement == nil ? region : nil
@@ -319,17 +406,16 @@
                             marks.append(stroke)
                         }
                     }
-                case .frame: box = frame(a, b)
-                case .move:
-                    if let id = editor.document.hit(a, tolerance: 9 / camera.scale) {
-                        var preview = editor
-                        preview.beginMove(id)
-                        preview.previewMove(CGPoint(x: b.x - a.x, y: b.y - a.y))
-                        marks = preview.document.marks
-                        let group = marks.first { $0.id == id }?.group
-                        let moved = marks.filter { $0.id == id || (group != nil && $0.group == group) }
-                        box = moved.reduce(CGRect.null) { $0.union($1.bounds) }.insetBy(
-                            dx: -5 / view.scale, dy: -5 / view.scale)
+                case .erase:
+                    marks.removeAll { erasing.contains($0.id) }
+                case .lasso:
+                    let drag = adjustment(a)
+                    if drag.moving {
+                        marks = editor.document.transformed(selected, from: a, to: b, anchor: drag.anchor)
+                        box = bounds(marks, selected)
+                    } else {
+                        box = nil
+                        outline = points.map { camera.world($0, size) }
                     }
                 }
             }
@@ -366,16 +452,35 @@
                     }
                 }
             }
+            if !outline.isEmpty {
+                context.setStrokeColor(BoardRender.oxide)
+                context.setLineWidth(2 / view.scale)
+                context.setLineDash(phase: 0, lengths: [6 / view.scale, 4 / view.scale])
+                context.beginPath()
+                context.addLines(between: outline)
+                context.closePath()
+                context.strokePath()
+            }
             if let box {
+                let box = selected.isEmpty ? box : handleBox(box, scale: view.scale)
                 context.setStrokeColor(BoardRender.oxide)
                 context.setLineWidth(2 / view.scale)
                 context.setLineDash(phase: 0, lengths: [6 / view.scale, 4 / view.scale])
                 context.stroke(box)
+                if !selected.isEmpty {
+                    context.setLineDash(phase: 0, lengths: [])
+                    context.setFillColor(BoardRender.chalk)
+                    for p in corners(box) {
+                        let ring = CGRect(origin: p, size: .zero).insetBy(dx: -5/view.scale, dy: -5/view.scale)
+                        context.fillEllipse(in: ring)
+                        context.strokeEllipse(in: ring)
+                    }
+                }
             }
         }
 
         private func map(_ size: CGSize) -> some View {
-            let mini = CGSize(width: size.width < 368 ? 64 : 108, height: 54)
+            let mini = CGSize(width: size.width < 408 ? 44 : 108, height: 54)
             let viewport = CGRect(
                 origin: camera.world(.zero, size),
                 size: CGSize(width: size.width / camera.scale, height: size.height / camera.scale))
@@ -399,58 +504,95 @@
                 }.accessibilityLabel("Board overview")
         }
 
+        private func toolButton(_ tool: Tool, icon: String, compact: Bool, nib: BoardMark.Nib? = nil) -> some View {
+            let title = nib?.rawValue.capitalized ?? tool.rawValue
+            let current = input.tool == tool && (nib == nil || style.nib == nib)
+            return Button {
+                clearSelection()
+                input.tool = tool
+                if let nib { style.nib = nib }
+                notice = ""
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: icon)
+                    if !compact { Text(title).fixedSize() }
+                }.padding(.horizontal, compact ? 0 : 8).frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(current ? Color.white : Color.primary)
+                    .background(current ? accent : .clear, in: RoundedRectangle(cornerRadius: 12))
+            }.accessibilityLabel(title).accessibilityAddTraits(current ? .isSelected : [])
+        }
+
+        private let colors: [(name: String, rgb: UInt32)] = [
+            ("Graphite", 0x23272c), ("Blue", 0x1e52ad), ("Red", 0xad3946), ("Green", 0x317158),
+            ("Ochre", 0xa46225), ("Purple", 0x6341a4), ("Slate", 0x697683), ("Coral", 0xcd675f),
+            ("Gold", 0xc3892e), ("Teal", 0x338e83), ("Sky", 0x4d81c3), ("Plum", 0x964264)
+        ]
+
+        private var widths: some View {
+            VStack(spacing: 10) {
+                Text(String(format: "%.2f pt", Double(style.width))).monospacedDigit()
+                HStack {
+                    Button("Fine") { style.size = 2.1 }.frame(minHeight: 44)
+                    Button("Medium") { style.size = 3.35 }.frame(minHeight: 44)
+                    Button("Bold") { style.size = 6.2 }.frame(minHeight: 44)
+                }
+                Slider(value: $style.size, in: 1...10, step: 0.05)
+                    .accessibilityLabel("Pen size")
+                    .accessibilityValue(String(format: "%.2f points", Double(style.width)))
+                Button("Done") { choosingWidth = false }.frame(minHeight: 44)
+            }.padding().frame(width: 260)
+        }
+
         private func strip(compact: Bool) -> some View {
-            HStack(spacing: compact ? 1 : 6) {
-                ForEach(Tool.allCases, id: \.self) { item in
-                    Button {
-                        input.tool = item
-                        notice = ""
-                        region = nil
-                    } label: {
-                        Group {
-                            if compact {
-                                Image(
-                                    systemName: item == .pan
-                                        ? "hand.draw"
-                                        : item == .draw
-                                            ? "pencil.tip"
-                                            : item == .move
-                                                ? "arrow.up.and.down.and.arrow.left.and.right" : "crop")
-                            } else {
-                                Text(item.rawValue).padding(.horizontal, 10)
+            HStack(spacing: compact ? 0 : 6) {
+                toolButton(.draw, icon: "pencil.tip", compact: compact, nib: .pen)
+                toolButton(.draw, icon: "pencil", compact: compact, nib: .pencil)
+                toolButton(.draw, icon: "highlighter", compact: compact, nib: .marker)
+                toolButton(.erase, icon: "eraser", compact: compact)
+                toolButton(.lasso, icon: "lasso", compact: compact)
+                Button { choosingColor = true } label: {
+                    Circle().fill(Color(cgColor: BoardRender.tone(.init(rgb: style.rgb))))
+                        .frame(width: 22, height: 22).frame(width: 44, height: 44)
+                }.accessibilityLabel("Color palette")
+                    .accessibilityValue(colors.first { $0.rgb == style.rgb }?.name ?? "Ink")
+                    .popover(isPresented: $choosingColor) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 4)) {
+                            ForEach(colors, id: \.rgb) { tone in
+                                Button {
+                                    style.rgb = tone.rgb
+                                    input.tool = .draw
+                                    clearSelection()
+                                    choosingColor = false
+                                } label: {
+                                    Circle().fill(Color(cgColor: BoardRender.tone(.init(rgb: tone.rgb))))
+                                        .frame(width: 26, height: 26)
+                                        .overlay {
+                                            if style.rgb == tone.rgb {
+                                                Image(systemName: "checkmark").foregroundStyle(.white)
+                                            }
+                                        }.frame(width: 44, height: 44)
+                                }.accessibilityLabel(tone.name + " ink")
+                                    .accessibilityAddTraits(style.rgb == tone.rgb ? .isSelected : [])
                             }
-                        }.frame(minWidth: 44, minHeight: 44)
-                            .foregroundStyle(input.tool == item ? Color.white : Color.primary)
-                            .background(
-                                input.tool == item ? accent : .clear, in: RoundedRectangle(cornerRadius: 12))
-                    }.accessibilityLabel(item.rawValue).accessibilityAddTraits(
-                        input.tool == item ? .isSelected : [])
-                }
-                if !compact { Divider() }
-                ForEach([BoardMark.Color.ink, .oxide, .teal], id: \.self) { tone in
-                    Button {
-                        color = tone
-                        input.tool = .draw
-                        region = nil
-                        notice = ""
-                    } label: {
-                        Circle().fill(
-                            Color(
-                                cgColor: tone == .ink
-                                    ? BoardRender.ink : tone == .oxide ? BoardRender.oxide : BoardRender.teal)
-                        )
-                        .frame(width: 20, height: 20).padding(5)
-                        .overlay(Circle().stroke(color == tone ? accent : .clear, lineWidth: 2))
+                        }.padding().frame(width: 240)
+                    }
+                Button {
+                    input.tool = .draw
+                    clearSelection()
+                    choosingWidth = true
+                } label: {
+                    Capsule().fill(Color.primary).frame(width: 22, height: style.width)
                         .frame(width: 44, height: 44)
-                    }.accessibilityLabel(tone.rawValue.capitalized)
-                }
-            }.padding(compact ? 0 : 4)
+                }.accessibilityLabel("Width settings")
+                    .accessibilityValue(String(format: "%.2f points", Double(style.width)))
+                    .popover(isPresented: $choosingWidth) { widths }
+            }.fixedSize(horizontal: true, vertical: false)
         }
 
         private func choosePrecision(_ next: BoardPrecision.Mode) {
             guard !active && !locked else { return }
             input.choose(next)
-            region = nil
+            clearSelection()
             notice = ""
         }
 
@@ -496,7 +638,7 @@
                 HStack(spacing: 0) {
                     strip(compact: true)
                 }
-                ScrollView(.horizontal, showsIndicators: false) { strip(compact: false) }
+                ScrollView(.horizontal, showsIndicators: true) { strip(compact: true) }
             }.disabled(locked || active)
         }
 
@@ -531,7 +673,8 @@
         }
 
         private func controls(_ size: CGSize) -> some View {
-            HStack(spacing: 4) {
+            HStack(spacing: size.width < 368 ? 0 : 4) {
+                toolButton(.pan, icon: "hand.raised", compact: size.width < 640)
                 ViewThatFits(in: .horizontal) {
                     navigation(size, compact: false)
                     navigation(size, compact: true)
@@ -547,10 +690,10 @@
                     } else {
                         Image(systemName: "square.stack.3d.up").frame(width: 44, height: 44)
                     }
-                }.accessibilityLabel("Objects").accessibilityHint("Place an object or save framed ink")
+                }.accessibilityLabel("Objects").accessibilityHint("Place an object or save selected ink")
                     .disabled(saving || dirty)
                 map(size)
-            }.padding(.horizontal, 10).disabled(locked || active)
+            }.padding(.horizontal, size.width < 368 ? 4 : 10).disabled(locked || active)
         }
 
         private func follow(_ link: BoardLink, _ access: BoardAccess) {
@@ -611,11 +754,11 @@
                                         do {
                                             try editor.attach(
                                                 BoardLink(book: book.id, page: page, region: region))
-                                            self.region = nil
+                                            clearSelection()
                                             input.tool = .pan
                                             persist()
                                         } catch {
-                                            notice = "Couldn’t link this frame. Check its size and location."
+                                            notice = "Couldn’t link this region. Check its size and location."
                                         }
                                     }
                                 }
@@ -629,7 +772,7 @@
                                     Button("Locate") {
                                         directory = false
                                         input.tool = .pan
-                                        region = nil
+                                        clearSelection()
                                         camera.fit(link.region, size, margin: 48)
                                         persist()
                                     }
@@ -645,7 +788,7 @@
                             }
                         }
                     }
-                }.navigationTitle(picking ? "Link frame to page" : "Linked pages")
+                }.navigationTitle(picking ? "Link region to page" : "Linked pages")
                     .toolbar {
                         Button("Done") {
                             picking = false
@@ -675,6 +818,17 @@
             }
         }
 
+        private func selectionAlignment(_ size: CGSize) -> Alignment {
+            guard let region else { return .top }
+            return camera.project(region, size).midY < size.height / 2 ? .bottom : .top
+        }
+
+        private var selectionDocument: BoardDocument {
+            var copy = editor.document
+            if !selected.isEmpty { copy.marks.removeAll { !selected.contains($0.id) } }
+            return copy
+        }
+
         private func placementBar() -> some View {
             HStack {
                 Button("Cancel") {
@@ -691,8 +845,10 @@
                     do {
                         try current.commit(to: &editor, drag: objectDrag)
                         placement = nil
-                        region = nil
-                        input.tool = .move
+                        clearSelection()
+                        input.tool = .lasso
+                        selected = Set(editor.document.marks.suffix(current.object.marks.count).map(\.id))
+                        region = bounds(editor.document.marks, selected)
                         persist()
                     } catch { notice = "Object exceeds Board limits. Move it inward or cancel." }
                 }.buttonStyle(.borderedProminent).frame(minHeight: 44).disabled(objectDrag != nil)
@@ -726,14 +882,14 @@
                         }.accessibilityLabel("Linked pages").disabled(saving || dirty)
                     }
                     Button {
-                        region = nil
+                        clearSelection()
                         editor.undo()
                         persist()
                     } label: {
                         Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                     }.disabled(!editor.canUndo).accessibilityLabel("Undo")
                     Button {
-                        region = nil
+                        clearSelection()
                         editor.redo()
                         persist()
                     } label: {
@@ -761,12 +917,15 @@
                             ctx.withCGContext { paint($0, size: extent) }
                         }.frame(width: size.width, height: size.height)
                             .contentShape(Rectangle())
+                            .accessibilityLabel("Board canvas")
+                            .accessibilityHint(input.tool == .lasso ? "Circle ink, drag the selection or resize from a corner." : "Pinch to zoom.")
                             .gesture(drawing(size))
                             .simultaneousGesture(pinch(size))
                             .allowsHitTesting(!locked && placement == nil)
                             .onChange(of: touching) {
                                 if !touching {
                                     contact = nil
+                                    erasing = []
                                     points = []
                                     if magnification == nil { pinching = false }
                                 }
@@ -780,7 +939,7 @@
                                 }
                             }
                             .sheet(isPresented: $objectsOpen) {
-                                BoardObjects(store: store, board: editor.document, frame: region) { item in
+                                BoardObjects(store: store, board: selectionDocument, frame: region) { item in
                                     guard !locked && !saving && !dirty && !active else { return }
                                     objectsOpen = false
                                     notice = ""
@@ -811,30 +970,30 @@
                             .sheet(isPresented: $directory) {
                                 if let access { linkSheet(access, size: size) }
                             }
-                            .overlay(alignment: .top) {
+                            .overlay(alignment: selectionAlignment(size)) {
                                 if let region, !active && placement == nil {
                                     let layout =
-                                        size.width < 490
+                                        size.width < 550
                                         ? AnyLayout(VStackLayout(spacing: 2))
                                         : AnyLayout(HStackLayout(spacing: 16))
                                     layout {
                                         HStack(spacing: 16) {
-                                            Button("Cancel") { self.region = nil }.frame(minHeight: 44)
-                                            Button("Objects") { objectsOpen = true }.disabled(saving || dirty)
+                                            Button("Cancel") { clearSelection() }.frame(minHeight: 44)
+                                            Button("Save object") { objectsOpen = true }.disabled(saving || dirty || selected.isEmpty)
                                                 .frame(minHeight: 44)
                                         }
                                         HStack(spacing: 16) {
                                             if access != nil {
-                                                Button("Link page") { picking = true }.disabled(
+                                                Button("Link region") { picking = true }.disabled(
                                                     saving || dirty)
                                             }
                                             Button("Export PNG") {
                                                 do {
                                                     export = BoardPNG(
                                                         data: try BoardRender.png(
-                                                            editor.document.marks, region: region))
+                                                            selectionDocument.marks, region: region))
                                                     exporting = true
-                                                } catch { notice = "Couldn’t render the frame." }
+                                                } catch { notice = "Couldn’t render the selection." }
                                             }.buttonStyle(.borderedProminent)
                                         }.frame(minHeight: 44)
                                     }.padding(8).background(
@@ -858,7 +1017,7 @@
             .buttonStyle(.plain)
             .background(paper)
             .fileExporter(
-                isPresented: $exporting, document: export, contentType: .png, defaultFilename: "Board frame"
+                isPresented: $exporting, document: export, contentType: .png, defaultFilename: "Board selection"
             ) { result in
                 export = nil
                 if case .failure = result { notice = "PNG export did not finish." }

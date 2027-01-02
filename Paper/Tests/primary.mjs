@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {chmodSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 
 export async function exercise(mode, host) {
+  if(mode==="paper-lasso-ready")return (await import("./lasso-ready.mjs")).check(host);
   if(mode.startsWith("paper-fit-"))return (await import("./fit.mjs")).fit(mode,host);
   if(mode.startsWith("paper-paste-"))return (await import("./paste.mjs")).paste(mode,host);
   if(mode.startsWith('paper-drag-'))return (await import('./drag.mjs')).drag(mode,host);

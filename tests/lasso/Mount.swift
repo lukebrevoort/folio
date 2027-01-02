@@ -307,8 +307,12 @@ final class Mounted {
         // ticket. No sleeps or assumed callback ordering.
         let delayed = await scoped(["op": "lasso", "page": page, "ticket": old,
                                 "action": "move", "path": Self.drag])
+        try preview(old)
         let refused: Message = await withCheckedContinuation { continuation in
             module.later(delayed, reply: ExactReply { continuation.resume(returning: $0) })
+            precondition(live.alpha == 0, "release exposed the old drawing before queued paint")
+            try! set("lasso")
+            precondition(live.alpha == 0, "prop refresh exposed old drawing")
             var duplicate: Message?
             module.later(delayed, reply: ExactReply { duplicate = $0 })
             precondition(duplicate?["ok"] as? Bool == false, "queued duplicate was not refused immediately")
@@ -362,26 +366,37 @@ final class Mounted {
     func rejectFailedWrite(_ action: String) async throws {
         try set("lasso")
         try await command("select", path: Self.loop)
-        if action == "move" {
-            try preview(await ticket())
+        let path = action == "resize" ? "br:66,64 98,92" : action == "move" ? Self.drag : ""
+        if !path.isEmpty {
+            try preview(await ticket(), path)
             _ = try layers()
         }
         let initial = try file(page)
         let folder = root.appendingPathComponent("folio-pages")
         let parked = root.appendingPathComponent("parked")
         try FileManager.default.moveItem(at: folder, to: parked)
-        try await command(action, path: action == "move" ? Self.drag : "", expect: false)
+        try await command(action == "resize" ? "move" : action, path: path, expect: false)
         try restored()
         let unsaved = await state()
         try require(unsaved["dirty"] as? Bool == true && unsaved["failed"] as? Bool == true,
                     "failed store was reported saved")
         try require(await ticket().isEmpty, "pending edit admitted more lasso input")
-        let staged = action == "move" ? Self.moved : [Self.original[1], Self.original[3]]
+        var staged = action == "move" ? Self.moved : [Self.original[1], Self.original[3]]
+        if action == "resize" {
+            staged = Self.original
+            for i in [0, 2] {
+                staged[i] = Marks.scaled(staged[i], around: CGPoint(x: 18, y: 24), factor: 2)
+            }
+        }
         try require(canvas.drawing.strokes == staged && unsaved["canUndo"] as? Bool == true,
                     "pending edit lost drawing or original history")
         try FileManager.default.moveItem(at: parked, to: folder)
         try require(try file(page) == initial, "failed save damaged the original")
         try require(try file(other) == originalNeighbor, "failed save changed the neighbor")
+        let result = await call(scoped(["op": "retry", "page": page]))
+        try require(result["ok"] as? Bool == true, "retry refused")
+        try verify(staged, revision: 1)
+        try await history("undo", Self.original, revision: 2)
         print("PASS unavailable directory refused \(action), preserved pending edit, Undo history, original and neighbor")
     }
 
@@ -596,6 +611,28 @@ final class Mounted {
         print("PASS Cut selected 2/4, Undo/Redo on source, paste across page visits, destination Undo/Redo and exact neighbor")
     }
 
+    func checkResize() async throws {
+        try set("lasso")
+        try await command("select", path: Self.loop)
+        let path = "br:66,64 98,92"
+        let ticket = await ticket()
+        try preview(ticket, path)
+        let (paper, ink) = try layers()
+        try require(ink.marks.map(\.box.origin) == [CGPoint(x: 26, y: 28), CGPoint(x: 74, y: 68)] &&
+                    paper.marks.count == 2, "resize preview drift")
+        try verify(Self.original, revision: 0)
+        try await command("move", path: path)
+        try restored()
+        var expected = Self.original
+        for i in [0, 2] {
+            expected[i] = Marks.scaled(expected[i], around: CGPoint(x: 18, y: 24), factor: 2)
+        }
+        try verify(expected, revision: 1)
+        try await history("undo", Self.original, revision: 2)
+        try await history("redo", expected, revision: 3)
+        print("PASS anchored group resize, preview, fixed neighbors, single Undo and Redo")
+    }
+
     func checkDrag() async throws {
         try set("lasso")
         try await command("select", path: Self.loop)
@@ -725,13 +762,16 @@ private enum MountCheck {
             if mode == "entry" { return try await m.serve() }
             if seed {
                 try await Mounted.latePenCases(m.root.appendingPathComponent("handoff"))
+                let size = Mounted(m.root.appendingPathComponent("resize"))
+                try await size.start(seed: true)
+                try await size.checkResize()
                 try await m.checkDrag()
                 try await m.guardOwnership()
                 try await m.write()
                 let cut = Mounted(m.root.appendingPathComponent("cut"))
                 try await cut.start(seed: true)
                 try await cut.cutAndTransfer()
-                for action in ["move", "cut"] {
+                for action in ["move", "cut", "resize"] {
                     let failure = Mounted(m.root.appendingPathComponent("failure-\(action)"))
                     try await failure.start(seed: true)
                     try await failure.rejectFailedWrite(action)

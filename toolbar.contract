@@ -385,6 +385,8 @@ component WriterPalette
   props
     nib: string
     chooseNib: action
+    ruler: bool
+    toggleRuler: action
     quiet: bool
     scope: string
     visit: string
@@ -559,6 +561,11 @@ component WriterPalette
           pick(next, ticket)
       else
         dismissColors()
+
+  action guide(ticket: string)
+    if not blocked and mounted and not selecting and ticket == scope and visit == dialogVisit and widthsOpen
+      dismissWidth()
+      toggleRuler(ticket)
 
   action switchNib(next: string, ticket: string)
     if not blocked and mounted and not selecting and ticket == scope and visit == dialogVisit and widthsOpen
@@ -786,6 +793,11 @@ component WriterPalette
         row align-items="center" justify-content="space-between" flex-shrink=0
           text "Pen & width" font-size="1rem" font-weight=600
           button "Done" id="pen-width-close" testId="pen-width-close" press=dismissWidth blur=cancelFocus class=WriterMenuAction color=oxide() background-color=sand() font-size=labelSize()
+        WriterKey(quiet=false, scope=scope, name="ruler", label="Ruler", disabled=(blocked or not mounted), selected=some(ruler), menu="", expanded=false, choose=guide)
+          row align-items="center" gap=8
+            svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+              path d="M2 15L15 2L22 9L9 22ZM6 11L9 14M9 8L11 10M12 5L15 8" fill="none" stroke=oxide() stroke-width=1.8
+            text (ruler ? "Ruler on" : "Ruler off") color=oxide() font-weight=600
         text "Pressure varies with a compatible Apple Pencil." font-size=13 color=caption()
         row role="group" aria-label="Ink type" justify-content="space-between" flex-shrink=0 gap=4
           for tip in ["pen", "pencil", "marker"] key=`${menuKey}/${tip}`

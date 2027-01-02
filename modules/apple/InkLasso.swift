@@ -9,6 +9,7 @@ protocol LassoArchive {
     static func bounds(_ stroke: Stroke) -> CGRect
     static func hasMask(_ stroke: Stroke) -> Bool
     static func sameMask(_ lhs: Stroke, _ rhs: Stroke) -> Bool
+    static func scaled(_ stroke: Stroke, around anchor: CGPoint, factor: CGFloat) -> Stroke
     static func translated(_ stroke: Stroke, by delta: CGSize) -> Stroke
 }
 
@@ -124,17 +125,47 @@ final class InkLasso<Archive: LassoArchive> {
         let indices: [Int]
         let bounds: CGRect
         let offset: CGSize
+        var factor: CGFloat = 1
+        var anchor: CGPoint = .zero
     }
 
     func drag(_ sample: String, in book: InkNotebook, canvas: AnyObject, viewport: LassoViewport) -> Drag? {
         let fields = sample.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
         guard !saving, let t = target, fields.count == 2, fields[0] == t.ticket,
-              current(book, canvas, viewport),
-              let delta = try? moveDelta(String(fields[1]), viewport), delta != .zero else { return nil }
+              current(book, canvas, viewport) else { return nil }
+        let path = String(fields[1])
+        if path.contains(":") { return try? resize(path, viewport, ticket: t.ticket) }
+        guard let delta = try? moveDelta(path, viewport), delta != .zero else { return nil }
         let rect = viewport.screen(box)
         guard rect.width <= viewport.size.width, rect.height <= viewport.size.height else { return nil }
         return Drag(ticket: t.ticket, indices: indices, bounds: box,
                     offset: CGSize(width: delta.width * viewport.scale, height: delta.height * viewport.scale))
+    }
+
+    // Corner names refer to the padded screen frame. Scale the actual ink
+    // about its opposite corner, independent of where the finger hit the handle.
+    private func resize(_ path: String, _ view: LassoViewport, ticket: String) throws -> Drag {
+        let parts = path.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, ["tl", "tr", "bl", "br"].contains(String(parts[0])),
+              !indices.isEmpty else { throw LassoError.invalidPath }
+        let pair = try LassoGeometry.parse(String(parts[1]), view).paper
+        let left = parts[0].last == "l", top = parts[0].first == "t"
+        let anchor = CGPoint(x: left ? box.maxX : box.minX, y: top ? box.maxY : box.minY)
+        let x = left ? -box.width : box.width, y = top ? -box.height : box.height
+        let length = x*x + y*y
+        guard pair.count == 2, length > 0,
+              abs((pair[0].x - anchor.x - x) * view.scale - (left ? -8 : 8)) <= 14,
+              abs((pair[0].y - anchor.y - y) * view.scale - (top ? -8 : 8)) <= 14 else {
+            throw LassoError.invalidPath
+        }
+        let factor = 1 + ((pair[1].x - pair[0].x)*x + (pair[1].y - pair[0].y)*y) / length
+        let target = CGRect(x: anchor.x + min(0, factor*x), y: anchor.y + min(0, factor*y),
+                            width: box.width * factor, height: box.height * factor)
+        guard factor.isFinite, (0.1...8).contains(factor), factor != 1,
+              LassoGeometry.valid(target), CGRect(origin: .zero, size: view.size).contains(view.screen(target))
+        else { throw LassoError.invalidPath }
+        return Drag(ticket: ticket, indices: indices, bounds: box, offset: .zero,
+                    factor: factor, anchor: anchor)
     }
 
     private func moveDelta(_ path: String, _ viewport: LassoViewport) throws -> CGSize {
@@ -208,6 +239,16 @@ final class InkLasso<Archive: LassoArchive> {
             let removed = Set(indices)
             strokes = strokes.indices.compactMap { removed.contains($0) ? nil : strokes[$0] }
             selection = []
+        case .move where path.contains(":"):
+            let transform = try resize(path, viewport, ticket: ticket)
+            for i in indices {
+                let result = Archive.scaled(strokes[i], around: transform.anchor, factor: transform.factor)
+                let bounds = Archive.bounds(result)
+                guard Archive.sameMask(strokes[i], result), LassoGeometry.valid(bounds),
+                      CGRect(origin: .zero, size: viewport.size).contains(viewport.screen(bounds))
+                else { throw LassoError.invalidArchive }
+                strokes[i] = result
+            }
         case .move:
             let delta = try moveDelta(path, viewport)
             guard delta != .zero else { return }
@@ -369,6 +410,14 @@ enum PencilLassoArchive: LassoArchive {
         guard a.usesEvenOddFillRule == b.usesEvenOddFillRule else { return false }
         #endif
         return a.cgPath == b.cgPath
+    }
+
+    static func scaled(_ stroke: PKStroke, around anchor: CGPoint, factor: CGFloat) -> PKStroke {
+        var result = stroke
+        let scale = CGAffineTransform(a: factor, b: 0, c: 0, d: factor,
+                                      tx: anchor.x * (1 - factor), ty: anchor.y * (1 - factor))
+        result.transform = stroke.transform.concatenating(scale)
+        return result
     }
 
     static func translated(_ stroke: PKStroke, by delta: CGSize) -> PKStroke {

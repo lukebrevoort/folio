@@ -46,6 +46,9 @@ private enum LossyArchive: LassoArchive {
             return flattened
         })
     }
+    static func scaled(_ stroke: Mark, around anchor: CGPoint, factor: CGFloat) -> Mark {
+        Marks.scaled(stroke, around: anchor, factor: factor)
+    }
     static func translated(_ stroke: Mark, by delta: CGSize) -> Mark { Marks.translated(stroke, by: delta) }
     static func bounds(_ stroke: Mark) -> CGRect { stroke.box }
     static func hasMask(_ stroke: Mark) -> Bool { stroke.notch != nil }

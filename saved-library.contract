@@ -170,6 +170,12 @@ component SavedLibrary
       generation = generation + 1
       focus("notebook-name")
 
+  action chooseBoard(shown: string)
+    if creating and canFile and not disabled and shown == ticket
+      dismissFiling(notebookVisit, "")
+      generation = generation + 1
+      browseBoards(notebookVisit, true, notebookDraft)
+
   action changeNotebookName(value: string)
     notebookDraft = value
     generation = generation + 1
@@ -303,8 +309,8 @@ component SavedLibrary
           text (moving ? "Move folder" : confirming ? "Move to Trash?" : creating ? "New notebook" : folderEditing ? folderAction : editing ? "Edit notebook" : heading) id="library-heading" tabindex=-1 testId="library-title" role="heading" aria-level=1 flex="1 1 auto" min-width=0 max-width="100%" font-family=editorial font-size="min(2.25rem, 46px)" font-weight=600 color=lettering() overflow-wrap="anywhere"
           if canFile and not editing and folderID == none
             button class=LibraryButton press=beginNotebook(ticket) disabled=disabled id="notebook-action" testId="notebook-action" min-height=46 max-width="100%" padding="8px 14px" background-color=oxide()
-              text "New notebook" color=onOxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
-            button class=LibraryButton press=browseBoards(shelf.visit) disabled=disabled testId="library-boards" min-height=46 padding="8px 14px" background-color=sand()
+              text "New" color=onOxide() font-size=labelSize() font-weight=600 overflow-wrap="anywhere"
+            button class=LibraryButton press=browseBoards(shelf.visit, false, "") disabled=disabled testId="library-boards" min-height=46 padding="8px 14px" background-color=sand()
               text "Boards" color=oxide() font-size=labelSize() font-weight=600
           if canFile and not editing and (folderID == none or current != none)
             button class=LibraryButton press=beginFolder(ticket) disabled=disabled id="folder-action" testId="folder-action" min-height=46 padding="8px 14px" background-color=sand()
@@ -343,6 +349,12 @@ component SavedLibrary
                   text "Move to Trash" color=onOxide() font-weight=600 overflow-wrap="anywhere"
         else if creating
           column role="group" aria-label="New notebook" animation="revealShelf 145ms ease-out" gap=12 background-color=board() padding=16 border-radius=8 min-width=0
+            row gap=8 flex-wrap="wrap" role="group" aria-label="Create in Library"
+              button class=LibraryButton disabled=true aria-pressed=true min-height=44 padding="8px 14px" background-color=oxide()
+                text "Notebook" color=onOxide() font-weight=600
+              button class=LibraryButton press=chooseBoard(ticket) disabled=disabled testId="new-board" min-height=44 padding="8px 14px" background-color=sand()
+                text "Board" color=oxide() font-weight=600
+            text "Library" color=lettering()
             text "Notebook name" font-weight=600 color=lettering()
             input type="text" aria-label="Notebook name" id="notebook-name" testId="notebook-name" disabled=disabled input=changeNotebookName key=notebookKey(ticket) value=notebookDraft min-width=0 min-height=44
             if reservedNotebook
