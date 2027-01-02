@@ -4,6 +4,7 @@
 
     struct BoardAccess {
         let catalog: BoardCatalog
+        var failedJump = false
         let jump: @MainActor (UUID, BoardLink) async -> Bool
     }
 
@@ -11,9 +12,14 @@
         final class BoardInstance: ExactNativeInstance {
             private let host: UIHostingController<BoardLibrary>
 
-            init(root: URL, events: ExactNativeEvents, access: BoardAccess, resume: UUID?, close: @escaping @MainActor () -> Void) throws {
+            init(
+                root: URL, events: ExactNativeEvents, access: BoardAccess, resume: UUID?,
+                close: @escaping @MainActor () -> Void
+            ) throws {
                 host = MainActor.assumeIsolated {
-                    UIHostingController(rootView: BoardLibrary(root: root, access: access, resume:resume, close: { close() }))
+                    UIHostingController(
+                        rootView: BoardLibrary(root: root, access: access, resume: resume, close: { close() })
+                    )
                 }
                 super.init(events: events)
             }
@@ -63,7 +69,8 @@
             Group {
                 if let document, let store {
                     BoardWorkspace(
-                        store: store, editor: BoardEditor(document: document), camera: document.camera, access: access
+                        store: store, editor: BoardEditor(document: document), camera: document.camera,
+                        access: access
                     ) {
                         self.document = nil
                         refresh()
@@ -112,14 +119,17 @@
                             if busy { ProgressView() }
                         }.frame(maxWidth: 760, alignment: .leading).padding(24).frame(maxWidth: .infinity)
                     }.disabled(busy).onAppear {
-                    guard store == nil else { return }
-                    if let resume {
-                        run { owner in
-                            do { document = try await owner.load(resume) }
-                            catch { self.error = "The linked board is unavailable. Retry to list your boards." }
+                        guard store == nil else { return }
+                        if let resume {
+                            run { owner in
+                                do { document = try await owner.load(resume) } catch {
+                                    self.error = "The linked board is unavailable. Retry to list your boards."
+                                }
+                            }
+                        } else {
+                            refresh()
                         }
-                    } else { refresh() }
-                }
+                    }
                 }
             }.tint(accent).background(paper).preferredColorScheme(.light)
         }
@@ -149,6 +159,7 @@
         @State private var picking = false
         @State private var directory = false
         @State private var jumping = false
+        @State private var visible = false
         let close: () -> Void
         @State private var tool = Tool.pan
         @State private var color = BoardMark.Color.ink
@@ -299,7 +310,7 @@
             context.translateBy(x: origin.x, y: origin.y)
             context.scaleBy(x: view.scale, y: view.scale)
             context.setLineWidth(1 / view.scale)
-            context.setStrokeColor(BoardRender.oxide.copy(alpha:0.55)!)
+            context.setStrokeColor(BoardRender.oxide.copy(alpha: 0.55)!)
             for link in editor.document.cards { context.stroke(link.region) }
             BoardRender.draw(marks, in: context, minimum: 1 / view.scale)
             if let box {
@@ -437,7 +448,8 @@
 
         private func follow(_ link: BoardLink, _ access: BoardAccess) {
             guard !active && !locked && !saving && !dirty, access.catalog.available(link),
-                  editor.document.cards.contains(link) else { return }
+                editor.document.cards.contains(link)
+            else { return }
             directory = false
             jumping = true
             notice = ""
@@ -445,7 +457,8 @@
             Task { @MainActor in
                 defer { jumping = false }
                 guard let current = try? await store.load(snapshot.id), current == snapshot,
-                      !Task.isCancelled, await access.jump(snapshot.id,link) else {
+                    visible, !Task.isCancelled, await access.jump(snapshot.id, link)
+                else {
                     notice = "Couldn’t open this link. Check the board and notebook in Library."
                     return
                 }
@@ -453,10 +466,12 @@
         }
 
         private func card(_ link: BoardLink, _ access: BoardAccess) -> some View {
-            Button { follow(link,access) } label: {
-                Label(access.catalog.label(link),systemImage:"link")
-                    .font(.callout.weight(.medium)).lineLimit(1).padding(.horizontal,10)
-                    .frame(minHeight:44).background(.white,in:RoundedRectangle(cornerRadius:10))
+            Button {
+                follow(link, access)
+            } label: {
+                Label(access.catalog.label(link), systemImage: "link")
+                    .font(.callout.weight(.medium)).lineLimit(1).padding(.horizontal, 10)
+                    .frame(minHeight: 44).background(.white, in: RoundedRectangle(cornerRadius: 10))
                     .foregroundStyle(access.catalog.available(link) ? accent : Color.secondary)
             }.disabled(!access.catalog.available(link) || locked || saving || dirty)
         }
@@ -464,12 +479,13 @@
         @ViewBuilder private func badges(_ size: CGSize) -> some View {
             if let access, !active && tool == .pan {
                 ForEach(editor.document.cards) { link in
-                    let box = camera.project(link.region,size)
-                    if box.intersects(CGRect(origin:.zero,size:size)) {
-                        let width = min(size.width, min(210,max(130,box.width)))
-                        card(link,access).frame(width:width,alignment:.leading)
-                            .position(x:min(size.width-width/2,max(width/2,box.minX+width/2)),
-                                      y:min(size.height-22,max(22,box.minY-22)))
+                    let box = camera.project(link.region, size)
+                    if box.intersects(CGRect(origin: .zero, size: size)) {
+                        let width = min(size.width, min(210, max(130, box.width)))
+                        card(link, access).frame(width: width, alignment: .leading)
+                            .position(
+                                x: min(size.width - width / 2, max(width / 2, box.minX + width / 2)),
+                                y: min(size.height - 22, max(22, box.minY - 22)))
                     }
                 }
             }
@@ -481,44 +497,54 @@
                     if picking, let region {
                         ForEach(access.catalog.books) { book in
                             DisclosureGroup(book.title) {
-                                ForEach(Array(book.pages.enumerated()),id: \.element) { i,page in
-                                    Button("Page "+String(i+1)) {
+                                ForEach(Array(book.pages.enumerated()), id: \.element) { i, page in
+                                    Button("Page " + String(i + 1)) {
                                         guard picking && !locked && !active else { return }
                                         picking = false
                                         do {
-                                            try editor.attach(BoardLink(book:book.id,page:page,region:region))
+                                            try editor.attach(
+                                                BoardLink(book: book.id, page: page, region: region))
                                             self.region = nil
                                             tool = .pan
                                             persist()
-                                        } catch { notice = "Couldn’t link this frame. Check its size and location." }
+                                        } catch {
+                                            notice = "Couldn’t link this frame. Check its size and location."
+                                        }
                                     }
                                 }
                             }.disabled(!book.reachable)
                         }
                     } else {
                         ForEach(editor.document.cards) { link in
-                            VStack(alignment:.leading) {
-                                card(link,access).buttonStyle(.plain)
+                            VStack(alignment: .leading) {
+                                card(link, access).buttonStyle(.plain)
                                 HStack {
                                     Button("Locate") {
                                         directory = false
                                         tool = .pan
                                         region = nil
-                                        camera.fit(link.region,size,margin:48)
+                                        camera.fit(link.region, size, margin: 48)
                                         persist()
                                     }
                                     Spacer()
-                                    Button("Unlink",role:.destructive) {
+                                    Button("Unlink", role: .destructive) {
                                         directory = false
-                                        do { try editor.detach(link.id); persist() }
-                                        catch { notice = "Couldn’t remove this link." }
+                                        do {
+                                            try editor.detach(link.id)
+                                            persist()
+                                        } catch { notice = "Couldn’t remove this link." }
                                     }
-                                }.buttonStyle(.borderless).frame(minHeight:44)
+                                }.buttonStyle(.borderless).frame(minHeight: 44)
                             }
                         }
                     }
                 }.navigationTitle(picking ? "Link frame to page" : "Linked pages")
-                .toolbar { Button("Done") { picking = false; directory = false } }
+                    .toolbar {
+                        Button("Done") {
+                            picking = false
+                            directory = false
+                        }
+                    }
             }.tint(accent)
         }
 
@@ -529,8 +555,10 @@
                     Text(editor.document.title).font(.system(.headline, design: .serif)).lineLimit(1)
                     Spacer()
                     if !editor.document.cards.isEmpty && access != nil {
-                        Button { directory = true } label: {
-                            Image(systemName:"link").frame(width:44,height:44)
+                        Button {
+                            directory = true
+                        } label: {
+                            Image(systemName: "link").frame(width: 44, height: 44)
                         }.accessibilityLabel("Linked pages").disabled(saving || dirty)
                     }
                     Button {
@@ -574,8 +602,10 @@
                             }
                             .onChange(of: magnification != nil) { if !active { pinching = false } }
                             .overlay { badges(size) }
-                            .sheet(isPresented:$picking) { if let access { linkSheet(access,size:size) } }
-                            .sheet(isPresented:$directory) { if let access { linkSheet(access,size:size) } }
+                            .sheet(isPresented: $picking) { if let access { linkSheet(access, size: size) } }
+                            .sheet(isPresented: $directory) {
+                                if let access { linkSheet(access, size: size) }
+                            }
                             .overlay(alignment: .top) {
                                 if let region, !active {
                                     HStack {
@@ -602,6 +632,13 @@
                     }
                 }
             }
+            .onAppear {
+                visible = true
+                if access?.failedJump == true {
+                    notice = "Couldn’t open that saved page. The board is unchanged."
+                }
+            }
+            .onDisappear { visible = false }
             .buttonStyle(.plain)
             .background(paper)
             .fileExporter(

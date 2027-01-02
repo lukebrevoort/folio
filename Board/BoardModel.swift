@@ -121,7 +121,9 @@ struct BoardDocument: Codable, Identifiable, Equatable {
     var marks: [BoardMark] = []
 
     static func contains(_ p: CGPoint) -> Bool { abs(p.x) <= limit && abs(p.y) <= limit }
-    var bounds: CGRect { marks.reduce(cards.reduce(CGRect.null) { $0.union($1.region) }) { $0.union($1.bounds) } }
+    var bounds: CGRect {
+        marks.reduce(cards.reduce(CGRect.null) { $0.union($1.region) }) { $0.union($1.bounds) }
+    }
     func hit(_ point: CGPoint, tolerance: CGFloat) -> UUID? {
         marks.last { $0.touches(point, tolerance: tolerance) }?.id
     }
@@ -129,7 +131,8 @@ struct BoardDocument: Codable, Identifiable, Equatable {
     func validate() throws {
         guard (format == 1 && links == nil) || (format == 2 && links != nil),
             cards.count <= 128, Set(cards.map(\.id)).count == cards.count,
-            cards.allSatisfy({ $0.valid }), camera.valid, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            cards.allSatisfy({ $0.valid }), camera.valid,
+            !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             title.count <= 100, Set(marks.map(\.id)).count == marks.count
         else { throw BoardFault.invalid }
         guard marks.count <= 4096, marks.reduce(0, { $0 + $1.points.count }) <= 100_000,
@@ -226,7 +229,7 @@ struct BoardLink: Codable, Identifiable, Equatable {
     let region: CGRect
     var valid: Bool {
         region.size.width > 0 && region.size.height > 0 && BoardDocument.contains(region.origin)
-            && BoardDocument.contains(CGPoint(x:region.maxX,y:region.maxY))
+            && BoardDocument.contains(CGPoint(x: region.maxX, y: region.maxY))
     }
 }
 
@@ -252,43 +255,53 @@ struct BoardCatalog {
 }
 
 #if os(iOS) || BOARD_ROUTE_TEST
-extension BoardCatalog {
-    init(_ shelf: SavedShelf) {
-        self.init()
-        guard shelf.isValid else { return }
-        for row in shelf.items {
-            if row.kind == .trashedNotebook { trash.insert(row.id) }
-            guard row.kind == .notebook else { continue }
-            books.append(Book(id:row.id,title:row.title,pages:row.pageIDs,
-                reachable:shelf.positions.contains { $0.notebookID == row.id && $0.reachable }))
-        }
-    }
-}
-
-extension WriterNavigation {
-    // Only the advertised parked page may cross the Library boundary.
-    // Revalidate the requested page inside that notebook before selecting it.
-    func follow(_ link: BoardLink, visit: UUID) async -> Bool {
-        guard link.valid, case .library(let shelf)? = committedLocation,
-            shelf.visit == visit, BoardCatalog(shelf).available(link),
-            let row = shelf.items.first(where: { $0.id == link.book }),
-            let parked = shelf.positions.first(where: { $0.notebookID == link.book && $0.reachable }),
-            let command = WriterCommand(["op":"openNotebook","book":link.book.uuidString,
-                "page":parked.pageID.uuidString,"visit":visit.uuidString,"folder":row.parentID?.uuidString ?? "",
-                "source":"","revision":""]),
-            await navigate(command) == .selected,
-            case .page(let source)? = committedLocation, source.book == link.book else { return false }
-        if source.pageID != link.page {
-            guard let jump = WriterCommand(["op":"openPage","book":link.book.uuidString,
-                "page":link.page.uuidString,"visit":source.session.uuidString,"folder":"",
-                "source":source.pageID.uuidString,"revision":String(source.revision)]),
-                await navigate(jump) == .selected else {
-                if committedLocation == .page(source) { _ = await routes.returnToLibrary(from:source) }
-                return false
+    extension BoardCatalog {
+        init(_ shelf: SavedShelf) {
+            self.init()
+            guard shelf.isValid else { return }
+            for row in shelf.items {
+                if row.kind == .trashedNotebook { trash.insert(row.id) }
+                guard row.kind == .notebook else { continue }
+                books.append(
+                    Book(
+                        id: row.id, title: row.title, pages: row.pageIDs,
+                        reachable: shelf.positions.contains { $0.notebookID == row.id && $0.reachable }))
             }
         }
-        guard case .page(let result)? = committedLocation else { return false }
-        return result.book == link.book && result.pageID == link.page
     }
-}
+
+    extension WriterNavigation {
+        // Only the advertised parked page may cross the Library boundary.
+        // Revalidate the requested page inside that notebook before selecting it.
+        func follow(_ link: BoardLink, visit: UUID) async -> Bool {
+            guard link.valid, case .library(let shelf)? = committedLocation,
+                shelf.visit == visit, BoardCatalog(shelf).available(link),
+                let row = shelf.items.first(where: { $0.id == link.book }),
+                let parked = shelf.positions.first(where: { $0.notebookID == link.book && $0.reachable }),
+                let command = WriterCommand([
+                    "op": "openNotebook", "book": link.book.uuidString,
+                    "page": parked.pageID.uuidString, "visit": visit.uuidString,
+                    "folder": row.parentID?.uuidString ?? "",
+                    "source": "", "revision": "",
+                ]),
+                await navigate(command) == .selected,
+                case .page(let source)? = committedLocation, source.book == link.book
+            else { return false }
+            if source.pageID != link.page {
+                guard
+                    let jump = WriterCommand([
+                        "op": "openPage", "book": link.book.uuidString,
+                        "page": link.page.uuidString, "visit": source.session.uuidString, "folder": "",
+                        "source": source.pageID.uuidString, "revision": String(source.revision),
+                    ]),
+                    await navigate(jump) == .selected
+                else {
+                    if committedLocation == .page(source) { _ = await routes.returnToLibrary(from: source) }
+                    return false
+                }
+            }
+            guard case .page(let result)? = committedLocation else { return false }
+            return result.book == link.book && result.pageID == link.page
+        }
+    }
 #endif
