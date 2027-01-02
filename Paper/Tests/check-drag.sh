@@ -18,3 +18,8 @@ for mode in ordinary fixed after end; do
             "$build/primary/site" '' "paper-drag-$mode$suffix"
     done
 done
+out="$TMPDIR/readiness"
+mkdir -p "$out/store"
+touch "$out/store/.synthetic-test"
+node Library/Tests/entry.mjs "$build/host/connected" "$build/organization" "$out" \
+    "$build/primary/site" '' paper-lasso-ready
