@@ -4,6 +4,7 @@
   "app": { "id": "com.lukebrevoort.folio", "name": "Folio" },
   "icons": [{ "src": "assets/folio-app-icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }],
   "modules": [
+    { "tag": "folio-board", "hosts": ["ios"] },
     { "tag": "folio-ink", "hosts": ["ios"] },
     { "tag": "folio-thumbnail", "hosts": ["ios"] }
   ],

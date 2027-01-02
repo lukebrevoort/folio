@@ -1,11 +1,12 @@
 import Foundation
+
 #if canImport(CoreGraphics)
-import CoreGraphics
+    import CoreGraphics
 #endif
 #if os(Linux)
-import Glibc
+    import Glibc
 #else
-import Darwin
+    import Darwin
 #endif
 
 /// A board file is its own catalog entry. No notebook catalog or page transaction participates.
@@ -25,18 +26,30 @@ actor BoardStore {
         let url = file(id)
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true,
-              let size = values.fileSize, size <= 16_777_216 else { throw BoardFault.invalid }
+            let size = values.fileSize, size <= 16_777_216
+        else { throw BoardFault.invalid }
         let document = try PropertyListDecoder().decode(BoardDocument.self, from: Data(contentsOf: url))
         try document.validate()
         guard document.id == id else { throw BoardFault.invalid }
         return document
     }
-    func list() throws -> [(id: UUID,title: String)] {
-        let names = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        return try names.filter { $0.pathExtension == "folio-board" }.map {
-            guard let id = UUID(uuidString: $0.deletingPathExtension().lastPathComponent) else { throw BoardFault.invalid }
-            return (id,try load(id).title)
-        }.sorted { ($0.title,$0.id.uuidString) < ($1.title,$1.id.uuidString) }
+    func list() throws -> (entries: [(id: UUID, title: String)], unavailable: Int) {
+        let names = try FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)
+        var entries: [(id: UUID, title: String)] = []
+        var unavailable = 0
+        for url in names where url.pathExtension == "folio-board" {
+            let name = url.deletingPathExtension().lastPathComponent
+            guard let id = UUID(uuidString: name), id.uuidString == name,
+                let board = try? load(id)
+            else {
+                unavailable += 1
+                continue
+            }
+            entries.append((id, board.title))
+        }
+        entries.sort { ($0.title, $0.id.uuidString) < ($1.title, $1.id.uuidString) }
+        return (entries, unavailable)
     }
     func create(title: String) throws -> BoardDocument {
         try write(BoardDocument(title: title), creating: true)

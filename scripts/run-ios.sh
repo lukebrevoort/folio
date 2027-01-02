@@ -39,6 +39,7 @@ else
   stage="$root/.exact/folio-ios"
 fi
 mkdir -p "$stage/modules/apple" "$stage/assets" "$stage/Library"
+cp "$root/Board/"*.swift "$stage/modules/apple/"
 cp "$root/Library/fileNotebook.ts" "$stage/Library/"
 cp "$root/Library/"{NotebookOrganization,FilingVisit}.swift "$stage/modules/apple/"
 cp "$root/"{app.contract,toolbar.contract,saved-library.contract,lasso.contract,app.json,app.ts,lasso.ts} "$stage/"
