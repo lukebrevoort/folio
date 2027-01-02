@@ -157,13 +157,15 @@
         @State private var visible = false
         let close: () -> Void
         @State var input = BoardInput()
+        @State var placement: ObjectPlacement?
+        @State private var objectsOpen = false
         @State private var contact: BoardPrecision.Contact?
         @State private var color = BoardMark.Color.ink
         @State private var saving = false
         @State private var dirty = false
         @State private var retry = false
         @State private var notice = ""
-        @State private var region: CGRect?
+        @State var region: CGRect?
         @State private var export: BoardPNG?
         @State private var exporting = false
         @State private var points: [CGPoint] = []
@@ -264,7 +266,9 @@
                 }
                 .onEnded { value in
                     defer { contact = nil }
-                    guard input.precision.mode == .freehand || contact?.admits(input.precision, camera, size) == true
+                    guard
+                        input.precision.mode == .freehand
+                            || contact?.admits(input.precision, camera, size) == true
                     else {
                         points = []
                         return
@@ -293,7 +297,7 @@
         private func paint(_ context: CGContext, size: CGSize) {
             var view = camera
             var marks = editor.document.marks
-            var box = region
+            var box = placement == nil ? region : nil
             if let pinch = magnification {
                 view.zoom(by: pinch.magnification, at: pinch.startLocation, size: size)
             } else if touching, let start = points.first, let end = points.last {
@@ -302,7 +306,8 @@
                 switch input.tool {
                 case .pan: view.pan(CGPoint(x: end.x - start.x, y: end.y - start.y))
                 case .draw:
-                    if input.precision.mode == .freehand || contact?.admits(input.precision, camera, size) == true,
+                    if input.precision.mode == .freehand
+                        || contact?.admits(input.precision, camera, size) == true,
                         let stroke = draft(points, size)
                     {
                         if input.precision.mode == .adjust,
@@ -315,11 +320,15 @@
                     }
                 case .frame: box = frame(a, b)
                 case .move:
-                    if let id = editor.document.hit(a, tolerance: 9 / camera.scale),
-                        let index = marks.firstIndex(where: { $0.id == id })
-                    {
-                        marks[index] = marks[index].translated(by: CGPoint(x: b.x - a.x, y: b.y - a.y))
-                        box = marks[index].bounds.insetBy(dx: -5 / view.scale, dy: -5 / view.scale)
+                    if let id = editor.document.hit(a, tolerance: 9 / camera.scale) {
+                        var preview = editor
+                        preview.beginMove(id)
+                        preview.previewMove(CGPoint(x: b.x - a.x, y: b.y - a.y))
+                        marks = preview.document.marks
+                        let group = marks.first { $0.id == id }?.group
+                        let moved = marks.filter { $0.id == id || (group != nil && $0.group == group) }
+                        box = moved.reduce(CGRect.null) { $0.union($1.bounds) }.insetBy(
+                            dx: -5 / view.scale, dy: -5 / view.scale)
                     }
                 }
             }
@@ -343,7 +352,7 @@
             context.setStrokeColor(BoardRender.oxide.copy(alpha: 0.55)!)
             for link in editor.document.cards { context.stroke(link.region) }
             BoardRender.draw(marks, in: context, minimum: 1 / view.scale)
-            if input.precision.mode == .adjust {
+            if placement == nil && input.precision.mode == .adjust {
                 context.setLineWidth(2 / view.scale)
                 context.setFillColor(BoardRender.chalk)
                 context.setStrokeColor(BoardRender.oxide)
@@ -365,7 +374,7 @@
         }
 
         private func map(_ size: CGSize) -> some View {
-            let mini = CGSize(width: 108, height: 54)
+            let mini = CGSize(width: size.width < 368 ? 64 : 108, height: 54)
             let viewport = CGRect(
                 origin: camera.world(.zero, size),
                 size: CGSize(width: size.width / camera.scale, height: size.height / camera.scale))
@@ -528,6 +537,17 @@
                     ScrollView(.horizontal, showsIndicators: false) { navigation(size, compact: false) }
                 }
                 Spacer(minLength: 0)
+                Button {
+                    objectsOpen = true
+                } label: {
+                    if size.width >= 640 {
+                        Label("Objects", systemImage: "square.stack.3d.up").padding(.horizontal, 8).frame(
+                            minHeight: 44)
+                    } else {
+                        Image(systemName: "square.stack.3d.up").frame(width: 44, height: 44)
+                    }
+                }.accessibilityLabel("Objects").accessibilityHint("Place an object or save framed ink")
+                    .disabled(saving || dirty)
                 map(size)
             }.padding(.horizontal, 10).disabled(locked || active)
         }
@@ -634,6 +654,28 @@
             }.tint(accent)
         }
 
+        private func placementBar() -> some View {
+            HStack {
+                Button("Cancel") {
+                    placement = nil
+                    notice = ""
+                }.frame(minHeight: 44)
+                Spacer()
+                Text("Drag to position").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Place") {
+                    guard let current = placement, !locked && !saving && !dirty else { return }
+                    do {
+                        try editor.place(current.object, at: current.center)
+                        placement = nil
+                        region = nil
+                        input.tool = .move
+                        persist()
+                    } catch { notice = "Object exceeds Board limits. Move it inward or cancel." }
+                }.buttonStyle(.borderedProminent).frame(minHeight: 44)
+            }.padding(.horizontal, 12).disabled(locked)
+        }
+
         var body: some View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
@@ -674,8 +716,14 @@
                     } label: {
                         Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
                     }.disabled(!editor.canRedo).accessibilityLabel("Redo")
-                }.padding(.horizontal, 12).disabled(locked || active)
-                if input.precision.mode == .freehand { tools.frame(height: 54) } else { guide.frame(height: 54) }
+                }.padding(.horizontal, 12).disabled(locked || active || placement != nil)
+                if placement != nil {
+                    placementBar().frame(height: 54)
+                } else if input.precision.mode == .freehand {
+                    tools.frame(height: 54)
+                } else {
+                    guide.frame(height: 54)
+                }
                 if !notice.isEmpty {
                     HStack {
                         Text(notice).font(.callout)
@@ -692,7 +740,7 @@
                             .contentShape(Rectangle())
                             .gesture(drawing(size))
                             .simultaneousGesture(pinch(size))
-                            .allowsHitTesting(!locked)
+                            .allowsHitTesting(!locked && placement == nil)
                             .onChange(of: touching) {
                                 if !touching {
                                     contact = nil
@@ -701,9 +749,27 @@
                                 }
                             }
                             .onChange(of: magnification != nil) { if !active { pinching = false } }
-                            .overlay { badges(size) }
+                            .overlay {
+                                if let placement {
+                                    PlacementPreview(camera: camera, size: size, placement: placement) {
+                                        next in
+                                        self.placement?.center = next
+                                        notice = ""
+                                    }
+                                } else {
+                                    badges(size)
+                                }
+                            }
+                            .sheet(isPresented: $objectsOpen) {
+                                BoardObjects(store: store, board: editor.document, frame: region) { item in
+                                    guard !locked && !saving && !dirty && !active else { return }
+                                    objectsOpen = false
+                                    notice = ""
+                                    placement = ObjectPlacement(object: item, center: camera.center)
+                                }
+                            }
                             .overlay(alignment: .bottom) {
-                                if input.precision.mode != .freehand {
+                                if placement == nil && input.precision.mode != .freehand {
                                     Group {
                                         if touching, contact?.admits(input.precision, camera, size) == true,
                                             let line = draft(points, size), line.isSegment
@@ -727,20 +793,31 @@
                                 if let access { linkSheet(access, size: size) }
                             }
                             .overlay(alignment: .top) {
-                                if let region, !active {
-                                    HStack {
-                                        Button("Cancel") { self.region = nil }
-                                        if access != nil {
-                                            Button("Link page") { picking = true }.disabled(saving || dirty)
+                                if let region, !active && placement == nil {
+                                    let layout =
+                                        size.width < 490
+                                        ? AnyLayout(VStackLayout(spacing: 2))
+                                        : AnyLayout(HStackLayout(spacing: 16))
+                                    layout {
+                                        HStack(spacing: 16) {
+                                            Button("Cancel") { self.region = nil }.frame(minHeight: 44)
+                                            Button("Objects") { objectsOpen = true }.disabled(saving || dirty)
+                                                .frame(minHeight: 44)
                                         }
-                                        Button("Export PNG") {
-                                            do {
-                                                export = BoardPNG(
-                                                    data: try BoardRender.png(
-                                                        editor.document.marks, region: region))
-                                                exporting = true
-                                            } catch { notice = "Couldn’t render the frame." }
-                                        }.buttonStyle(.borderedProminent)
+                                        HStack(spacing: 16) {
+                                            if access != nil {
+                                                Button("Link page") { picking = true }.disabled(
+                                                    saving || dirty)
+                                            }
+                                            Button("Export PNG") {
+                                                do {
+                                                    export = BoardPNG(
+                                                        data: try BoardRender.png(
+                                                            editor.document.marks, region: region))
+                                                    exporting = true
+                                                } catch { notice = "Couldn’t render the frame." }
+                                            }.buttonStyle(.borderedProminent)
+                                        }.frame(minHeight: 44)
                                     }.padding(8).background(
                                         .regularMaterial, in: RoundedRectangle(cornerRadius: 14)
                                     )
@@ -748,7 +825,7 @@
                                 }
                             }
                         Divider()
-                        controls(size).frame(height: 59)
+                        controls(size).frame(height: 59).disabled(placement != nil)
                     }
                 }
             }

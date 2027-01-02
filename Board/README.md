@@ -83,3 +83,21 @@ Run `bash Board/Tests/precision.sh` for geometry, hit testing, cancellation,
 history and persistence. The existing workspace rendering command now captures
 the standard toolbar, ruler and adjustment at both widths. Physical touch
 arbitration must be checked separately.
+
+## Reusable objects
+
+Frame whole strokes and choose Objects. Duplicate on board starts a one-off preview.
+For reuse, enter a name, save, then choose the tile here or from Objects on another Board.
+Drag to position the dashed preview. Cancel leaves the Board untouched. Place adds one
+independent group and activates Move. Adjust edits individual straight endpoints.
+Undo and Redo apply within the current editing session. Reopening retains placed vectors
+and group identities. Frames exclude page links and refuse partial groups.
+
+The shelf stores immutable UUID-named .folio-object snapshots under folio-boards,
+limited to 256 strokes, 12,000 points and 2 MiB each. No external reference is needed
+to draw or edit a placed copy. Unreadable entries are counted and left in place.
+Placement uses Board format 3 so older readers cannot discard group identity.
+Existing v1 and v2 Boards require no migration to open or save framed ink to the shelf.
+
+Run `bash Board/Tests/objects.sh` for placement, cancellation, grouped editing,
+history, source isolation and a second-process reopen using disposable local data.

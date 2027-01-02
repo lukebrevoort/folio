@@ -61,22 +61,67 @@ actor BoardStore {
     }
     private func write(_ document: BoardDocument, creating: Bool) throws -> BoardDocument {
         try document.validate()
+        return try locked {
+            let target = file(document.id)
+            if creating {
+                guard !FileManager.default.fileExists(atPath: target.path) else { throw BoardFault.stale }
+            } else {
+                guard try load(document.id).revision == document.revision else { throw BoardFault.stale }
+            }
+            guard document.revision < UInt64.max else { throw BoardFault.limit }
+            var next = document
+            next.revision += 1
+            let data = try PropertyListEncoder().encode(next)
+            guard data.count <= 16_777_216 else { throw BoardFault.limit }
+            try data.write(to: target, options: .atomic)
+            return next
+        }
+    }
+
+    private func locked<T>(_ body: () throws -> T) throws -> T {
         let fd = open(directory.appendingPathComponent(".writer").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw BoardFault.busy }
         defer { close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw BoardFault.busy }
-        let target = file(document.id)
-        if creating {
-            guard !FileManager.default.fileExists(atPath: target.path) else { throw BoardFault.stale }
-        } else {
-            guard try load(document.id).revision == document.revision else { throw BoardFault.stale }
+        return try body()
+    }
+
+    func saveObject(_ item: BoardObject) throws {
+        try item.validate()
+        let data = try PropertyListEncoder().encode(item)
+        guard data.count <= 2_097_152 else { throw BoardFault.limit }
+        try locked {
+            let url = directory.appendingPathComponent(item.id.uuidString + ".folio-object")
+            guard !FileManager.default.fileExists(atPath: url.path) else { throw BoardFault.stale }
+            try data.write(to: url, options: .atomic)
         }
-        guard document.revision < UInt64.max else { throw BoardFault.limit }
-        var next = document
-        next.revision += 1
-        let data = try PropertyListEncoder().encode(next)
-        guard data.count <= 16_777_216 else { throw BoardFault.limit }
-        try data.write(to: target, options: .atomic)
-        return next
+    }
+
+    private func readObject(_ url: URL) throws -> BoardObject {
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+            let size = values.fileSize, size <= 2_097_152
+        else { throw BoardFault.invalid }
+        let item = try PropertyListDecoder().decode(BoardObject.self, from: Data(contentsOf: url))
+        guard item.id.uuidString == url.deletingPathExtension().lastPathComponent else {
+            throw BoardFault.invalid
+        }
+        try item.validate()
+        return item
+    }
+
+    func objects() throws -> (items: [BoardObject], unavailable: Int) {
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var items = [BoardObject]()
+        var unavailable = 0
+        for url in urls where url.pathExtension == "folio-object" {
+            guard let item = try? readObject(url) else {
+                unavailable += 1
+                continue
+            }
+            items.append(item)
+        }
+        items.sort { ($0.title, $0.id.uuidString) < ($1.title, $1.id.uuidString) }
+        return (items, unavailable)
     }
 }

@@ -31,11 +31,20 @@ import SwiftUI
             ruler.preview(
                 [CGPoint(x: -126, y: 192), CGPoint(x: 102, y: 134)], color: .teal, scale: 1,
                 marks: linked.document.marks)!)
-        for mode in [BoardPrecision.Mode.freehand, .line, .adjust] {
+        let box = CGRect(x: -140, y: -130, width: 280, height: 260)
+        let item = try BoardObject(capturing: linked.document, in: box, title: "Orbit")
+        for mode in ["freehand", "line", "adjust", "frame", "place"] {
+            let precision: BoardPrecision.Mode =
+                mode == "adjust" ? .adjust : mode == "line" ? .line : .freehand
             for width in [1024, 320] {
                 let content = BoardWorkspace(
                     store: store, editor: linked, camera: doc.camera, access: access, close: {},
-                    input:BoardInput(tool:.draw, precision:BoardPrecision(mode:mode,snap:mode == .adjust))
+                    input: BoardInput(
+                        tool: mode == "frame" ? .frame : .draw,
+                        precision: BoardPrecision(mode: precision, snap: precision == .adjust)),
+                    placement: mode == "place"
+                        ? ObjectPlacement(object: item, center: CGPoint(x: 0, y: -140)) : nil,
+                    region: mode == "frame" ? box : nil
                 )
                 .frame(width: CGFloat(width), height: 768).tint(Color(cgColor: BoardRender.oxide))
                 .environment(
