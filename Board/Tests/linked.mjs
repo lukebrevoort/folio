@@ -28,6 +28,26 @@ export async function exercise(_, {page,get,mounted,shelf,state,inventory,send,o
   const archives=()=>Object.entries(inventory()).filter(([k])=>k.endsWith('.folio-page')).sort();
   const before=archives();
   assert.equal(before.length,4);
+  // Observe the original presses without adding a wait between them. A
+  // selection-induced paper resize can retire previews mid-press and
+  // disable Move before pointerup, suppressing the browser's click.
+  const presses=await page.evaluateHandle(id=>{
+    const samples=[];
+    const observe=event=>{
+      const button=event.target.closest('button');
+      const key=button?.dataset.testid;
+      if(key!==id && key!=='pages-move') return;
+      const move=document.querySelector('[data-testid="pages-move"]');
+      samples.push({key,event:event.type,disabled:button.disabled,
+        top:move.getBoundingClientRect().top,height:document.querySelector('folio-ink').clientHeight});
+    };
+    const events=['pointerdown','pointerup','click'];
+    for(const type of events) document.addEventListener(type,observe,true);
+    return ()=> {
+      for(const type of events) document.removeEventListener(type,observe,true);
+      return samples;
+    };
+  },'open-page-'+third.active);
   await get('pages').click();
   await get('pages-select').click();
   await get('pages-cancel').waitFor();
@@ -37,6 +57,16 @@ export async function exercise(_, {page,get,mounted,shelf,state,inventory,send,o
   await get('open-page-'+second.active).click();
   await get('page-list').waitFor({state:'detached'});
   assert.deepEqual((await mounted()).pages.map(p=>p.id),[first.active,third.active,second.active]);
+  const samples=await presses.evaluate(finish=>finish());
+  await presses.dispose();
+  const [selection,...move]=samples.filter(s=>s.event==='pointerdown' || s.key==='pages-move');
+  assert.equal(selection.key,'open-page-'+third.active);
+  assert.deepEqual(move.map(s=>s.event),['pointerdown','pointerup','click']);
+  for(const press of move) {
+    assert.equal(press.disabled,false);
+    assert.equal(press.top,selection.top,'Move shifted during selection');
+    assert.equal(press.height,selection.height,'Selection resized the writing surface');
+  }
   await shelf();
   await get('library-edit-'+first.book).click();
   await get('library-edit-title').fill('Physics');
