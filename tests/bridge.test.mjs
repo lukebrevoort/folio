@@ -53,7 +53,7 @@ test('native state is observed and unsaved or undo state is preserved', async ()
     later: request => { events.push(request); return state; },
   };
   assert.deepEqual(await call('writingState', ['ios'], native), state);
-  assert.deepEqual(events, ['writing', { op: 'state', eraserModes: true, fitPage: true }]);
+  assert.deepEqual(events, ['writing', { op: 'state', eraserModes: true, fitPage: true, boardLinks: true }]);
 });
 
 test('page-scoped commands and tool changes reach native with only their expected fields', async () => {

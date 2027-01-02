@@ -32,3 +32,33 @@ host and compiled app, passing `node Library/Tests/entry.mjs "$writer" unused "$
 This verifies the real Library boundary and injects the native close event. It does not
 drive UIKit. Check on iPad separately with disposable data including pinch interruption,
 stylus contact, file picker cancel/export, termination after save and notebook return.
+
+## Linked frames
+
+Use Frame → Link page, choose a notebook and page, then tap the card in Pan mode.
+Linked pages also lists overlapping and offscreen cards. Locate fits their Board
+region. Unlink changes only the Board, and Undo restores the reference.
+The writer's Back to board action uses the normal saved Library transition.
+The return is scoped to the current app session. Closing the Board list ends it.
+
+A link records its own UUID, the notebook and page UUIDs, and a positive rectangle
+in Board coordinates. The frame is a Board region pointing to a whole notebook
+page. No notebook thumbnail, title, ordinal, archive or crop is copied.
+At most 128 cards are permitted. A Board first saved with links uses format 2
+so a version 1 reader will refuse to replace unknown data. Existing files stay
+in version 1 until linked. PNG export still includes only ink and paper.
+
+The shelf supplies current titles, order and availability. Missing, trashed or
+unreachable entries have no open action. A jump rechecks the saved Board snapshot,
+Library visit, filing state, and parked-page grant. It opens the advertised
+position under the writer fence, then selects the requested UUID before publishing
+the writer. A refused second hop attempts the normal return to Library. Neither
+refusal nor missing content initiates a creation. Normal navigation can update
+last-open position. Source drawing bytes must remain unchanged.
+
+Run `bash Board/Tests/links.sh` for model and real WriterNavigation tests, including
+a separate-process reopen. For the primary synthetic handoff, compile the normal
+PDF test host with the additional Swift arguments `-D BOARD_ROUTE_TEST Board/BoardModel.swift`
+and run the Library command above with `linked` instead of `boards`. This injects
+a synthetic card at the module boundary. Verify the picker, card activation,
+interrupted ink, link return and file picker separately on iPad.

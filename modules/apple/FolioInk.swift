@@ -13,8 +13,24 @@ final class FolioInkModule: ExactModule {
             OrganizerTile(props: props, events: events) { [weak module] in module?.currentPreviews() }
         }
         #if os(iOS)
-        let boards = ExactNativeFactory(for: FolioInkModule.self) { module, _, events in
-            try BoardInstance(root: module.context.data, events: events)
+        let boards = ExactNativeFactory(for: FolioInkModule.self) { module, props, events in
+            try MainActor.assumeIsolated {
+                guard let visit = props["visitId"].flatMap(UUID.init(uuidString:)),
+                      let owner = module.navigation, case .library(let shelf)? = owner.committedLocation,
+                      shelf.visit == visit else { throw BoardFault.stale }
+                let access = BoardAccess(catalog: BoardCatalog(shelf), failedJump: module.boardFailure) { [weak module] id, link in
+                    guard let module else { return false }
+                    return await module.followBoardLink(id, link, visit: visit)
+                }
+                let resume = props["resumeId"].flatMap(UUID.init(uuidString:))
+                return try BoardInstance(root: module.context.data, events: events, access:access,
+                    resume: resume == module.returnBoard ? resume : nil) { [weak module] in
+                        guard module?.navigation?.committedLocation?.visit == visit else { return }
+                        module?.returnBoard = nil
+                        module?.boardFailure = false
+                        events.submit()
+                    }
+            }
         }
         return ["folio-ink": ink, "folio-thumbnail": preview, "folio-board": boards]
         #else
@@ -30,6 +46,34 @@ final class FolioInkModule: ExactModule {
     @MainActor private var picker: PDFPicker?
     #endif
     @MainActor private var notebook: InkNotebook?
+    @MainActor private var returnBoard: UUID?
+    @MainActor private var boardFailure = false
+
+    #if os(iOS) || BOARD_ROUTE_TEST
+    @MainActor
+    fileprivate func followBoardLink(_ id: UUID, _ link: BoardLink, visit: UUID) async -> Bool {
+        guard let owner = navigation, let source = notebook, filingIdle(owner,source,locks:0),
+              owner.canFile(visit:visit) else { return false }
+        lockInput()
+        return await withCheckedContinuation { result in
+            enqueue { [self] session in
+                defer { unlockInput() }
+                guard (try? session.get()) === source, filingIdle(owner,source,locks:1),
+                      owner.canFile(visit:visit) else { result.resume(returning:false); return }
+                let opened = await owner.follow(link,visit:visit)
+                // A failed second hop may already have committed a notebook switch.
+                // Publish only the settled owner and never claim a fallback is the target.
+                if owner.committedLocation?.visit != visit || owner.routes.needsRecovery {
+                    activate(owner.writer)
+                    returnBoard = id
+                    boardFailure = !opened
+                    changed()
+                }
+                result.resume(returning:opened)
+            }
+        }
+    }
+    #endif
     @MainActor private var navigation: WriterNavigation?
     @MainActor private var tail: Task<Void, Never>?
     @MainActor private var savingPage: UUID?
@@ -711,13 +755,17 @@ final class FolioInkModule: ExactModule {
     #endif
 
     @MainActor
-    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation, eraserModes: Bool, fitPage: Bool) {
+    private func replyState(_ reply: ExactReply, _ navigation: WriterNavigation, eraserModes: Bool, fitPage: Bool, boardLinks: Bool) {
         #if canImport(UIKit) && canImport(PDFKit)
         trayAwaitingRead = nil
         #endif
         surface?.finishToolChangeIfIdle()
         var state = navigation.state(saving: savingPage != nil, mounted: surface?.canvasMounted == true,
                                      strokes: surface?.visibleStrokeCount ?? 0, swipe: surface?.supportsTurns == true)
+        if boardLinks { state["boardReturn"] = returnBoard?.uuidString ?? "" }
+        if boardFailure && !navigation.inLibrary && state["error"] as? String == "" {
+            state["error"] = "Linked page unavailable. Return to the board."
+        }
         if surface?.paperFailed == true && !navigation.inLibrary {
             state["error"] = "The PDF page couldn’t be displayed. Return to Library and reopen it."
         }
@@ -850,13 +898,14 @@ final class FolioInkModule: ExactModule {
         MainActor.assumeIsolated {
             if request["op"] as? String == "state" {
                 let fitPage = request["fitPage"] as? Bool == true
+                let boardLinks = request["boardLinks"] as? Bool == true
                 let eraserModes = request["eraserModes"] as? Bool == true
                 if let navigation {
-                    replyState(reply, navigation, eraserModes: eraserModes, fitPage: fitPage)
+                    replyState(reply, navigation, eraserModes: eraserModes, fitPage: fitPage, boardLinks: boardLinks)
                 } else {
                     enqueue { [self] _ in
                         guard let navigation else { return reply.fail("Folio couldn’t open its local notebook.") }
-                        replyState(reply, navigation, eraserModes: eraserModes, fitPage: fitPage)
+                        replyState(reply, navigation, eraserModes: eraserModes, fitPage: fitPage, boardLinks: boardLinks)
                     }
                 }
                 return
@@ -1078,6 +1127,7 @@ final class FolioInkModule: ExactModule {
                 if result == .reconcile { changed() }
                 throw WritingRefusal("Couldn’t open that saved page.")
             }
+            if op == "openNotebook" { returnBoard = nil; boardFailure = false }
             if navigation.inLibrary {
                 surface?.retire()
                 lasso?.retire()

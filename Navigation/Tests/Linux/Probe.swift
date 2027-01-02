@@ -26,6 +26,15 @@
 
     mutating func run(_ request: [String: Any]) async throws -> [String: Any] {
         switch request["fixture"] as? String {
+        #if BOARD_ROUTE_TEST
+        case "boardJump":
+            guard let board = (request["board"] as? String).flatMap(UUID.init(uuidString:)),
+                  let book = (request["book"] as? String).flatMap(UUID.init(uuidString:)),
+                  let page = (request["page"] as? String).flatMap(UUID.init(uuidString:)),
+                  let visit = (request["visit"] as? String).flatMap(UUID.init(uuidString:)) else { return ["ok":false] }
+            let card = BoardLink(book:book,page:page,region:CGRect(x:-40,y:0,width:90,height:100))
+            return ["ok":await module.followBoardLink(board,card,visit:visit)]
+        #endif
         case "fitContact":
             guard let canvas, let phase = request["phase"] as? String else { return ["ok": false] }
             canvas.isDragging = phase == "pan"

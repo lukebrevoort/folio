@@ -19,9 +19,16 @@ import SwiftUI
             doc.marks.append(BoardMark(points: points, color: [.oxide, .teal, .ink][i]))
         }
         doc.marks.append(BoardMark(points: [.zero], color: .oxide))
+        let book = UUID()
+        let page = UUID()
+        var linked = BoardEditor(document: doc)
+        try linked.attach(
+            BoardLink(book: book, page: page, region: CGRect(x: -141, y: -128, width: 282, height: 256)))
+        let catalog = BoardCatalog(books: [.init(id: book, title: "Physics", pages: [UUID(), page])])
+        let access = BoardAccess(catalog: catalog, jump: { _, _ in false })
         for width in [1024, 320] {
             let content = BoardWorkspace(
-                store: store, editor: BoardEditor(document: doc), camera: doc.camera, close: {}
+                store: store, editor: linked, camera: doc.camera, access: access, close: {}
             )
             .frame(width: CGFloat(width), height: 768).tint(Color(cgColor: BoardRender.oxide)).environment(
                 \.colorScheme, .light)
