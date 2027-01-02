@@ -1,7 +1,7 @@
 import type { NativeModule, Result } from './app.contract.d.ts';
 
 export const unavailableSelection = {
-  ticket: '', count: 0, canPaste: false, left: 0, top: 0, right: 0, bottom: 0,
+  ticket: '', count: 0, canPaste: false, left: 0, top: 0, right: 0, bottom: 0, pasted: false,
 };
 
 export const uuid = (id: string) => typeof id === 'string' &&

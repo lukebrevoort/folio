@@ -49,11 +49,12 @@ final class InkLasso<Archive: LassoArchive> {
         let count: Int
         let bounds: CGRect
         let canPaste: Bool
+        let pasted: Bool
 
-        static var unavailable: Frame { Frame(ticket: "", count: 0, bounds: .zero, canPaste: false) }
+        static var unavailable: Frame { Frame(ticket: "", count: 0, bounds: .zero, canPaste: false, pasted: false) }
 
         var reply: [String: Any] {
-            ["ticket": ticket, "count": count, "canPaste": canPaste,
+            ["ticket": ticket, "count": count, "canPaste": canPaste, "pasted": pasted,
              "left": Double(bounds.minX), "top": Double(bounds.minY),
              "right": Double(bounds.maxX), "bottom": Double(bounds.maxY)]
         }
@@ -77,6 +78,7 @@ final class InkLasso<Archive: LassoArchive> {
     private var box = CGRect.null
     private var clipboard = [Archive.Stroke]()
     private var saving = false
+    private var pasted = false
 
     init(notebook: InkNotebook) { owner = notebook }
 
@@ -87,6 +89,7 @@ final class InkLasso<Archive: LassoArchive> {
         target = nil
         indices = []
         box = .null
+        pasted = false
     }
 
     private func current(_ book: InkNotebook, _ canvas: AnyObject, _ viewport: LassoViewport) -> Bool {
@@ -111,7 +114,7 @@ final class InkLasso<Archive: LassoArchive> {
         guard let t = target else { return nil }
         return Frame(ticket: t.ticket, count: indices.count,
                      bounds: indices.isEmpty ? .zero : viewport.screen(box).insetBy(dx: -8, dy: -8),
-                     canPaste: !clipboard.isEmpty)
+                     canPaste: !clipboard.isEmpty, pasted: pasted)
     }
 
     // A read-only projection of the current selection. Never rotate a ticket,
@@ -167,6 +170,7 @@ final class InkLasso<Archive: LassoArchive> {
         guard !saving, let t = target, t.ticket == ticket, page == t.page,
               current(book, canvas, viewport) else { throw LassoError.stale }
         target?.ticket = UUID().uuidString
+        pasted = false
         if action == .cancel { setSelection([], in: []); return }
         var strokes = try Archive.read(t.archive)
         try Self.validate(strokes)
@@ -210,7 +214,7 @@ final class InkLasso<Archive: LassoArchive> {
             for i in indices { strokes[i] = try Self.moved(strokes[i], delta, viewport) }
         case .paste:
             guard path.isEmpty, !clipboard.isEmpty else { throw LassoError.unavailable }
-            let delta = try pasteOffset(viewport)
+            let delta = try pasteOffset(viewport, strokes)
             let start = strokes.count
             strokes += try clipboard.map { try Self.moved($0, delta, viewport) }
             selection = Array(start..<strokes.count)
@@ -239,6 +243,7 @@ final class InkLasso<Archive: LassoArchive> {
               book.active == page, book.paperSession == t.visit else { retire(); return }
         target = Target(page: page, visit: t.visit, revision: p.revision, archive: bytes, viewport: viewport)
         setSelection(selection, in: decoded)
+        pasted = action == .paste
     }
 
     private func setSelection(_ selected: [Int], in strokes: [Archive.Stroke]) {
@@ -246,7 +251,7 @@ final class InkLasso<Archive: LassoArchive> {
         box = selected.reduce(.null) { $0.union(Archive.bounds(strokes[$1])) }
     }
 
-    private func pasteOffset(_ viewport: LassoViewport) throws -> CGSize {
+    private func pasteOffset(_ viewport: LassoViewport, _ strokes: [Archive.Stroke]) throws -> CGSize {
         let source = clipboard.reduce(CGRect.null) { $0.union(Archive.bounds($1)) }
         let anchor = box.isNull ? source : box
         let screen = viewport.screen(source)
@@ -260,7 +265,28 @@ final class InkLasso<Archive: LassoArchive> {
         }
         let x = place(start.minX, viewport.size.width - screen.width)
         let y = place(start.minY, viewport.size.height - screen.height)
-        return CGSize(width: (x - screen.minX) / viewport.scale, height: (y - screen.minY) / viewport.scale)
+        let usual = CGSize(width: (x - screen.minX) / viewport.scale, height: (y - screen.minY) / viewport.scale)
+
+        // Prefer the familiar diagonal. Only step past the selection if the
+        // diagonal would obscure most of two strokes' rendered bounds. Bound
+        // pair comparisons for large drawings, and never search the page.
+        guard !indices.isEmpty, indices.count <= 4096 / clipboard.count else { return usual }
+        let nextY = y >= start.minY ? start.maxY + 12 : start.minY - screen.height - 12
+        let candidate = CGRect(origin: CGPoint(x: x, y: nextY), size: screen.size)
+        guard abs(nextY - start.minY) <= 60,
+              CGRect(origin: .zero, size: viewport.size).contains(candidate) else { return usual }
+        let selected = indices.map { Archive.bounds(strokes[$0]) }
+        let collision = clipboard.contains { stroke in
+            let placed = Archive.bounds(stroke).offsetBy(dx: usual.width, dy: usual.height)
+            return selected.contains { prior in
+                let overlap = placed.intersection(prior)
+                return !overlap.isNull && overlap.width * overlap.height * 2 >
+                    max(placed.width * placed.height, prior.width * prior.height)
+            }
+        }
+        guard collision, !strokes.contains(where: { viewport.screen(Archive.bounds($0)).intersects(candidate) })
+        else { return usual }
+        return CGSize(width: usual.width, height: (nextY - screen.minY) / viewport.scale)
     }
 
     // A canvas save bypasses the Lasso round trip. Decode masked ink before

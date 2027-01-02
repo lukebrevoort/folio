@@ -39,7 +39,7 @@ fn field(j: &Json, name: &str) -> Value {
     }
     match name {
         "paperArea" => record(&j[name], "left top width height"),
-        "selection" => record(&j[name], "ticket count canPaste left top right bottom"),
+        "selection" => record(&j[name], "ticket count canPaste left top right bottom pasted"),
         "shelf" => record(&j[name], "visit items positions recent recoveryBook"),
         "tool" => record(&j[name], "color width custom recents"),
         "pages" | "positions" | "items" => {
