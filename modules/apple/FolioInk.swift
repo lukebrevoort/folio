@@ -876,11 +876,14 @@ final class FolioInkModule: ExactModule {
         navigation.routes.interrupt()
         lassoBusy = true
         enqueue { [self] session in
+            var committed = false
             defer {
                 if let ticket { owner.endDrag(matching: ticket) }
                 lassoBusy = false
                 surface?.updateInput()
-                changed()
+                // The Exact operation refreshes writing on completion. Avoid a
+                // second round trip that would retire a newly drawn handle.
+                if !committed { changed() }
             }
             guard !closed, (try? session.get()) === book, surface === owner, navigation.accepts(command),
                   let live = owner.lassoTarget, live.canvas === start.canvas,
@@ -891,8 +894,9 @@ final class FolioInkModule: ExactModule {
             do {
                 try await lasso.handle(payload, in: book, canvas: live.canvas, viewport: live.viewport) { edit, bytes in
                     try owner.renderLasso(bytes, edit: edit, on: live.canvas)
-                    try await self.persist(edit, in: book)
+                    try await self.persist(edit, in: book, operationRefresh: true)
                 }
+                committed = true
                 reply.send(["ok": true, "error": ""])
             } catch is LassoError {
                 reply.send(refused)
@@ -1152,8 +1156,14 @@ final class FolioInkModule: ExactModule {
             guard let edit, let page = notebook.pages.snapshot(for: pageID) else {
                 throw WritingRefusal("The drawing changed. Try again.")
             }
-            surface?.replaceDrawing(try decodeDrawing(page.archive), pageID: pageID)
-            try await persist(edit, in: notebook)
+            let drawing = try decodeDrawing(page.archive)
+            let selecting = surface?.usingLasso == true
+            // The two halves of this synchronous replacement share the
+            // operation's final refresh. Never suppress a later layout callback.
+            replacingLasso = selecting
+            surface?.replaceDrawing(drawing, pageID: pageID)
+            replacingLasso = false
+            try await persist(edit, in: notebook, operationRefresh: selecting)
             guard let saved = notebook.pages.snapshot(for: pageID), saved.latest == edit, !saved.pending else {
                 throw WritingRefusal("The drawing changed. Try again.")
             }
@@ -1270,14 +1280,14 @@ final class FolioInkModule: ExactModule {
     }
 
     @MainActor
-    private func persist(_ edit: InkPages.Edit, in notebook: InkNotebook) async throws {
-        try await saving(edit.pageID, autosave: true) {
+    private func persist(_ edit: InkPages.Edit, in notebook: InkNotebook, operationRefresh: Bool = false) async throws {
+        try await saving(edit.pageID, autosave: true, operationRefresh: operationRefresh) {
             guard try await notebook.pages.persist(edit) else { throw WritingRefusal("That edit was superseded.") }
         }
     }
 
     @MainActor
-    private func saving(_ pageID: UUID, autosave: Bool = false, _ write: () async throws -> Void) async throws {
+    private func saving(_ pageID: UUID, autosave: Bool = false, operationRefresh: Bool = false, _ write: () async throws -> Void) async throws {
         savingPage = pageID
         // Keep the admission fence synchronous. A short autosave publishes only
         // its result, so the toolbar need not dim and flash Saving on each lift.
@@ -1292,16 +1302,21 @@ final class FolioInkModule: ExactModule {
             notice = nil
             changed()
         }
+        var saved = false
         defer {
             notice?.cancel()
             savingPage = nil
-            changed()
+            if !operationRefresh || !saved { changed() }
         }
         try await write()
+        saved = true
     }
+
+    @MainActor private var replacingLasso = false
 
     @MainActor
     fileprivate func canvasChanged() {
+        guard !replacingLasso else { return }
         DispatchQueue.main.async { [weak self] in self?.changed() }
     }
 
@@ -2186,6 +2201,8 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         if toolNeedsUpdate && bounds.contains(point) { finishToolChangeIfIdle() }
         return super.hitTest(point, with: event)
     }
+
+    var usingLasso: Bool { style["inkTool"] == "lasso" }
 
     private var lassoViewport: LassoViewport? {
         guard !retired, canvasMounted, allowsTransition, !toolNeedsUpdate, style["inkTool"] == "lasso",

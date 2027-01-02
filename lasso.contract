@@ -122,7 +122,9 @@ component WriterLasso
           polyline points=path stroke=oxide() stroke-linecap="round" stroke-linejoin="round" stroke-width=2.5 stroke-dasharray="6 4" fill="#96402410"
       if selected and not blocked and not tracing
         text (selection.pasted and not drag ? `Pasted · ${selection.count} selected` : `${selection.count} selected`) role="status" testId="lasso-count" position="absolute" left=12 top=12 color=oxide() font-weight=600 font-size=14
-      view position="absolute" left=0 top=0 width="100%" height="100%" aria-label="Trace to select, drag ink to move, or drag a corner to resize" testId="lasso-input" touch-action="none" cursor=(drag ? "grabbing" : "crosshair") pointerdown=begin pointermove=track pointerup=finish pointercancel=interrupted
+      if blocked
+        text "Lasso paused" role="status" testId="lasso-paused" position="absolute" left=12 top=12 color=oxide() font-weight=600 font-size=14
+      view position="absolute" left=0 top=0 width="100%" height="100%" aria-disabled=blocked aria-label="Trace to select, drag ink to move, or drag a corner to resize" testId="lasso-input" touch-action="none" cursor=(blocked ? "wait" : drag ? "grabbing" : "crosshair") pointerdown=begin pointermove=track pointerup=finish pointercancel=interrupted
 
 // Render in the writer's existing toolbar slot while Lasso is active. Use
 // WriterKey's down/up ownership check for clicks and keyboard activation.
