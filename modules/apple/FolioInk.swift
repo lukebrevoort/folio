@@ -18,7 +18,7 @@ final class FolioInkModule: ExactModule {
                 guard let visit = props["visitId"].flatMap(UUID.init(uuidString:)),
                       let owner = module.navigation, case .library(let shelf)? = owner.committedLocation,
                       shelf.visit == visit else { throw BoardFault.stale }
-                let access = BoardAccess(catalog: BoardCatalog(shelf)) { [weak module] id, link in
+                let access = BoardAccess(catalog: BoardCatalog(shelf), failedJump: module.boardFailure) { [weak module] id, link in
                     guard let module else { return false }
                     return await module.followBoardLink(id, link, visit: visit)
                 }
