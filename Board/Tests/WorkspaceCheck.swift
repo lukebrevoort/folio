@@ -51,28 +51,30 @@ import SwiftUI
             Array(target.document.marks.dropFirst(doc.marks.count)).map(\.points)
                 == item.preview(at: visible).map(\.points))
         print("PASS resize 1024 to 320, drag refusal, preview equals committed vectors")
-        for mode in ["freehand", "line", "adjust", "frame", "place"] {
+        for mode in ["freehand", "line", "adjust", "frame", "place", "erase"] {
             let precision: BoardPrecision.Mode =
                 mode == "adjust" ? .adjust : mode == "line" ? .line : .freehand
-            for width in [1024, 320] {
+            for width in [1024, 320, 390, 760] {
                 let content = BoardWorkspace(
                     store: store, editor: linked, camera: doc.camera, access: access, close: {},
                     selected: mode == "frame" ? Set(doc.marks.map(\.id)) : [],
                     input: BoardInput(
-                        tool: mode == "frame" ? .lasso : .draw,
+                        tool: mode == "frame" ? .lasso : mode == "erase" ? .erase : .draw,
                         precision: BoardPrecision(mode: precision, snap: precision == .adjust)),
                     placement: mode == "place"
                         ? ObjectPlacement(object: item, center: CGPoint(x: 0, y: -140)) : nil,
                     region: mode == "frame" ? box : nil
                 )
                 .frame(width: CGFloat(width), height: 768).tint(Color(cgColor: BoardRender.oxide))
-                .environment(
-                    \.colorScheme, .light)
-                guard let cg = ImageRenderer(content: content).cgImage else { fatalError("render") }
-                let image = NSBitmapImageRep(cgImage: cg)
-                precondition(cg.width == width && cg.height == 768)
-                let data = image.representation(using: .png, properties: [:])!
-                try data.write(to: root.appendingPathComponent("board-\(mode)-\(width).png"))
+                for scheme in [ColorScheme.light, .dark] {
+                    let themed = content.environment(\.colorScheme, scheme)
+                    guard let cg = ImageRenderer(content: themed).cgImage else { fatalError("render") }
+                    let image = NSBitmapImageRep(cgImage: cg)
+                    precondition(cg.width == width && cg.height == 768)
+                    let data = image.representation(using: .png, properties: [:])!
+                    let suffix = scheme == .dark ? "-dark" : ""
+                    try data.write(to: root.appendingPathComponent("board-\(mode)-\(width)\(suffix).png"))
+                }
             }
         }
     }

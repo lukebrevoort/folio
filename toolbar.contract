@@ -177,9 +177,9 @@ fn rule(): string = "light-dark(#D9D2C6, #625A51)"
 fn labelSize(): string = "min(0.9375rem, 18px)"
 fn showToolNames(available: number): bool = available >= 456
 fn showToolIcons(available: number): bool = not showToolNames(available) or available >= 672
-fn showWidthLabel(available: number): bool = available >= 816
-fn showColorLabel(available: number): bool = available >= 752
-fn showWidthValue(available: number): bool = available >= 360
+fn showWidthLabel(available: number): bool = available >= 920
+fn showColorLabel(available: number): bool = available >= 848
+fn showWidthValue(available: number): bool = available >= 760
 fn colorKeyWidth(available: number): number = showColorLabel(available) ? 120 : 50
 fn sizeKeyWidth(available: number): number = showWidthLabel(available) ? 184 : showWidthValue(available) ? 124 : 50
 
@@ -279,15 +279,15 @@ component WriterControl
   resource size = exactViewport() as shape WriterSize
   derive toolKey = name == "pen" or name == "eraser" or name == "lasso"
   derive actionLabel = name == "lasso-cut" ? "Cut" : name == "lasso-copy" ? "Copy" : name == "lasso-paste" ? "Paste" : ""
-  derive showAction = actionLabel != "" and size.width >= 600
+  derive showAction = actionLabel != "" and size.width >= 760
   derive textWidth = name == "pen" ? 58 : name == "eraser" ? 80 : 72
   derive toolWidth = showToolNames(size.width) ? (textWidth + (showToolIcons(size.width) ? 28 : 0)) : (size.width < 375 ? 44 : 48)
-  derive doneWidth = size.width < 360 ? 44 : size.width < 600 ? 52 : 64
+  derive doneWidth = size.width < 360 ? 44 : size.width < 760 ? 52 : 64
   derive swatch = name.startsWith("pen-hue-") or name.startsWith("pen-recent-") or name.startsWith("pen-older-")
   derive useColor = name == "pen-use-color"
   derive favorite = name == "pen-add-favorite"
   derive modeKey = name == "eraser-stroke" or name == "eraser-pixel"
-  derive framed = active and (toolKey or modeKey or expanded)
+  derive framed = active and (toolKey or modeKey or name == "ruler" or expanded)
 
   action start(e: PointerEvent)
     // A primary mouse button cannot go down twice without a release. Recover
@@ -412,10 +412,10 @@ component WriterPalette
 
   derive blocked = disabled or scope == "" or visit == ""
   resource viewport = exactViewport() as shape WriterSize
-  derive compact = viewport.width < 600
+  derive compact = viewport.width < 760
   // Reserve the same space for both sets of controls. Compact fits three
   // 44pt actions, two 4pt gaps and Done. Wide includes three quick inks.
-  derive controlsWidth = compact ? (viewport.width < 360 ? 184 : 196) : 3 * 44 + 5 * 4 + 1 + colorKeyWidth(viewport.width) + sizeKeyWidth(viewport.width)
+  derive controlsWidth = compact ? (viewport.width < 360 ? 184 : 196) : 4 * 44 + 6 * 4 + 1 + colorKeyWidth(viewport.width) + sizeKeyWidth(viewport.width)
   derive penActive = not erasing and not selecting
   derive eraserActive = erasing and not selecting
   derive quick = ["#23272c", "#1e52ad", "#ad3946"]
@@ -562,9 +562,18 @@ component WriterPalette
       else
         dismissColors()
 
-  action guide(ticket: string)
-    if not blocked and mounted and not selecting and ticket == scope and visit == dialogVisit and widthsOpen
-      dismissWidth()
+  // Surface the ruler next to the other writing tools, not in stroke style.
+  // A stale or locked contact is still refused by the scoped writer.
+  action guide(ticket: string, keyboard: bool)
+    if not blocked and mounted and penActive and ticket == scope
+      if colorsOpen
+        dismissColors()
+      if widthsOpen
+        dismissWidth()
+      if keyboard
+        toolFocus = "ruler"
+        toolVisit = visit
+        focus("writer-palette", preventScroll=true)
       toggleRuler(ticket)
 
   action switchNib(next: string, ticket: string)
@@ -751,6 +760,9 @@ component WriterPalette
                   if showWidthValue(viewport.width)
                     text `${tipPoints(nib, width).toFixed(2)} pt` font-size=labelSize() font-weight=600 font-variant-numeric="tabular-nums" direction="ltr" color=lettering()
                   WriterChevron()
+            WriterControl(quiet=quiet, scope=scope, name="ruler", label="Ruler", disabled=(blocked or not mounted), selected=some(ruler), menu="", expanded=false, choose=guide)
+              svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
+                path d="M2 15L15 2L22 9L9 22ZM6 11L9 14M9 8L11 10M12 5L15 8" fill="none" stroke=(ruler ? oxide() : lettering()) stroke-width=1.8 stroke-linejoin="round"
 
       column popover="auto" id="pen-palette" animation="revealTools 115ms ease-out" testId="pen-palette" toggle=colorToggle key=escape role="dialog" aria-label="Pen colors"
         width="18.75rem" max-width="calc(100vw - 16px)" max-height="calc(100vh - 16px)" overflow-y="auto" box-sizing="border-box" padding=12 gap=6
@@ -793,11 +805,6 @@ component WriterPalette
         row align-items="center" justify-content="space-between" flex-shrink=0
           text "Pen & width" font-size="1rem" font-weight=600
           button "Done" id="pen-width-close" testId="pen-width-close" press=dismissWidth blur=cancelFocus class=WriterMenuAction color=oxide() background-color=sand() font-size=labelSize()
-        WriterKey(quiet=false, scope=scope, name="ruler", label="Ruler", disabled=(blocked or not mounted), selected=some(ruler), menu="", expanded=false, choose=guide)
-          row align-items="center" gap=8
-            svg viewBox="0 0 24 24" width=24 height=24 aria-hidden=true
-              path d="M2 15L15 2L22 9L9 22ZM6 11L9 14M9 8L11 10M12 5L15 8" fill="none" stroke=oxide() stroke-width=1.8
-            text (ruler ? "Ruler on" : "Ruler off") color=oxide() font-weight=600
         text "Pressure varies with a compatible Apple Pencil." font-size=13 color=caption()
         row role="group" aria-label="Ink type" justify-content="space-between" flex-shrink=0 gap=4
           for tip in ["pen", "pencil", "marker"] key=`${menuKey}/${tip}`
