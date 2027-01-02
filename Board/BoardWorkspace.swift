@@ -201,6 +201,7 @@
         @State private var erasing = Set<UUID>()
         @State private var choosingWidth = false
         @State private var choosingColor = false
+        @Environment(\.colorScheme) private var colorScheme
         @State private var saving = false
         @State private var dirty = false
         @State private var retry = false
@@ -214,6 +215,21 @@
         @GestureState private var magnification: MagnifyGesture.Value?
         private var locked: Bool { retry || exporting || jumping }
         private var active: Bool { touching || magnification != nil }
+
+        // Match the notebook WriterPalette's chalk, raised paper, ink,
+        // selected fill, oxide and hairline in both appearances.
+        private func chromeColor(_ light: UInt32, _ dark: UInt32) -> Color {
+            let rgb = colorScheme == .dark ? dark : light
+            return Color(red: Double((rgb >> 16) & 255) / 255,
+                         green: Double((rgb >> 8) & 255) / 255,
+                         blue: Double(rgb & 255) / 255)
+        }
+        private var chromePaper: Color { chromeColor(0xf8f5ed, 0x211f1c) }
+        private var chromeRaised: Color { chromeColor(0xfffefa, 0x302d29) }
+        private var chromeInk: Color { chromeColor(0x292722, 0xfaf6ed) }
+        private var chromeAccent: Color { chromeColor(0x913b26, 0xffb499) }
+        private var chromeSelected: Color { chromeColor(0xeee6d7, 0x3d352c) }
+        private var chromeRule: Color { chromeColor(0xd9d2c6, 0x625a51) }
 
         private func persist() {
             dirty = true
@@ -504,7 +520,7 @@
                 }.accessibilityLabel("Board overview")
         }
 
-        private func toolButton(_ tool: Tool, icon: String, compact: Bool, nib: BoardMark.Nib? = nil) -> some View {
+        private func toolButton(_ tool: Tool, icon: String, compact: Bool, nib: BoardMark.Nib? = nil, width: CGFloat? = nil, icons: Bool = true) -> some View {
             let title = nib?.rawValue.capitalized ?? tool.rawValue
             let current = input.tool == tool && (nib == nil || style.nib == nib)
             return Button {
@@ -514,11 +530,16 @@
                 notice = ""
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: icon)
-                    if !compact { Text(title).fixedSize() }
-                }.padding(.horizontal, compact ? 0 : 8).frame(minWidth: 44, minHeight: 44)
-                    .foregroundStyle(current ? Color.white : Color.primary)
-                    .background(current ? accent : .clear, in: RoundedRectangle(cornerRadius: 12))
+                    if icons { Image(systemName: icon).font(.system(size: width == nil ? 15 : 22)) }
+                    if !compact { Text(title).font(.system(size: 16, weight: .semibold)).fixedSize() }
+                }.padding(.horizontal, width == nil && !compact ? 8 : 0).frame(width: width, height: 44)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(current ? chromeAccent : chromeInk)
+                    .background(current ? chromeSelected : .clear, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(current ? chromeAccent : .clear, lineWidth: 2)
+                    }
             }.accessibilityLabel(title).accessibilityAddTraits(current ? .isSelected : [])
         }
 
@@ -530,6 +551,22 @@
 
         private var widths: some View {
             VStack(spacing: 10) {
+                Text("Pen & width").font(.headline)
+                HStack(spacing: 6) {
+                    ForEach(BoardMark.Nib.allCases, id: \.self) { nib in
+                        Button {
+                            style.nib = nib
+                            input.tool = .draw
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: nib == .pen ? "pencil.tip" : nib == .pencil ? "pencil" : "highlighter")
+                                Text(nib.rawValue.capitalized).font(.caption.weight(.semibold))
+                            }.frame(minWidth: 64, minHeight: 54)
+                                .foregroundStyle(style.nib == nib ? chromeAccent : chromeInk)
+                                .background(style.nib == nib ? chromeSelected : chromeRaised, in: RoundedRectangle(cornerRadius: 10))
+                        }.accessibilityAddTraits(style.nib == nib ? .isSelected : [])
+                    }
+                }
                 Text(String(format: "%.2f pt", Double(style.width))).monospacedDigit()
                 HStack {
                     Button("Fine") { style.size = 2.1 }.frame(minHeight: 44)
@@ -543,50 +580,128 @@
             }.padding().frame(width: 260)
         }
 
-        private func strip(compact: Bool) -> some View {
-            HStack(spacing: compact ? 0 : 6) {
-                toolButton(.draw, icon: "pencil.tip", compact: compact, nib: .pen)
-                toolButton(.draw, icon: "pencil", compact: compact, nib: .pencil)
-                toolButton(.draw, icon: "highlighter", compact: compact, nib: .marker)
-                toolButton(.erase, icon: "eraser", compact: compact)
-                toolButton(.lasso, icon: "lasso", compact: compact)
-                Button { choosingColor = true } label: {
-                    Circle().fill(Color(cgColor: BoardRender.tone(.init(rgb: style.rgb))))
-                        .frame(width: 22, height: 22).frame(width: 44, height: 44)
-                }.accessibilityLabel("Color palette")
-                    .accessibilityValue(colors.first { $0.rgb == style.rgb }?.name ?? "Ink")
-                    .popover(isPresented: $choosingColor) {
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 4)) {
-                            ForEach(colors, id: \.rgb) { tone in
+        // Mirror the notebook's responsive palette dimensions. A tool's slot
+        // remains fixed when another tool changes the contextual actions.
+        private func strip(available: CGFloat) -> some View {
+            let names = available >= 456
+            let icons = !names || available >= 672
+            let compact = available < 760
+            let colorLabel = available >= 848
+            let styleLabel = available >= 920
+            let widthValue = available >= 760
+            let colorWidth: CGFloat = colorLabel ? 120 : 50
+            let styleWidth: CGFloat = styleLabel ? 184 : widthValue ? 124 : 50
+            let rightWidth: CGFloat = compact ? (available < 360 ? 184 : 196)
+                : 4 * 44 + 6 * 4 + 1 + colorWidth + styleWidth
+            let gap: CGFloat = min(4, max(0, available * 0.1 - 32))
+            func buttonWidth(_ text: CGFloat) -> CGFloat {
+                names ? text + (icons ? 28 : 0) : (available < 375 ? 44 : 48)
+            }
+            return HStack(spacing: gap) {
+                toolButton(.draw, icon: style.nib == .pen ? "pencil.tip" : style.nib == .pencil ? "pencil" : "highlighter",
+                           compact: !names, nib: style.nib, width: buttonWidth(58), icons: icons)
+                toolButton(.erase, icon: "eraser", compact: !names, width: buttonWidth(80), icons: icons)
+                toolButton(.lasso, icon: "lasso", compact: !names, width: buttonWidth(72), icons: icons)
+                Rectangle().fill(chromeRule).frame(width: 1, height: 24)
+                HStack(spacing: 4) {
+                    if input.tool == .lasso {
+                        Button("Done") {
+                            clearSelection()
+                            input.tool = .draw
+                        }.font(.callout.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
+                            .foregroundStyle(chromeAccent)
+                    } else if input.tool == .erase {
+                        Text("Stroke").font(.callout.weight(.semibold)).frame(minWidth: 88, minHeight: 44)
+                            .foregroundStyle(chromeAccent).accessibilityLabel("Stroke eraser")
+                    } else {
+                        if !compact {
+                            ForEach(Array(colors.prefix(3)), id: \.rgb) { tone in
                                 Button {
                                     style.rgb = tone.rgb
                                     input.tool = .draw
                                     clearSelection()
-                                    choosingColor = false
                                 } label: {
                                     Circle().fill(Color(cgColor: BoardRender.tone(.init(rgb: tone.rgb))))
-                                        .frame(width: 26, height: 26)
+                                        .frame(width: 18, height: 18)
+                                        .padding(4)
                                         .overlay {
-                                            if style.rgb == tone.rgb {
-                                                Image(systemName: "checkmark").foregroundStyle(.white)
-                                            }
-                                        }.frame(width: 44, height: 44)
+                                            Circle().strokeBorder(style.rgb == tone.rgb ? chromeAccent : .clear, lineWidth: 2)
+                                        }
+                                        .frame(width: 44, height: 44)
                                 }.accessibilityLabel(tone.name + " ink")
                                     .accessibilityAddTraits(style.rgb == tone.rgb ? .isSelected : [])
                             }
-                        }.padding().frame(width: 240)
+                        }
+                        Button { choosingColor = true } label: {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color(cgColor: BoardRender.tone(.init(rgb: style.rgb))))
+                                    .frame(width: 20, height: 20)
+                                if colorLabel { Text("Color").font(.callout.weight(.semibold)) }
+                                Image(systemName: "chevron.down").font(.system(size: 10))
+                            }.frame(width: colorWidth, height: 44)
+                        }.accessibilityLabel("Color palette")
+                            .accessibilityValue(colors.first { $0.rgb == style.rgb }?.name ?? "Ink")
+                            .popover(isPresented: $choosingColor) {
+                                LazyVGrid(columns: Array(repeating: GridItem(.fixed(44)), count: 4)) {
+                                    ForEach(colors, id: \.rgb) { tone in
+                                        Button {
+                                            style.rgb = tone.rgb
+                                            input.tool = .draw
+                                            clearSelection()
+                                            choosingColor = false
+                                        } label: {
+                                            Circle().fill(Color(cgColor: BoardRender.tone(.init(rgb: tone.rgb))))
+                                                .frame(width: 26, height: 26)
+                                                .overlay {
+                                                    if style.rgb == tone.rgb {
+                                                        Image(systemName: "checkmark").foregroundStyle(.white)
+                                                    }
+                                                }.frame(width: 44, height: 44)
+                                        }.accessibilityLabel(tone.name + " ink")
+                                            .accessibilityAddTraits(style.rgb == tone.rgb ? .isSelected : [])
+                                    }
+                                }.padding().frame(width: 240)
+                            }
+                        Rectangle().fill(chromeRule).frame(width: 1, height: 24)
+                        Button {
+                            input.tool = .draw
+                            clearSelection()
+                            choosingWidth = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                if styleLabel { Text("Style").font(.callout.weight(.semibold)) }
+                                Capsule().fill(chromeInk).frame(width: 20, height: style.width)
+                                if widthValue {
+                                    Text(String(format: "%.2f pt", Double(style.width))).font(.callout.weight(.semibold))
+                                        .monospacedDigit()
+                                }
+                                Image(systemName: "chevron.down").font(.system(size: 10))
+                            }.frame(width: styleWidth, height: 44)
+                        }.accessibilityLabel("Width settings")
+                            .accessibilityValue(String(format: "%.2f points", Double(style.width)))
+                            .popover(isPresented: $choosingWidth) { widths }
+                        Button {
+                            choosePrecision(input.precision.mode == .freehand ? .line : .freehand)
+                        } label: {
+                            Image(systemName: "ruler").font(.system(size: 22)).rotationEffect(.degrees(-45)).frame(width: 44, height: 44)
+                                .foregroundStyle(input.precision.mode == .freehand ? chromeInk : chromeAccent)
+                                .background(input.precision.mode == .freehand ? .clear : chromeSelected,
+                                            in: RoundedRectangle(cornerRadius: 10))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(input.precision.mode == .freehand ? .clear : chromeAccent, lineWidth: 2)
+                                }
+                        }.accessibilityLabel("Ruler")
+                            .accessibilityAddTraits(input.precision.mode == .freehand ? [] : .isSelected)
+                            .accessibilityHint("Draw straight lines or adjust their endpoints")
                     }
-                Button {
-                    input.tool = .draw
-                    clearSelection()
-                    choosingWidth = true
-                } label: {
-                    Capsule().fill(Color.primary).frame(width: 22, height: style.width)
-                        .frame(width: 44, height: 44)
-                }.accessibilityLabel("Width settings")
-                    .accessibilityValue(String(format: "%.2f points", Double(style.width)))
-                    .popover(isPresented: $choosingWidth) { widths }
-            }.fixedSize(horizontal: true, vertical: false)
+                }.frame(width: rightWidth)
+            }.foregroundStyle(chromeInk)
+                .padding(.horizontal, min(12, max(0, available * 0.1 - 32)))
+                .padding(.vertical, 6)
+                .background(chromeRaised, in: RoundedRectangle(cornerRadius: 16))
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(chromeRule, lineWidth: 1) }
+                .shadow(color: .black.opacity(0.08), radius: 3, x: 0, y: 2)
         }
 
         private func choosePrecision(_ next: BoardPrecision.Mode) {
@@ -633,12 +748,9 @@
         }
 
         private var tools: some View {
-            ViewThatFits(in: .horizontal) {
-                strip(compact: false)
-                HStack(spacing: 0) {
-                    strip(compact: true)
-                }
-                ScrollView(.horizontal, showsIndicators: true) { strip(compact: true) }
+            GeometryReader { proxy in
+                strip(available: proxy.size.width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }.disabled(locked || active)
         }
 
@@ -693,7 +805,8 @@
                 }.accessibilityLabel("Objects").accessibilityHint("Place an object or save selected ink")
                     .disabled(saving || dirty)
                 map(size)
-            }.padding(.horizontal, size.width < 368 ? 4 : 10).disabled(locked || active)
+            }.padding(.horizontal, size.width < 368 ? 4 : 10)
+                .foregroundStyle(chromeInk).background(chromePaper).disabled(locked || active)
         }
 
         private func follow(_ link: BoardLink, _ access: BoardAccess) {
@@ -858,22 +971,14 @@
         var body: some View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    Button("‹ Boards", action: close).lineLimit(1).fixedSize().frame(
-                        minWidth: 44, minHeight: 44
-                    ).disabled(saving || dirty)
-                    Text(editor.document.title).font(.system(.headline, design: .serif)).lineLimit(1).padding(
-                        .leading, 8)
-                    Spacer(minLength: 0)
-                    Button {
-                        choosePrecision(input.precision.mode == .freehand ? .line : .freehand)
-                    } label: {
-                        ViewThatFits(in: .horizontal) {
-                            Label("Ruler", systemImage: "ruler").padding(.horizontal, 8).fixedSize()
-                            Image(systemName: "ruler")
-                        }.frame(minWidth: 44, minHeight: 44)
-                            .foregroundStyle(input.precision.mode == .freehand ? Color.primary : accent)
-                    }.accessibilityLabel(input.precision.mode == .freehand ? "Ruler" : "Turn off ruler")
-                        .accessibilityHint("Draw straight lines or adjust their endpoints")
+                    Button(action: close) {
+                        Image(systemName: "books.vertical").font(.system(size: 22))
+                            .frame(width: 44, height: 44)
+                    }.accessibilityLabel("Boards").disabled(saving || dirty)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(editor.document.title).font(.system(.headline, design: .serif)).lineLimit(1)
+                        Text("Infinite board").font(.caption.weight(.medium)).lineLimit(1)
+                    }.padding(.leading, 8).frame(maxWidth: .infinity, alignment: .leading)
                     if !editor.document.cards.isEmpty && access != nil {
                         Button {
                             directory = true
@@ -895,13 +1000,13 @@
                     } label: {
                         Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
                     }.disabled(!editor.canRedo).accessibilityLabel("Redo")
-                }.padding(.horizontal, 12).disabled(locked || active || placement != nil)
+                }.padding(.horizontal, 6).padding(.top, 6)
+                    .foregroundStyle(chromeInk).background(chromePaper)
+                    .disabled(locked || active || placement != nil)
                 if placement != nil {
-                    placementBar().frame(height: 54)
-                } else if input.precision.mode == .freehand {
-                    tools.frame(height: 54)
+                    placementBar().frame(height: 74).background(chromePaper)
                 } else {
-                    guide.frame(height: 54)
+                    tools.frame(height: 74).background(chromePaper)
                 }
                 if !notice.isEmpty {
                     HStack {
@@ -936,6 +1041,13 @@
                                     ghost(placement, size)
                                 } else {
                                     badges(size)
+                                }
+                            }
+                            .overlay(alignment: .top) {
+                                if placement == nil && input.precision.mode != .freehand {
+                                    guide.frame(height: 54)
+                                        .background(chromeRaised, in: RoundedRectangle(cornerRadius: 14))
+                                        .padding(8)
                                 }
                             }
                             .sheet(isPresented: $objectsOpen) {
