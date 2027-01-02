@@ -57,8 +57,9 @@ import SwiftUI
             for width in [1024, 320] {
                 let content = BoardWorkspace(
                     store: store, editor: linked, camera: doc.camera, access: access, close: {},
+                    selected: mode == "frame" ? Set(doc.marks.map(\.id)) : [],
                     input: BoardInput(
-                        tool: mode == "frame" ? .frame : .draw,
+                        tool: mode == "frame" ? .lasso : .draw,
                         precision: BoardPrecision(mode: precision, snap: precision == .adjust)),
                     placement: mode == "place"
                         ? ObjectPlacement(object: item, center: CGPoint(x: 0, y: -140)) : nil,

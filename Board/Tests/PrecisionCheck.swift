@@ -9,6 +9,7 @@ import Foundation
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let store = try BoardStore(root: root)
         var editor = BoardEditor(document: try await store.create(title: "Construction"))
+        try await exercisePalette(store)
         let a = CGPoint(x: -310, y: -180)
         let b = CGPoint(x: -212, y: -172)
         let curve = [a, CGPoint(x: -240, y: -90), b]
@@ -104,5 +105,63 @@ import Foundation
         precondition(edge.points.last == CGPoint(x: 32768, y: -300))
         precondition(snap.preview([CGPoint(x: 40000, y: 0), a], color: .ink, scale: 1, marks: []) == nil)
         print("PASS 120 world-space snap cases, negative coordinates, both zoom limits and edge clamp")
+    }
+
+    static func exercisePalette(_ store: BoardStore) async throws {
+        var editor = BoardEditor(document: try await store.create(title: "Mixed ink"))
+        let link = BoardLink(book: UUID(), page: UUID(), region: CGRect(x: 1, y: 1, width: 4, height: 4))
+        try editor.attach(link)
+        let points = [CGPoint(x: 0, y: 0), CGPoint(x: 30, y: 0)]
+        for (index, nib) in BoardMark.Nib.allCases.enumerated() {
+            var line = BoardMark(points: points, color: .ink, style: .init(nib: nib, size: 2.1, rgb: 0x1e52ad))
+            line = line.translated(by: CGPoint(x: 0, y: index * 20))
+            precondition(line.width == [2.1, 4.1, 9.1][index])
+            try editor.applyStroke(line)
+        }
+        let snapshot = editor.document
+        let saved = try await store.save(snapshot, camera: BoardCamera())
+        let loaded = try await store.load(saved.id)
+        precondition(loaded == saved && loaded.format == 4 && loaded.cards == [link])
+        let path = [CGPoint(x: -2, y: -5), CGPoint(x: 40, y: -4), CGPoint(x: 32, y: 23),
+                    CGPoint(x: 15, y: 24), CGPoint(x: -3, y: 26)]
+        let ids = snapshot.enclosed(by: path)
+        precondition(ids == Set(snapshot.marks.prefix(2).map(\.id)))
+        let a = CGPoint(x: 30, y: 20), b = CGPoint(x: 60, y: 40)
+        let preview = snapshot.transformed(ids, from: a, to: b, anchor: .zero)
+        precondition(editor.document == snapshot && preview[2] == snapshot.marks[2])
+        precondition(preview[0].points[0] == .zero && preview[1].points[1] == b)
+        try editor.editSelection(ids, from: a, to: b, anchor: .zero)
+        precondition(editor.document.marks == preview)
+        editor.undo()
+        precondition(editor.document == snapshot)
+        editor.redo()
+        precondition(editor.document.marks == preview)
+        editor.undo()
+        let swept = snapshot.erased(from: CGPoint(x: 15, y: -8), to: CGPoint(x: 15, y: 29), radius: 1)
+        precondition(swept == ids)
+        try editor.editSelection(swept, from: a, to: b, erase: true)
+        precondition(editor.document.marks == [snapshot.marks[2]])
+        editor.undo()
+        precondition(editor.document == snapshot)
+        let frame = CGRect(x: -10, y: -10, width: 50, height: 60)
+        let object = try BoardObject(capturing: snapshot, in: frame, title: "Styled")
+        try await store.saveObject(object)
+        let items = try await store.objects()
+        precondition(items.items == [object])
+        try editor.place(object, at: CGPoint(x: 500, y: 500))
+        let group = editor.document.marks.suffix(3)
+        precondition(group.map(\.style) == snapshot.marks.map(\.style))
+        precondition(editor.document.expanded([group.last!.id]) == Set(group.map(\.id)))
+        let before = editor.document
+        do {
+            try editor.editSelection(ids, from: .zero, to: CGPoint(x: 40000, y: 0))
+            fatalError("unbounded move")
+        } catch BoardFault.limit {}
+        do {
+            try editor.append(BoardMark(points: points, color: .ink, style: .init(size: 0)))
+            fatalError("invalid style")
+        } catch BoardFault.invalid {}
+        precondition(editor.document == before)
+        print("PASS mixed styles, cold save, lasso resize, swept erase, grouped object, invalid edit rejection")
     }
 }

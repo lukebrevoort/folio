@@ -10,17 +10,25 @@
         static let teal = CGColor(red: 0.13, green: 0.43, blue: 0.45, alpha: 1)
         static let ink = CGColor(red: 0.19, green: 0.22, blue: 0.21, alpha: 1)
 
+        static func tone(_ style: BoardMark.Style) -> CGColor {
+            let rgb = style.rgb
+            return CGColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255,
+                           alpha: style.nib == .marker ? 0.4 : style.nib == .pencil ? 0.68 : 1)
+        }
+
         static func draw(_ marks: [BoardMark], in context: CGContext, minimum: CGFloat = 0) {
             context.setLineCap(.round)
             context.setLineJoin(.round)
             for mark in marks {
                 guard let first = mark.points.first else { continue }
-                let color = mark.color == .oxide ? oxide : mark.color == .teal ? teal : ink
+                let color = mark.style.map(tone) ?? (mark.color == .oxide ? oxide : mark.color == .teal ? teal : ink)
                 let width = max(minimum, mark.width)
-                context.setFillColor(color)
-                context.fillEllipse(
-                    in: CGRect(origin: first, size: .zero).insetBy(dx: -width / 2, dy: -width / 2))
-                if mark.points.count > 1 {
+                if mark.points.allSatisfy({ $0 == first }) {
+                    context.setFillColor(color)
+                    context.fillEllipse(
+                        in: CGRect(origin: first, size: .zero).insetBy(dx: -width / 2, dy: -width / 2))
+                } else {
                     context.setStrokeColor(color)
                     context.setLineWidth(width)
                     context.beginPath()

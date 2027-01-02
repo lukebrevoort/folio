@@ -59,7 +59,7 @@
             NavigationStack {
                 List {
                     if let frame, !saved {
-                        Section("Framed ink") {
+                        Section("Selected ink") {
                             if let selection = try? BoardObject(
                                 capturing: board, in: frame, title: "Selection")
                             {
@@ -70,7 +70,7 @@
                                     .disabled(title.isEmpty || title.count > 60 || title.utf8.count > 256)
                             } else {
                                 Text(
-                                    "Frame whole strokes or an entire group. Choose up to 256 strokes and 12,000 points."
+                                    "Select whole strokes or an entire group. Choose up to 256 strokes and 12,000 points."
                                 )
                             }
                         }
@@ -81,7 +81,7 @@
                             Text("Some objects couldn’t be read. Their files were left unchanged.")
                         }
                         if items.isEmpty && !busy {
-                            Text("Use Frame around ink, then choose Objects to save your first symbol.")
+                            Text("Circle ink with Lasso, then choose Save object to save your first symbol.")
                         }
                         ForEach(items) { item in
                             Button {

@@ -12,7 +12,16 @@ struct BoardMark: Codable, Equatable, Identifiable {
     var points: [CGPoint]
     let color: Color
     var group: UUID?
-    var width: CGFloat { 3 }
+    enum Nib: String, Codable, CaseIterable { case pen, pencil, marker }
+    struct Style: Codable, Equatable {
+        var nib: Nib = .pen
+        var size: CGFloat = 3.35
+        var rgb: UInt32 = 0x23272c
+        var width: CGFloat { size + (nib == .marker ? 7 : nib == .pencil ? 2 : 0) }
+        var valid: Bool { (1...10).contains(size) && rgb <= 0xffffff }
+    }
+    var style: Style?
+    var width: CGFloat { style?.width ?? 3 }
 
     var bounds: CGRect {
         guard let p = points.first else { return .null }
@@ -115,11 +124,17 @@ struct BoardDocument: Codable, Identifiable, Equatable {
         links = value
     }
     fileprivate mutating func insert(_ object: BoardObject, at center: CGPoint) {
-        format = 3
+        format = max(3, format)
         if links == nil { links = [] }
         let group = UUID()
         marks += object.preview(at: center).map {
-            BoardMark(points: $0.points, color: $0.color, group: group)
+            BoardMark(points: $0.points, color: $0.color, group: group, style: $0.style)
+        }
+    }
+    fileprivate mutating func protectStyle() {
+        if marks.contains(where: { $0.style != nil }) {
+            format = 4
+            if links == nil { links = [] }
         }
     }
     init(title: String) { self.title = title }
@@ -138,8 +153,9 @@ struct BoardDocument: Codable, Identifiable, Equatable {
     }
 
     func validate() throws {
-        guard (format == 1 && links == nil) || ((format == 2 || format == 3) && links != nil),
-            format == 3 || !marks.contains(where: { $0.group != nil }),
+        guard (format == 1 && links == nil) || ((2...4).contains(format) && links != nil),
+            marks.allSatisfy({ $0.style == nil || (format == 4 && $0.style?.valid == true) }),
+            format >= 3 || !marks.contains(where: { $0.group != nil }),
             cards.count <= 128, Set(cards.map(\.id)).count == cards.count,
             cards.allSatisfy({ $0.valid }), camera.valid,
             !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -186,7 +202,9 @@ struct BoardEditor {
         candidate.setCards(candidate.cards.filter { $0.id != id })
         try record(candidate)
     }
-    private mutating func record(_ candidate: BoardDocument) throws {
+    private mutating func record(_ snapshot: BoardDocument) throws {
+        var candidate = snapshot
+        candidate.protectStyle()
         try candidate.validate()
         past.append(document)
         if past.count > 32 { past.removeFirst() }
@@ -417,7 +435,7 @@ extension BoardEditor {
             return
         }
         let old = document.marks[index]
-        guard old.isSegment && mark.isSegment && old.color == mark.color, old.group == mark.group,
+        guard old.isSegment && mark.isSegment && old.color == mark.color, old.group == mark.group, old.style == mark.style,
             old.points[0] == mark.points[0] || old.points[1] == mark.points[1]
         else { throw BoardFault.invalid }
         guard old != mark else { return }
@@ -431,12 +449,12 @@ extension BoardEditor {
 struct BoardInput {
     enum Tool: String, CaseIterable {
         case pan = "Pan"
-        case draw = "Draw"
-        case move = "Move"
-        case frame = "Frame"
+        case draw = "Pen"
+        case erase = "Eraser"
+        case lasso = "Lasso"
     }
 
-    var tool: Tool = .pan {
+    var tool: Tool = .draw {
         didSet { if tool != .draw { precision.disable() } }
     }
     var precision = BoardPrecision()
@@ -466,17 +484,19 @@ struct BoardObject: Codable, Identifiable, Equatable {
                 return groups.contains(group) && !frame.contains(mark.bounds)
             })
         else { throw BoardFault.invalid }
-        marks = selected.map { BoardMark(points: $0.points, color: $0.color) }
+        marks = selected.map { BoardMark(points: $0.points, color: $0.color, style: $0.style) }
+        if marks.contains(where: { $0.style != nil }) { version = 2 }
         try validate()
     }
 
     func validate() throws {
-        guard version == 1, !title.isEmpty, title.count <= 60, title.utf8.count <= 256,
+        guard version == (marks.contains(where: { $0.style != nil }) ? 2 : 1), !title.isEmpty, title.count <= 60, title.utf8.count <= 256,
             !marks.isEmpty, marks.count <= 256, marks.reduce(0, { $0 + $1.points.count }) <= 12000,
             marks.allSatisfy({ $0.group == nil })
         else { throw BoardFault.invalid }
         var check = BoardDocument(title: title)
         check.marks = marks
+        check.protectStyle()
         try check.validate()
     }
 
@@ -484,5 +504,80 @@ struct BoardObject: Codable, Identifiable, Equatable {
         let box = bounds
         let delta = CGPoint(x: center.x - box.midX, y: center.y - box.midY)
         return marks.map { $0.translated(by: delta) }
+    }
+}
+
+extension BoardDocument {
+    // Reusable objects remain indivisible, including during erasure.
+    func expanded(_ ids: Set<UUID>) -> Set<UUID> {
+        let groups = Set(marks.compactMap { ids.contains($0.id) ? $0.group : nil })
+        return ids.union(marks.compactMap { mark in
+            guard let group = mark.group, groups.contains(group) else { return nil }
+            return mark.id
+        })
+    }
+
+    func enclosed(by path: [CGPoint]) -> Set<UUID> {
+        guard path.count >= 3, let last = path.last else { return [] }
+        func inside(_ p: CGPoint) -> Bool {
+            var hit = false
+            var a = last
+            for b in path {
+                if (a.y > p.y) != (b.y > p.y),
+                    p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+                { hit.toggle() }
+                a = b
+            }
+            return hit
+        }
+        return expanded(Set(marks.filter { $0.points.allSatisfy(inside) }.map(\.id)))
+    }
+
+    // Sweep each input segment, including gaps between fast touch samples.
+    func erased(from a: CGPoint, to b: CGPoint, radius: CGFloat) -> Set<UUID> {
+        let sweep = BoardMark(points: [a, b], color: .ink)
+        func side(_ p: CGPoint, _ q: CGPoint, _ r: CGPoint) -> CGFloat {
+            (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+        }
+        let area = sweep.bounds.insetBy(dx: -radius, dy: -radius)
+        return expanded(Set(marks.filter { mark in
+            guard area.intersects(mark.bounds) else { return false }
+            if mark.touches(a, tolerance: radius) || mark.touches(b, tolerance: radius) { return true }
+            var previous = mark.points[0]
+            for point in mark.points {
+                if sweep.touches(point, tolerance: radius + (mark.width - sweep.width) / 2)
+                    || (side(a,b,previous) * side(a,b,point) < 0
+                        && side(previous,point,a) * side(previous,point,b) < 0) { return true }
+                previous = point
+            }
+            return false
+        }.map(\.id)))
+    }
+
+    func transformed(_ ids: Set<UUID>, from start: CGPoint, to end: CGPoint, anchor: CGPoint?) -> [BoardMark] {
+        let delta = CGPoint(x: end.x - start.x, y: end.y - start.y)
+        return marks.map { mark in
+            guard ids.contains(mark.id) else { return mark }
+            guard let anchor else { return mark.translated(by: delta) }
+            let x = start.x - anchor.x, y = start.y - anchor.y
+            guard x*x + y*y > 0 else { return mark }
+            let scale = min(8, max(0.125, 1 + (delta.x*x + delta.y*y) / (x*x + y*y)))
+            var result = mark
+            result.points = mark.points.map {
+                CGPoint(x: anchor.x + ($0.x - anchor.x) * scale, y: anchor.y + ($0.y - anchor.y) * scale)
+            }
+            return result
+        }
+    }
+}
+
+extension BoardEditor {
+    mutating func editSelection(_ ids: Set<UUID>, from a: CGPoint, to b: CGPoint, anchor: CGPoint? = nil,
+                                erase: Bool = false) throws {
+        guard !ids.isEmpty, document.expanded(ids) == ids,
+            ids.isSubset(of: Set(document.marks.map(\.id))) else { throw BoardFault.invalid }
+        let next = erase ? document.marks.filter { !ids.contains($0.id) }
+            : document.transformed(ids, from: a, to: b, anchor: anchor)
+        if next != document.marks { try commit(next) }
     }
 }
