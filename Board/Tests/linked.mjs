@@ -1,0 +1,68 @@
+// Synthetic card activation at the native boundary. The owner, writer queue,
+// Library, notebook switching, ink persistence and return UI are production.
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+
+export async function exercise(_, {page,get,mounted,shelf,state,inventory,send,out}) {
+  const original=await mounted();
+  await shelf();
+  await get('notebook-action').click();
+  await get('notebook-name').fill('Orbital paths');
+  await get('notebook-save').click();
+  const first=await mounted();
+  assert.notEqual(first.book,original.book);
+  const mark=async value=>assert((await send({fixture:'stroke',value,x:39,y:49})).ok);
+  await mark(17);
+  await mounted();
+  assert((await send({fixture:'gesture',mode:'left'})).ok);
+  const second=await mounted();
+  assert.notEqual(first.active,second.active);
+  await mark(42);
+  await mounted();
+  const archives=()=>Object.entries(inventory()).filter(([k])=>k.endsWith('.folio-page')).sort();
+  const before=archives();
+  assert.equal(before.length,3);
+  await get('pages').click();
+  await get('pages-select').click();
+  await get('pages-cancel').waitFor();
+  await get('open-page-'+first.active).click();
+  await get('pages-move').click();
+  await get('pages-move-end').click();
+  await get('page-list').waitFor({state:'detached'});
+  assert.deepEqual((await mounted()).pages.map(p=>p.id),[second.active,first.active]);
+  await shelf();
+  await get('library-edit-'+first.book).click();
+  await get('library-edit-title').fill('Physics');
+  await get('library-edit-save').click();
+  await get('library-edit-title').waitFor({state:'detached'});
+  await get('library-open-'+original.book).click();
+  assert.equal((await mounted()).book,original.book);
+  const library=await shelf();
+  await get('library-boards').click();
+  const host=get('board-workspace');
+  await host.waitFor();
+  const board=randomUUID().toUpperCase();
+  const follow={fixture:'boardJump',board,visit:library.visit,book:first.book,page:first.active};
+  assert.equal((await send({...follow,page:randomUUID()})).ok,false);
+  assert.equal((await send({...follow,visit:randomUUID()})).ok,false);
+  assert.equal((await state()).inLibrary,true);
+  assert.equal((await send(follow)).ok,true);
+  const target=await mounted();
+  assert.equal(target.book,first.book);
+  assert.equal(await get('writer-book').innerText(),'Physics');
+  assert.equal(await get('writer-position').innerText(),'Page 2 of 2');
+  assert.deepEqual(await send({fixture:'inspect'}),{drawing:[17],input:true});
+  assert.equal(target.active,first.active);
+  assert.equal(await get('return-library').getAttribute('aria-label'),'Back to board');
+  await page.screenshot({path:join(out,'linked-writer.png')});
+  await get('return-library').click();
+  await host.waitFor();
+  assert.equal(await host.getAttribute('data-resume-id'),board);
+  assert.notEqual(await host.getAttribute('data-board-visit'),library.visit);
+  assert.equal((await send(follow)).ok,false);
+  assert.deepEqual(archives(),before);
+  await host.evaluate(el=>el.dispatchEvent(new CustomEvent('exact-native',{detail:{kind:'submit',value:''}})));
+  await get('library-continue').waitFor();
+  console.log('PASS writer queue rejects missing/stale, opens exact non-parked target, returns to Board UUID, preserves all three archives across rename, move and switch');
+}

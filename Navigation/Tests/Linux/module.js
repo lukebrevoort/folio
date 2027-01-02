@@ -8,6 +8,7 @@ export function create(name, element, props) {
   // Record the native mount boundary only. Never paint or handle Board input here.
   if (name === 'folio-board') {
     element.dataset.boardVisit = JSON.parse(props).visitId;
+    element.dataset.resumeId = JSON.parse(props).resumeId;
     return element;
   }
   if (name !== 'folio-ink') throw new Error('unexpected factory');
@@ -17,6 +18,7 @@ export function create(name, element, props) {
 export function setProps(element, props) {
   if (element.dataset.boardVisit) {
     element.dataset.boardVisit = JSON.parse(props).visitId;
+    element.dataset.resumeId = JSON.parse(props).resumeId;
     return;
   }
   window.folioFixture({fixture: 'props', props: JSON.parse(props)});

@@ -106,6 +106,14 @@ struct BoardCamera: Codable, Equatable {
 struct BoardDocument: Codable, Identifiable, Equatable {
     static let limit: CGFloat = 32768
     private(set) var format = 1
+    private var links: [BoardLink]? = nil
+    var cards: [BoardLink] { links ?? [] }
+    // A v1 reader must refuse to round-trip files with fields it cannot represent.
+    fileprivate mutating func setCards(_ value: [BoardLink]) {
+        format = 2
+        links = value
+    }
+    init(title: String) { self.title = title }
     private(set) var id = UUID()
     var title: String
     var revision: UInt64 = 0
@@ -113,13 +121,15 @@ struct BoardDocument: Codable, Identifiable, Equatable {
     var marks: [BoardMark] = []
 
     static func contains(_ p: CGPoint) -> Bool { abs(p.x) <= limit && abs(p.y) <= limit }
-    var bounds: CGRect { marks.reduce(CGRect.null) { $0.union($1.bounds) } }
+    var bounds: CGRect { marks.reduce(cards.reduce(CGRect.null) { $0.union($1.region) }) { $0.union($1.bounds) } }
     func hit(_ point: CGPoint, tolerance: CGFloat) -> UUID? {
         marks.last { $0.touches(point, tolerance: tolerance) }?.id
     }
 
     func validate() throws {
-        guard format == 1, camera.valid, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard (format == 1 && links == nil) || (format == 2 && links != nil),
+            cards.count <= 128, Set(cards.map(\.id)).count == cards.count,
+            cards.allSatisfy({ $0.valid }), camera.valid, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             title.count <= 100, Set(marks.map(\.id)).count == marks.count
         else { throw BoardFault.invalid }
         guard marks.count <= 4096, marks.reduce(0, { $0 + $1.points.count }) <= 100_000,
@@ -132,7 +142,7 @@ struct BoardDocument: Codable, Identifiable, Equatable {
 
 struct BoardEditor {
     private(set) var document: BoardDocument
-    private var past = [[BoardMark]](), future = [[BoardMark]]()
+    private var past = [BoardDocument](), future = [BoardDocument]()
     private var drag: (index: Int, source: BoardMark)?
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
@@ -148,8 +158,24 @@ struct BoardEditor {
     private mutating func commit(_ marks: [BoardMark]) throws {
         var candidate = document
         candidate.marks = marks
+        try record(candidate)
+    }
+    mutating func attach(_ link: BoardLink) throws {
+        cancel()
+        var candidate = document
+        candidate.setCards(candidate.cards + [link])
+        try record(candidate)
+    }
+    mutating func detach(_ id: UUID) throws {
+        cancel()
+        var candidate = document
+        guard candidate.cards.contains(where: { $0.id == id }) else { throw BoardFault.invalid }
+        candidate.setCards(candidate.cards.filter { $0.id != id })
+        try record(candidate)
+    }
+    private mutating func record(_ candidate: BoardDocument) throws {
         try candidate.validate()
-        past.append(document.marks)
+        past.append(document)
         if past.count > 32 { past.removeFirst() }
         future.removeAll()
         document = candidate
@@ -178,16 +204,91 @@ struct BoardEditor {
     }
     mutating func undo() {
         cancel()
-        if let marks = past.popLast() {
-            future.append(document.marks)
-            document.marks = marks
+        if let prior = past.popLast() {
+            future.append(document)
+            document.marks = prior.marks
+            if document.format == 2 || prior.format == 2 { document.setCards(prior.cards) }
         }
     }
     mutating func redo() {
         cancel()
-        if let marks = future.popLast() {
-            past.append(document.marks)
-            document.marks = marks
+        if let prior = future.popLast() {
+            past.append(document)
+            document.marks = prior.marks
+            if document.format == 2 || prior.format == 2 { document.setCards(prior.cards) }
         }
     }
 }
+
+struct BoardLink: Codable, Identifiable, Equatable {
+    private(set) var id = UUID()
+    let book, page: UUID
+    let region: CGRect
+    var valid: Bool {
+        region.size.width > 0 && region.size.height > 0 && BoardDocument.contains(region.origin)
+            && BoardDocument.contains(CGPoint(x:region.maxX,y:region.maxY))
+    }
+}
+
+// A transient projection only. Never serialize titles, ordinals, thumbnails or archives.
+struct BoardCatalog {
+    struct Book: Identifiable {
+        let id: UUID
+        let title: String
+        let pages: [UUID]
+        var reachable = true
+    }
+    var books: [Book] = []
+    var trash: Set<UUID> = []
+    func available(_ link: BoardLink) -> Bool {
+        books.contains { $0.id == link.book && $0.reachable && $0.pages.contains(link.page) }
+    }
+    func label(_ link: BoardLink) -> String {
+        if trash.contains(link.book) { return "Notebook in Trash" }
+        guard let book = books.first(where: { $0.id == link.book }) else { return "Notebook missing" }
+        guard let index = book.pages.firstIndex(of: link.page) else { return "Page missing" }
+        return book.reachable ? "\(book.title) · \(index + 1)" : "Notebook unavailable"
+    }
+}
+
+#if os(iOS) || BOARD_ROUTE_TEST
+extension BoardCatalog {
+    init(_ shelf: SavedShelf) {
+        self.init()
+        guard shelf.isValid else { return }
+        for row in shelf.items {
+            if row.kind == .trashedNotebook { trash.insert(row.id) }
+            guard row.kind == .notebook else { continue }
+            books.append(Book(id:row.id,title:row.title,pages:row.pageIDs,
+                reachable:shelf.positions.contains { $0.notebookID == row.id && $0.reachable }))
+        }
+    }
+}
+
+extension WriterNavigation {
+    // Only the advertised parked page may cross the Library boundary.
+    // Revalidate the requested page inside that notebook before selecting it.
+    func follow(_ link: BoardLink, visit: UUID) async -> Bool {
+        guard link.valid, case .library(let shelf)? = committedLocation,
+            shelf.visit == visit, BoardCatalog(shelf).available(link),
+            let row = shelf.items.first(where: { $0.id == link.book }),
+            let parked = shelf.positions.first(where: { $0.notebookID == link.book && $0.reachable }),
+            let command = WriterCommand(["op":"openNotebook","book":link.book.uuidString,
+                "page":parked.pageID.uuidString,"visit":visit.uuidString,"folder":row.parentID?.uuidString ?? "",
+                "source":"","revision":""]),
+            await navigate(command) == .selected,
+            case .page(let source)? = committedLocation, source.book == link.book else { return false }
+        if source.pageID != link.page {
+            guard let jump = WriterCommand(["op":"openPage","book":link.book.uuidString,
+                "page":link.page.uuidString,"visit":source.session.uuidString,"folder":"",
+                "source":source.pageID.uuidString,"revision":String(source.revision)]),
+                await navigate(jump) == .selected else {
+                if committedLocation == .page(source) { _ = await routes.returnToLibrary(from:source) }
+                return false
+            }
+        }
+        guard case .page(let result)? = committedLocation else { return false }
+        return result.book == link.book && result.pageID == link.page
+    }
+}
+#endif

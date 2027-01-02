@@ -31,6 +31,7 @@ shape WritingState
   selection: LassoFrame
   ready: bool
   inLibrary: bool
+  boardReturn: string
   canFile: bool
   thumbnailSession: string
   paperStyle: string
@@ -106,6 +107,7 @@ component Folio
   state lassoOwner = ""
   state lassoDrag = ""
   state boardVisit = ""
+  state boardDismissed = ""
   state erasing = false
   state nib = "pen"
   state revision = 0
@@ -417,8 +419,9 @@ component Folio
       boardVisit = shown
 
   action leaveBoards(shown: string)
-    if boardVisit == shown
+    if shown == writing.shelf.visit
       boardVisit = ""
+      boardDismissed = shown
 
   action chooseWidth(ticket: string, width: number)
     if ticket == scope and not locked
@@ -430,18 +433,18 @@ component Folio
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
         if writing.ready and writing.inLibrary
-          if boardVisit != "" and boardVisit == writing.shelf.visit
-            for held in [boardVisit] key=held
-              folio-board visitId=held submit=leaveBoards(held) testId="board-workspace" flex=1 min-height=0 width="100%"
+          if (boardVisit != "" and boardVisit == writing.shelf.visit) or (writing.boardReturn != "" and boardDismissed != writing.shelf.visit and writing.canFile and not writing.pageRecovery)
+            for held in [writing.shelf.visit] key=held
+              folio-board visitId=held resumeId=(boardDismissed == held ? "" : writing.boardReturn) submit=leaveBoards(held) testId="board-workspace" flex=1 min-height=0 width="100%"
           else
             SavedLibrary(browseBoards=browseBoards, shelf=writing.shelf, disabled=(blocked or writing.pageRecovery), canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
         else
           row testId="page-controls" align-items="center" gap=(viewport.width < 356 ? 0 : 4) padding=(viewport.width < 356 ? "6px 2px 0" : "6px 6px 0") flex-shrink=0 background-color=chalk() color=lettering()
-            button class=WriterAction press=navigate("returnToLibrary", writing.active, visit) testId="return-library" aria-label="Library" disabled=locked min-width=44 opacity=(dimmed ? 0.6 : 1)
+            button class=WriterAction press=navigate("returnToLibrary", writing.active, visit) testId="return-library" aria-label=(writing.boardReturn == "" ? "Library" : "Back to board") disabled=locked min-width=44 opacity=(dimmed ? 0.6 : 1)
               svg viewBox="0 0 24 24" width=22 height=22 aria-hidden=true flex-shrink=0
                 path d="M3 4H7V20H3ZM10 4H14V20H10ZM16 5L19 4L23 19L20 20Z" stroke=lettering() fill="none" stroke-width=1.75 stroke-linejoin="round"
               if viewport.width >= 720
-                text "Library" font-size=16
+                text (writing.boardReturn == "" ? "Library" : "Board") font-size=16
             // Keep the returned focus through a passive read only until blur. The lock
             // still fences activation, and real busy states always disable the button.
             button class=WriterAction press=togglePages key=pagesTriggerKey id="writer-pages" blur=releasePagesFocus disabled=(dimmed or (refreshing and pagesFocusVisit != visit)) aria-disabled=locked testId="pages" aria-label=(activeTitle == "" ? "Pages" : `Pages, ${activeTitle}`) aria-expanded=showingPages aria-describedby="writer-book" width=(viewport.width < 356 ? "calc(100vw - 182px)" : viewport.width < 720 ? "calc(100vw - 212px)" : "420px") min-width=44 gap=(viewport.width < 480 ? 4 : 8) height=44 justify-content="flex-start" opacity=(dimmed ? 0.6 : 1)
