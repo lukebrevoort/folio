@@ -24,6 +24,7 @@ final class FolioInkModule: ExactModule {
                 }
                 let resume = props["resumeId"].flatMap(UUID.init(uuidString:))
                 return try BoardInstance(root: module.context.data, events: events, access:access,
+                    initialTitle: props["createMode"] == "new" ? (props["initialTitle"] ?? "") : nil,
                     resume: resume == module.returnBoard ? resume : nil) { [weak module] in
                         guard module?.navigation?.committedLocation?.visit == visit else { return }
                         module?.returnBoard = nil

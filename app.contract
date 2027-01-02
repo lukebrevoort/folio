@@ -416,12 +416,19 @@ component Folio
       let custom = [color].concat(old.custom.filter(c => c != color))
       send operation = write("saveTool", writing.active, color, old.width, custom, recents, writing.book, writing.visit, writing.active, writing.revision, "")
 
-  action browseBoards(shown: string)
+  state boardCreating = false
+  state boardDraft = ""
+
+  action browseBoards(shown: string, creating: bool, draft: string)
     if shown != "" and shown == writing.shelf.visit and writing.inLibrary and writing.canFile and not blocked and not unsaved and not writing.pageRecovery
+      boardCreating = creating
+      boardDraft = draft
       boardVisit = shown
 
   action leaveBoards(shown: string)
     if shown == writing.shelf.visit
+      boardCreating = false
+      boardDraft = ""
       boardVisit = ""
       boardDismissed = shown
 
@@ -437,7 +444,7 @@ component Folio
         if writing.ready and writing.inLibrary
           if (boardVisit != "" and boardVisit == writing.shelf.visit) or (writing.boardReturn != "" and boardDismissed != writing.shelf.visit and writing.canFile and not writing.pageRecovery)
             for held in [writing.shelf.visit] key=held
-              folio-board visitId=held resumeId=(boardDismissed == held ? "" : writing.boardReturn) submit=leaveBoards(held) testId="board-workspace" flex=1 min-height=0 width="100%"
+              folio-board visitId=held createMode=(boardVisit == held and boardCreating ? "new" : "") initialTitle=(boardVisit == held ? boardDraft : "") resumeId=(boardDismissed == held ? "" : writing.boardReturn) submit=leaveBoards(held) testId="board-workspace" flex=1 min-height=0 width="100%"
           else
             SavedLibrary(browseBoards=browseBoards, shelf=writing.shelf, disabled=(blocked or writing.pageRecovery), canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
         else

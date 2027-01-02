@@ -13,12 +13,14 @@
             private let host: UIHostingController<BoardLibrary>
 
             init(
-                root: URL, events: ExactNativeEvents, access: BoardAccess, resume: UUID?,
+                root: URL, events: ExactNativeEvents, access: BoardAccess, initialTitle: String?, resume: UUID?,
                 close: @escaping @MainActor () -> Void
             ) throws {
                 host = MainActor.assumeIsolated {
                     UIHostingController(
-                        rootView: BoardLibrary(root: root, access: access, resume: resume, close: { close() })
+                        rootView: BoardLibrary(root: root, access: access, resume: resume, close: { close() },
+                            title: initialTitle ?? "", creating: initialTitle != nil,
+                            fromLibrary: initialTitle != nil)
                     )
                 }
                 super.init(events: events)
@@ -41,7 +43,10 @@
         @State private var entries: [(id: UUID, title: String)] = []
         @State private var unavailable = 0
         @State private var document: BoardDocument?
-        @State private var title = ""
+        @State var title: String
+        @State var creating: Bool
+        @State var fromLibrary: Bool
+        @FocusState private var naming: Bool
         @State private var busy = false
         @State private var error = ""
 
@@ -65,6 +70,29 @@
             run { owner in (entries, unavailable) = try await owner.list() }
         }
 
+        private var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        private func createBoard() {
+            let requested = name
+            guard creating, !requested.isEmpty, requested.count <= 100 else { return }
+            run { owner in
+                document = try await owner.create(title: requested)
+                fromLibrary = false
+                creating = false
+                title = ""
+            }
+        }
+
+        @ViewBuilder private var creationActions: some View {
+            Button("Cancel") {
+                if fromLibrary { close() }
+                else { creating = false; title = ""; refresh() }
+            }.frame(minHeight: 44).keyboardShortcut(.cancelAction)
+            Button("Create board", action: createBoard)
+                .frame(minHeight: 44).buttonStyle(.borderedProminent)
+                .disabled(name.isEmpty || name.count > 100)
+        }
+
         var body: some View {
             Group {
                 if let document, let store {
@@ -78,23 +106,30 @@
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
-                            Button("‹ Library", action: close).frame(minHeight: 44)
-                            Text("Boards").font(.system(.largeTitle, design: .serif, weight: .bold))
-                            if error.isEmpty {
-                                Text("Draw freely, then frame a part of your board to save as an image.")
-                                HStack {
-                                    TextField("Board name", text: $title).textFieldStyle(.roundedBorder)
-                                    Button("New board") {
-                                        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        run { owner in
-                                            document = try await owner.create(title: name)
-                                            title = ""
-                                        }
-                                    }.buttonStyle(.borderedProminent)
-                                        .disabled(
-                                            title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                                || title.count > 100)
+                            if creating {
+                                Text("New board").font(.system(.largeTitle, design: .serif, weight: .bold))
+                                    .accessibilityAddTraits(.isHeader)
+                                Text("Library › Boards")
+                                TextField("Board name", text: $title).textFieldStyle(.roundedBorder)
+                                    .disabled(busy)
+                                    .frame(minHeight: 44).focused($naming).submitLabel(.done)
+                                    .onSubmit(createBoard).onAppear { naming = true }
+                                if name.count > 100 {
+                                    Text("Use 100 characters or fewer.").foregroundStyle(accent)
                                 }
+                                if !error.isEmpty { Text(error) }
+                                ViewThatFits(in: .horizontal) {
+                                    HStack { creationActions }
+                                    VStack(alignment: .leading) { creationActions }
+                                }
+                            } else {
+                                Button("‹ Library", action: close).frame(minHeight: 44)
+                                Text("Boards").font(.system(.largeTitle, design: .serif, weight: .bold))
+                                Button("New board") { error = ""; creating = true }.frame(minHeight: 44)
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            if !creating && error.isEmpty {
+                                Text("Write freely. Use Lasso to select ink or frame an area for export.")
                                 if unavailable > 0 {
                                     Text("Some boards could not be read. Their files were left untouched.")
                                 }
@@ -112,14 +147,14 @@
                                         }.padding().background(.white, in: RoundedRectangle(cornerRadius: 15))
                                     }
                                 }
-                            } else {
+                            } else if !creating {
                                 Text(error)
                                 Button("Retry", action: refresh)
                             }
                             if busy { ProgressView() }
                         }.frame(maxWidth: 760, alignment: .leading).padding(24).frame(maxWidth: .infinity)
                     }.disabled(busy).onAppear {
-                        guard store == nil else { return }
+                        guard !creating, store == nil else { return }
                         if let resume {
                             run { owner in
                                 do { document = try await owner.load(resume) } catch {

@@ -9,6 +9,8 @@ export function create(name, element, props) {
   if (name === 'folio-board') {
     element.dataset.boardVisit = JSON.parse(props).visitId;
     element.dataset.resumeId = JSON.parse(props).resumeId;
+    element.dataset.createMode = JSON.parse(props).createMode;
+    element.dataset.initialTitle = JSON.parse(props).initialTitle;
     return element;
   }
   if (name !== 'folio-ink') throw new Error('unexpected factory');
@@ -19,6 +21,8 @@ export function setProps(element, props) {
   if (element.dataset.boardVisit) {
     element.dataset.boardVisit = JSON.parse(props).visitId;
     element.dataset.resumeId = JSON.parse(props).resumeId;
+    element.dataset.createMode = JSON.parse(props).createMode;
+    element.dataset.initialTitle = JSON.parse(props).initialTitle;
     return;
   }
   window.folioFixture({fixture: 'props', props: JSON.parse(props)});
