@@ -105,6 +105,7 @@ component Folio
   state lassoVisit = ""
   state lassoOwner = ""
   state lassoDrag = ""
+  state boardVisit = ""
   state erasing = false
   state nib = "pen"
   state revision = 0
@@ -411,6 +412,14 @@ component Folio
       let custom = [color].concat(old.custom.filter(c => c != color))
       send operation = write("saveTool", writing.active, color, old.width, custom, recents, writing.book, writing.visit, writing.active, writing.revision, "")
 
+  action browseBoards(shown: string)
+    if shown != "" and shown == writing.shelf.visit and writing.inLibrary and writing.canFile and not blocked and not unsaved and not writing.pageRecovery
+      boardVisit = shown
+
+  action leaveBoards(shown: string)
+    if boardVisit == shown
+      boardVisit = ""
+
   action chooseWidth(ticket: string, width: number)
     if ticket == scope and not locked
       retire()
@@ -421,7 +430,11 @@ component Folio
     main testId="folio" width="100%" height="100%" display="flex" flex-direction="column" min-height=0
       if host.platform == "ios"
         if writing.ready and writing.inLibrary
-          SavedLibrary(shelf=writing.shelf, disabled=(blocked or writing.pageRecovery), canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
+          if boardVisit != "" and boardVisit == writing.shelf.visit
+            for held in [boardVisit] key=held
+              folio-board visitId=held submit=leaveBoards(held) testId="board-workspace" flex=1 min-height=0 width="100%"
+          else
+            SavedLibrary(browseBoards=browseBoards, shelf=writing.shelf, disabled=(blocked or writing.pageRecovery), canFile=(writing.canFile and not unsaved), fileNotebook=fileBook, dismissFiling=dismissFiling, notice=(issue != "" ? issue : writing.error), openNotebook=openNotebook, importDocument=importDocument)
         else
           row testId="page-controls" align-items="center" gap=(viewport.width < 356 ? 0 : 4) padding=(viewport.width < 356 ? "6px 2px 0" : "6px 6px 0") flex-shrink=0 background-color=chalk() color=lettering()
             button class=WriterAction press=navigate("returnToLibrary", writing.active, visit) testId="return-library" aria-label="Library" disabled=locked min-width=44 opacity=(dimmed ? 0.6 : 1)

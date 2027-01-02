@@ -1,0 +1,495 @@
+#if canImport(SwiftUI)
+    import SwiftUI
+    import UniformTypeIdentifiers
+
+    #if os(iOS)
+        final class BoardInstance: ExactNativeInstance {
+            private let host: UIHostingController<BoardLibrary>
+
+            init(root: URL, events: ExactNativeEvents) throws {
+                host = MainActor.assumeIsolated {
+                    UIHostingController(rootView: BoardLibrary(root: root, close: { events.submit() }))
+                }
+                super.init(events: events)
+            }
+
+            override var view: ExactNativeView { MainActor.assumeIsolated { host.view } }
+            override var controller: UIViewController? { host }
+        }
+    #endif
+
+    private let accent = Color(cgColor: BoardRender.oxide)
+    private let paper = Color(cgColor: BoardRender.chalk)
+
+    struct BoardLibrary: View {
+        let root: URL
+        let close: () -> Void
+        @State private var store: BoardStore?
+        @State private var entries: [(id: UUID, title: String)] = []
+        @State private var unavailable = 0
+        @State private var document: BoardDocument?
+        @State private var title = ""
+        @State private var busy = false
+        @State private var error = ""
+
+        private func run(_ operation: @escaping (BoardStore) async throws -> Void) {
+            guard !busy else { return }
+            busy = true
+            error = ""
+            Task { @MainActor in
+                defer { busy = false }
+                do {
+                    let owner = try store ?? BoardStore(root: root)
+                    store = owner
+                    try await operation(owner)
+                } catch {
+                    self.error = "Couldn’t open the board library. Check storage and try again."
+                }
+            }
+        }
+
+        private func refresh() {
+            run { owner in (entries, unavailable) = try await owner.list() }
+        }
+
+        var body: some View {
+            Group {
+                if let document, let store {
+                    BoardWorkspace(
+                        store: store, editor: BoardEditor(document: document), camera: document.camera
+                    ) {
+                        self.document = nil
+                        refresh()
+                    }.id(document.id)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Button("‹ Library", action: close).frame(minHeight: 44)
+                            Text("Boards").font(.system(.largeTitle, design: .serif, weight: .bold))
+                            if error.isEmpty {
+                                Text("Draw freely, then frame a part of your board to save as an image.")
+                                HStack {
+                                    TextField("Board name", text: $title).textFieldStyle(.roundedBorder)
+                                    Button("New board") {
+                                        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        run { owner in
+                                            document = try await owner.create(title: name)
+                                            title = ""
+                                        }
+                                    }.buttonStyle(.borderedProminent)
+                                        .disabled(
+                                            title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                || title.count > 100)
+                                }
+                                if unavailable > 0 {
+                                    Text("Some boards could not be read. Their files were left untouched.")
+                                }
+                                ForEach(entries, id: \.id) { entry in
+                                    Button {
+                                        run { owner in document = try await owner.load(entry.id) }
+                                    } label: {
+                                        HStack {
+                                            Image(systemName: "rectangle.and.pencil.and.ellipsis")
+                                            Text(entry.title).font(.headline)
+                                            Spacer()
+                                            Text(String(entry.id.uuidString.prefix(6))).font(
+                                                .caption.monospaced())
+                                            Image(systemName: "chevron.right")
+                                        }.padding().background(.white, in: RoundedRectangle(cornerRadius: 15))
+                                    }
+                                }
+                            } else {
+                                Text(error)
+                                Button("Retry", action: refresh)
+                            }
+                            if busy { ProgressView() }
+                        }.frame(maxWidth: 760, alignment: .leading).padding(24).frame(maxWidth: .infinity)
+                    }.disabled(busy).onAppear { if store == nil { refresh() } }
+                }
+            }.tint(accent).background(paper).preferredColorScheme(.light)
+        }
+    }
+
+    private struct BoardPNG: FileDocument {
+        static let readableContentTypes: [UTType] = [.png]
+        let data: Data
+        init(data: Data) { self.data = data }
+        init(configuration: ReadConfiguration) throws { throw BoardFault.invalid }
+        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+            FileWrapper(regularFileWithContents: data)
+        }
+    }
+
+    struct BoardWorkspace: View {
+        enum Tool: String, CaseIterable {
+            case pan = "Pan"
+            case draw = "Draw"
+            case move = "Move"
+            case frame = "Frame"
+        }
+        let store: BoardStore
+        @State var editor: BoardEditor
+        @State var camera: BoardCamera
+        let close: () -> Void
+        @State private var tool = Tool.pan
+        @State private var color = BoardMark.Color.ink
+        @State private var saving = false
+        @State private var dirty = false
+        @State private var retry = false
+        @State private var notice = ""
+        @State private var region: CGRect?
+        @State private var export: BoardPNG?
+        @State private var exporting = false
+        @State private var points: [CGPoint] = []
+        @State private var pinching = false
+        @GestureState private var touching = false
+        @GestureState private var magnification: MagnifyGesture.Value?
+        private var locked: Bool { retry || exporting }
+        private var active: Bool { touching || magnification != nil }
+
+        private func persist() {
+            dirty = true
+            guard !saving else { return }
+            saving = true
+            notice = ""
+            Task { @MainActor in
+                defer { saving = false }
+                do {
+                    while dirty {
+                        dirty = false
+                        let result = try await store.save(editor.document, camera: camera)
+                        try editor.acknowledge(result)
+                    }
+                    retry = false
+                } catch {
+                    dirty = true
+                    retry = true
+                    notice = "Board not saved. Keep this board open."
+                }
+            }
+        }
+
+        private func zoom(_ factor: CGFloat, size: CGSize) {
+            camera.zoom(by: factor, at: CGPoint(x: size.width / 2, y: size.height / 2), size: size)
+            persist()
+        }
+
+        private func frame(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+            CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        }
+
+        private func finish(_ values: [CGPoint], size: CGSize) {
+            guard let start = values.first, let end = values.last else { return }
+            let a = camera.world(start, size)
+            let b = camera.world(end, size)
+            notice = ""
+            region = nil
+            do {
+                switch tool {
+                case .pan:
+                    camera.pan(CGPoint(x: end.x - start.x, y: end.y - start.y))
+                case .draw:
+                    try editor.append(BoardMark(points: values.map { camera.world($0, size) }, color: color))
+                case .move:
+                    guard let id = editor.document.hit(a, tolerance: 9 / camera.scale) else {
+                        notice = "Start on a stroke to move it."
+                        return
+                    }
+                    editor.beginMove(id)
+                    editor.previewMove(CGPoint(x: b.x - a.x, y: b.y - a.y))
+                    try editor.finishMove()
+                case .frame:
+                    guard min(abs(start.x - end.x), abs(start.y - end.y)) >= 12 else {
+                        notice = "Drag a larger frame."
+                        return
+                    }
+                    region = frame(a, b)
+                    return
+                }
+                persist()
+            } catch {
+                notice = "Board limit reached. Move closer to the origin or start another board."
+            }
+        }
+
+        private func drawing(_ size: CGSize) -> some Gesture {
+            DragGesture(minimumDistance: 0).updating($touching) { _, state, _ in state = true }
+                .onChanged { value in
+                    guard !pinching && magnification == nil else { return }
+                    if tool != .draw || points.isEmpty { points = [value.startLocation] }
+                    points.append(value.location)
+                }
+                .onEnded { value in
+                    let samples = (points.isEmpty ? [value.startLocation] : points) + [value.location]
+                    points = []
+                    guard !locked && !pinching && magnification == nil else { return }
+                    finish(samples, size: size)
+                }
+        }
+
+        private func pinch(_ size: CGSize) -> some Gesture {
+            MagnifyGesture().updating($magnification) { value, state, _ in state = value }
+                .onChanged { _ in
+                    pinching = true
+                    points = []
+                }
+                .onEnded { value in
+                    guard !locked else { return }
+                    camera.zoom(by: value.magnification, at: value.startLocation, size: size)
+                    persist()
+                }
+        }
+
+        private func paint(_ context: CGContext, size: CGSize) {
+            var view = camera
+            var marks = editor.document.marks
+            var box = region
+            if let pinch = magnification {
+                view.zoom(by: pinch.magnification, at: pinch.startLocation, size: size)
+            } else if touching, let start = points.first, let end = points.last {
+                let a = camera.world(start, size)
+                let b = camera.world(end, size)
+                switch tool {
+                case .pan: view.pan(CGPoint(x: end.x - start.x, y: end.y - start.y))
+                case .draw:
+                    marks.append(BoardMark(points: points.map { camera.world($0, size) }, color: color))
+                case .frame: box = frame(a, b)
+                case .move:
+                    if let id = editor.document.hit(a, tolerance: 9 / camera.scale),
+                        let index = marks.firstIndex(where: { $0.id == id })
+                    {
+                        marks[index] = marks[index].translated(by: CGPoint(x: b.x - a.x, y: b.y - a.y))
+                        box = marks[index].bounds.insetBy(dx: -5 / view.scale, dy: -5 / view.scale)
+                    }
+                }
+            }
+            let origin = view.screen(.zero, size)
+            var stride = view.scale * 24
+            while stride < 16 { stride *= 2 }
+            while stride > 40 { stride /= 2 }
+            context.setFillColor(CGColor(gray: 0.6, alpha: 0.35))
+            for x in Swift.stride(
+                from: origin.x.truncatingRemainder(dividingBy: stride), to: size.width, by: stride)
+            {
+                for y in Swift.stride(
+                    from: origin.y.truncatingRemainder(dividingBy: stride), to: size.height, by: stride)
+                {
+                    context.fill(CGRect(x: x, y: y, width: 1.5, height: 1.5))
+                }
+            }
+            context.translateBy(x: origin.x, y: origin.y)
+            context.scaleBy(x: view.scale, y: view.scale)
+            BoardRender.draw(marks, in: context, minimum: 1 / view.scale)
+            if let box {
+                context.setStrokeColor(BoardRender.oxide)
+                context.setLineWidth(2 / view.scale)
+                context.setLineDash(phase: 0, lengths: [6 / view.scale, 4 / view.scale])
+                context.stroke(box)
+            }
+        }
+
+        private func map(_ size: CGSize) -> some View {
+            let mini = CGSize(width: 108, height: 54)
+            let viewport = CGRect(
+                origin: camera.world(.zero, size),
+                size: CGSize(width: size.width / camera.scale, height: size.height / camera.scale))
+            let transform = BoardCamera.overview(editor.document.bounds.union(viewport), mini)
+            return Canvas { context, _ in
+                context.withCGContext { ctx in
+                    let origin = transform.screen(.zero, mini)
+                    ctx.setStrokeColor(BoardRender.oxide)
+                    ctx.stroke(transform.project(viewport, mini))
+                    ctx.translateBy(x: origin.x, y: origin.y)
+                    ctx.scaleBy(x: transform.scale, y: transform.scale)
+                    BoardRender.draw(editor.document.marks, in: ctx, minimum: 1 / transform.scale)
+                }
+            }.frame(width: mini.width, height: mini.height)
+                .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+                .onTapGesture { p in
+                    guard !locked && !active else { return }
+                    camera.jump(transform.world(p, mini))
+                    persist()
+                }.accessibilityLabel("Board overview")
+        }
+
+        private func strip(compact: Bool) -> some View {
+            HStack(spacing: compact ? 1 : 6) {
+                ForEach(Tool.allCases, id: \.self) { item in
+                    Button {
+                        tool = item
+                        notice = ""
+                        region = nil
+                    } label: {
+                        Group {
+                            if compact {
+                                Image(
+                                    systemName: item == .pan
+                                        ? "hand.draw"
+                                        : item == .draw
+                                            ? "pencil.tip"
+                                            : item == .move
+                                                ? "arrow.up.and.down.and.arrow.left.and.right" : "crop")
+                            } else {
+                                Text(item.rawValue).padding(.horizontal, 10)
+                            }
+                        }.frame(minWidth: 44, minHeight: 44)
+                            .foregroundStyle(tool == item ? Color.white : Color.primary)
+                            .background(
+                                tool == item ? accent : .clear, in: RoundedRectangle(cornerRadius: 12))
+                    }.accessibilityLabel(item.rawValue).accessibilityAddTraits(
+                        tool == item ? .isSelected : [])
+                }
+                if !compact { Divider() }
+                ForEach([BoardMark.Color.ink, .oxide, .teal], id: \.self) { tone in
+                    Button {
+                        color = tone
+                        tool = .draw
+                        region = nil
+                        notice = ""
+                    } label: {
+                        Circle().fill(
+                            Color(
+                                cgColor: tone == .ink
+                                    ? BoardRender.ink : tone == .oxide ? BoardRender.oxide : BoardRender.teal)
+                        )
+                        .frame(width: 20, height: 20).padding(5)
+                        .overlay(Circle().stroke(color == tone ? accent : .clear, lineWidth: 2))
+                        .frame(width: 44, height: 44)
+                    }.accessibilityLabel(tone.rawValue.capitalized)
+                }
+            }.padding(compact ? 0 : 4)
+        }
+
+        private var tools: some View {
+            ViewThatFits(in: .horizontal) {
+                strip(compact: false)
+                HStack(spacing: 0) {
+                    strip(compact: true)
+                }
+                ScrollView(.horizontal, showsIndicators: false) { strip(compact: false) }
+            }.disabled(locked || active)
+        }
+
+        private func navigation(_ size: CGSize, compact: Bool) -> some View {
+            HStack(spacing: compact ? 0 : 8) {
+                Button {
+                    zoom(0.75, size: size)
+                } label: {
+                    Image(systemName: "minus").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Zoom out")
+                if !compact {
+                    Text(camera.scale, format: .percent.precision(.fractionLength(0...1))).monospacedDigit()
+                }
+                Button {
+                    zoom(4 / 3, size: size)
+                } label: {
+                    Image(systemName: "plus").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Zoom in")
+                Button(compact ? "Fit" : "Fit all") {
+                    camera.fit(editor.document.bounds, size)
+                    persist()
+                }.frame(minWidth: 44, minHeight: 44)
+                Button {
+                    camera = BoardCamera()
+                    persist()
+                } label: {
+                    Image(systemName: "scope").frame(width: 44, height: 44)
+                }.accessibilityLabel("Origin")
+            }
+        }
+
+        private func controls(_ size: CGSize) -> some View {
+            HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    navigation(size, compact: false)
+                    navigation(size, compact: true)
+                    ScrollView(.horizontal, showsIndicators: false) { navigation(size, compact: false) }
+                }
+                Spacer(minLength: 0)
+                map(size)
+            }.padding(.horizontal, 10).disabled(locked || active)
+        }
+
+        var body: some View {
+            VStack(spacing: 0) {
+                HStack {
+                    Button("‹ Boards", action: close).frame(minHeight: 44).disabled(saving || dirty)
+                    Text(editor.document.title).font(.system(.headline, design: .serif)).lineLimit(1)
+                    Spacer()
+                    Button {
+                        region = nil
+                        editor.undo()
+                        persist()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+                    }.disabled(!editor.canUndo).accessibilityLabel("Undo")
+                    Button {
+                        region = nil
+                        editor.redo()
+                        persist()
+                    } label: {
+                        Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+                    }.disabled(!editor.canRedo).accessibilityLabel("Redo")
+                }.padding(.horizontal, 12).disabled(locked || active)
+                tools.frame(height: 54)
+                if !notice.isEmpty {
+                    HStack {
+                        Text(notice).font(.callout)
+                        if retry { Button("Retry", action: persist).disabled(saving) }
+                    }.padding(8)
+                }
+                Divider()
+                GeometryReader { proxy in
+                    let size = CGSize(width: proxy.size.width, height: max(1, proxy.size.height - 60))
+                    VStack(spacing: 0) {
+                        Canvas { ctx, extent in
+                            ctx.withCGContext { paint($0, size: extent) }
+                        }.frame(width: size.width, height: size.height)
+                            .contentShape(Rectangle())
+                            .gesture(drawing(size))
+                            .simultaneousGesture(pinch(size))
+                            .allowsHitTesting(!locked)
+                            .onChange(of: touching) {
+                                if !touching {
+                                    points = []
+                                    if magnification == nil { pinching = false }
+                                }
+                            }
+                            .onChange(of: magnification != nil) { if !active { pinching = false } }
+                            .overlay(alignment: .top) {
+                                if let region, !active {
+                                    HStack {
+                                        Button("Cancel") { self.region = nil }
+                                        Button("Export PNG") {
+                                            do {
+                                                export = BoardPNG(
+                                                    data: try BoardRender.png(
+                                                        editor.document.marks, region: region))
+                                                exporting = true
+                                            } catch { notice = "Couldn’t render the frame." }
+                                        }.buttonStyle(.borderedProminent)
+                                    }.padding(8).background(
+                                        .regularMaterial, in: RoundedRectangle(cornerRadius: 14)
+                                    )
+                                    .disabled(locked)
+                                }
+                            }
+                        Divider()
+                        controls(size).frame(height: 59)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .background(paper)
+            .fileExporter(
+                isPresented: $exporting, document: export, contentType: .png, defaultFilename: "Board frame"
+            ) { result in
+                export = nil
+                if case .failure = result { notice = "PNG export did not finish." }
+            }
+        }
+    }
+#endif

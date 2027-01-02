@@ -12,7 +12,14 @@ final class FolioInkModule: ExactModule {
         let preview = ExactNativeFactory(for: FolioInkModule.self) { module, props, events in
             OrganizerTile(props: props, events: events) { [weak module] in module?.currentPreviews() }
         }
+        #if os(iOS)
+        let boards = ExactNativeFactory(for: FolioInkModule.self) { module, _, events in
+            try BoardInstance(root: module.context.data, events: events)
+        }
+        return ["folio-ink": ink, "folio-thumbnail": preview, "folio-board": boards]
+        #else
         return ["folio-ink": ink, "folio-thumbnail": preview]
+        #endif
         #else
         return ["folio-ink": ink]
         #endif

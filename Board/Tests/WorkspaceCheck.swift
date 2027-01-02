@@ -1,0 +1,35 @@
+import AppKit
+import SwiftUI
+
+@main struct WorkspaceCheck {
+    @MainActor static func main() throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let root = URL(fileURLWithPath: CommandLine.arguments[1])
+        let store = try BoardStore(root: root)
+        var doc = BoardDocument(title: "Orbital paths")
+        for i in 0..<3 {
+            let angle = Double(i) * Double.pi / 3
+            var points = [CGPoint]()
+            for j in 0...180 {
+                let t = Double(j) * Double.pi / 90
+                let x = cos(t) * 130
+                let y = sin(t) * 46
+                points.append(CGPoint(x: x * cos(angle) - y * sin(angle), y: x * sin(angle) + y * cos(angle)))
+            }
+            doc.marks.append(BoardMark(points: points, color: [.oxide, .teal, .ink][i]))
+        }
+        doc.marks.append(BoardMark(points: [.zero], color: .oxide))
+        for width in [1024, 320] {
+            let content = BoardWorkspace(
+                store: store, editor: BoardEditor(document: doc), camera: doc.camera, close: {}
+            )
+            .frame(width: CGFloat(width), height: 768).tint(Color(cgColor: BoardRender.oxide)).environment(
+                \.colorScheme, .light)
+            guard let cg = ImageRenderer(content: content).cgImage else { fatalError("render") }
+            let image = NSBitmapImageRep(cgImage: cg)
+            precondition(cg.width == width && cg.height == 768)
+            let data = image.representation(using: .png, properties: [:])!
+            try data.write(to: root.appendingPathComponent("board-\(width).png"))
+        }
+    }
+}
