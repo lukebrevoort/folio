@@ -594,7 +594,9 @@ component Folio
                           text "Choose a page to move before, or move to the end." color=lettering() font-size=14
                         else if trashing
                           text "Move selected pages to Trash? You can restore them from Pages." color=lettering() font-size=14
-                        else if selectedCount > 0 and not trashable
+                        else
+                          // Keep the hint in the initial selection layout. Inserting it
+                          // on toggle resizes the paper and can disable Move mid-press.
                           text "The first and current pages can’t be trashed." color=lettering() font-size=14
                         row gap=6 flex-wrap="wrap"
                           if moving or trashing
