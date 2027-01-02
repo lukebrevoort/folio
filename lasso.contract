@@ -71,8 +71,9 @@ component WriterLasso
       startY = e.offsetY
       let side = e.offsetX >= selection.left - 12 and e.offsetX <= selection.left + 11 ? "l" : e.offsetX >= selection.right - 11 and e.offsetX <= selection.right + 12 ? "r" : ""
       let edge = e.offsetY >= selection.top - 12 and e.offsetY <= selection.top + 11 ? "t" : e.offsetY >= selection.bottom - 11 and e.offsetY <= selection.bottom + 12 ? "b" : ""
-      corner = selected and side != "" and edge != "" ? `${edge}${side}:` : ""
-      moving = corner != "" or selected and e.offsetX >= selection.left and e.offsetX < selection.right and e.offsetY >= selection.top and e.offsetY < selection.bottom
+      let grabbedCorner = selected and side != "" and edge != "" ? `${edge}${side}:` : ""
+      corner = grabbedCorner
+      moving = grabbedCorner != "" or selected and e.offsetX >= selection.left and e.offsetX < selection.right and e.offsetY >= selection.top and e.offsetY < selection.bottom
       path = `${e.offsetX},${e.offsetY}`
       samples = 1
 
