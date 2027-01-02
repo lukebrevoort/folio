@@ -26,17 +26,27 @@ import SwiftUI
             BoardLink(book: book, page: page, region: CGRect(x: -141, y: -128, width: 282, height: 256)))
         let catalog = BoardCatalog(books: [.init(id: book, title: "Physics", pages: [UUID(), page])])
         let access = BoardAccess(catalog: catalog, jump: { _, _ in false })
-        for width in [1024, 320] {
-            let content = BoardWorkspace(
-                store: store, editor: linked, camera: doc.camera, access: access, close: {}
-            )
-            .frame(width: CGFloat(width), height: 768).tint(Color(cgColor: BoardRender.oxide)).environment(
-                \.colorScheme, .light)
-            guard let cg = ImageRenderer(content: content).cgImage else { fatalError("render") }
-            let image = NSBitmapImageRep(cgImage: cg)
-            precondition(cg.width == width && cg.height == 768)
-            let data = image.representation(using: .png, properties: [:])!
-            try data.write(to: root.appendingPathComponent("board-\(width).png"))
+        let ruler = BoardPrecision(mode: .line, snap: true)
+        try linked.applyStroke(
+            ruler.preview(
+                [CGPoint(x: -126, y: 192), CGPoint(x: 102, y: 134)], color: .teal, scale: 1,
+                marks: linked.document.marks)!)
+        for mode in [BoardPrecision.Mode.freehand, .line, .adjust] {
+            for width in [1024, 320] {
+                let content = BoardWorkspace(
+                    store: store, editor: linked, camera: doc.camera, access: access, close: {},
+                    tool: mode == .freehand ? .pan : .draw,
+                    precision: BoardPrecision(mode: mode, snap: mode == .adjust)
+                )
+                .frame(width: CGFloat(width), height: 768).tint(Color(cgColor: BoardRender.oxide))
+                .environment(
+                    \.colorScheme, .light)
+                guard let cg = ImageRenderer(content: content).cgImage else { fatalError("render") }
+                let image = NSBitmapImageRep(cgImage: cg)
+                precondition(cg.width == width && cg.height == 768)
+                let data = image.representation(using: .png, properties: [:])!
+                try data.write(to: root.appendingPathComponent("board-\(mode)-\(width).png"))
+            }
         }
     }
 }
