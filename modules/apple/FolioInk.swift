@@ -1148,7 +1148,8 @@ final class FolioInkModule: ExactModule {
             guard library?.fixedPages != true else { return sender.clearPeek() }
             #endif
         }
-        sender.showPeek(offset: hint.offset, title: append ? "New page" : "Page \(hint.index + 1)")
+        sender.showPeek(offset: hint.offset, title: append ? "New page" : "Page \(hint.index + 1)",
+                        creationReady: append ? hint.ready : nil)
     }
 
     @MainActor
@@ -1378,6 +1379,11 @@ private enum EraserMode: String {
 private final class PaperPeek {
     private let sheet = CALayer()
     private let caption = CATextLayer()
+    private let tab = CALayer()
+    private let leaf = CAShapeLayer()
+    private let spine = CALayer()
+    private let oxide = CGColor(red: 0.57, green: 0.23, blue: 0.15, alpha: 1)
+    private let chalk = CGColor(red: 1, green: 0.988, blue: 0.949, alpha: 1)
 
     init() {
         sheet.backgroundColor = CGColor(red: 0.985, green: 0.974, blue: 0.935, alpha: 1)
@@ -1390,10 +1396,27 @@ private final class PaperPeek {
         caption.foregroundColor = CGColor(red: 0.12, green: 0.32, blue: 0.28, alpha: 1)
         caption.fontSize = 15
         caption.alignmentMode = .center
+        spine.backgroundColor = oxide
+        tab.cornerRadius = 18
+        tab.borderWidth = 1
+        tab.borderColor = oxide
+        leaf.lineWidth = 1.5
+        leaf.lineJoin = .round
+        leaf.fillColor = nil
+        let path = CGMutablePath()
+        path.addLines(between: [CGPoint(x: 1, y: 1), CGPoint(x: 10, y: 1), CGPoint(x: 15, y: 6),
+                                CGPoint(x: 15, y: 19), CGPoint(x: 1, y: 19), CGPoint(x: 1, y: 1)])
+        path.addLines(between: [CGPoint(x: 10, y: 1), CGPoint(x: 10, y: 6), CGPoint(x: 15, y: 6)])
+        path.addLines(between: [CGPoint(x: 5, y: 12), CGPoint(x: 11, y: 12)])
+        path.addLines(between: [CGPoint(x: 8, y: 9), CGPoint(x: 8, y: 15)])
+        leaf.path = path
+        sheet.addSublayer(spine)
+        sheet.addSublayer(tab)
+        sheet.addSublayer(leaf)
         sheet.addSublayer(caption)
     }
 
-    func show(on layer: CALayer, leftEdge: Bool, width: CGFloat, title: String,
+    func show(on layer: CALayer, leftEdge: Bool, width: CGFloat, title: String, creationReady: Bool? = nil,
               reduced: Bool, scale: CGFloat) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1407,8 +1430,28 @@ private final class PaperPeek {
         sheet.shadowPath = CGPath(roundedRect: sheet.bounds, cornerWidth: 9, cornerHeight: 9, transform: nil)
         sheet.opacity = 1
         caption.contentsScale = scale
-        caption.string = reveal < 78 ? (leftEdge ? "‹" : "›") : title
-        caption.frame = CGRect(x: 0, y: sheet.bounds.midY - 10, width: reveal, height: 20)
+        // The label straddles the seam. Even the first 8.5 pt of paper
+        // can identify a new sheet, without resizing the canvas.
+        for detail in [tab, spine, leaf] { detail.isHidden = creationReady == nil }
+        sheet.backgroundColor = chalk
+        if let ready = creationReady {
+            let ink = ready ? chalk : oxide
+            let x = min(-76, reveal - 164)
+            let y = floor(sheet.bounds.height * 0.32)
+            spine.frame = CGRect(x: 0, y: 10, width: 2, height: max(0, sheet.bounds.height - 20))
+            tab.frame = CGRect(x: x, y: y - 18, width: 152, height: 36)
+            tab.backgroundColor = ready ? oxide : chalk
+            leaf.contentsScale = scale
+            leaf.strokeColor = ink
+            leaf.frame = CGRect(x: x + 13, y: y - 10, width: 16, height: 20)
+            caption.foregroundColor = ink
+            caption.string = ready ? "Release to add" : title
+            caption.frame = CGRect(x: x + 31, y: y - 9, width: 113, height: 20)
+        } else {
+            caption.foregroundColor = CGColor(red: 0.12, green: 0.32, blue: 0.28, alpha: 1)
+            caption.string = reveal < 78 ? (leftEdge ? "‹" : "›") : title
+            caption.frame = CGRect(x: 0, y: sheet.bounds.midY - 10, width: reveal, height: 20)
+        }
     }
 
     func dismiss(animated: Bool) {
@@ -1873,11 +1916,13 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
     }
 
     private(set) var peekOffset: CGFloat = 0
+    private(set) var creationArmed: Bool?
 
-    func showPeek(offset: CGFloat, title: String) {
+    func showPeek(offset: CGFloat, title: String, creationReady: Bool?) {
         peekOffset = offset
+        creationArmed = creationReady
         #if os(iOS)
-        peek.show(on: layer, leftEdge: offset > 0, width: abs(offset), title: title,
+        peek.show(on: layer, leftEdge: offset > 0, width: abs(offset), title: title, creationReady: creationReady,
                   reduced: UIAccessibility.isReduceMotionEnabled || !UIView.areAnimationsEnabled,
                   scale: traitCollection.displayScale)
         #endif
@@ -1885,6 +1930,7 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
 
     func clearPeek(animated: Bool = false) {
         peekOffset = 0
+        creationArmed = nil
         #if os(iOS)
         peek.dismiss(animated: animated && UIView.areAnimationsEnabled && !UIAccessibility.isReduceMotionEnabled)
         #endif
@@ -2526,15 +2572,15 @@ private final class InkSurface: UIView, PKCanvasViewDelegate {
         switch kind {
         case "eraser": return eraser.tool
         case "lasso": return PKLassoTool()
-        case "pen", "marker":
+        case "pen", "pencil", "marker":
             guard let rgb = PenSettings.rgb(props["penColor"] ?? PenSettings.initial.color),
-                  let size = Double(props["penWidth"] ?? "2.5"), (0.5...12).contains(size) else {
+                  let size = Double(props["penWidth"] ?? "2.5"), (0.5...(kind == "marker" ? 19 : kind == "pencil" ? 14 : 12)).contains(size) else {
                 throw ExactNativeRefusal("Invalid Folio ink color or width.")
             }
             let color = UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
                                 green: CGFloat((rgb >> 8) & 255) / 255,
                                 blue: CGFloat(rgb & 255) / 255, alpha: 1)
-            let ink: PKInkingTool.InkType = kind == "pen" ? .pen : .marker
+            let ink: PKInkingTool.InkType = kind == "pen" ? .pen : kind == "pencil" ? .pencil : .marker
             let allowed = ink.validWidthRange
             let width = min(max(CGFloat(size), allowed.lowerBound), allowed.upperBound)
             return PKInkingTool(ink, color: color, width: width)

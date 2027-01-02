@@ -107,8 +107,14 @@ struct UndoManager {}
 protocol PKTool {}
 struct PKInkingTool: PKTool, Equatable {
     enum InkType {
-        case pen, marker
-        var validWidthRange: ClosedRange<CGFloat> { 0.5...12 }
+        case pen, pencil, marker
+        var validWidthRange: ClosedRange<CGFloat> {
+            switch self {
+            case .pen: return 0.878...25.66
+            case .pencil: return 2.4...16
+            case .marker: return 7.5...60
+            }
+        }
     }
     let inkType: InkType, color: UIColor, width: CGFloat
     init(_ ink: InkType, color: UIColor, width: CGFloat) {
