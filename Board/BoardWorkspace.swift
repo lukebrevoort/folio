@@ -158,6 +158,7 @@
         let close: () -> Void
         @State var input = BoardInput()
         @State var placement: ObjectPlacement?
+        @GestureState private var objectDrag: CGSize? = nil
         @State private var objectsOpen = false
         @State private var contact: BoardPrecision.Contact?
         @State private var color = BoardMark.Color.ink
@@ -654,6 +655,26 @@
             }.tint(accent)
         }
 
+        private func ghost(_ draft: ObjectPlacement, _ size: CGSize) -> some View {
+            func move(_ next: CGPoint) {
+                placement?.center = next
+                notice = ""
+            }
+            return PlacementPreview(
+                camera: camera, size: size, placement: draft, move: move, drag: objectDrag
+            )
+            .gesture(
+                DragGesture(minimumDistance: 0).updating($objectDrag) { value, state, _ in
+                    state = value.translation
+                }.onEnded { value in
+                    move(draft.position(value.translation, camera: camera, size: size))
+                }
+            )
+            .onChange(of: size, initial: true) {
+                placement?.center = draft.position(.zero, camera: camera, size: size)
+            }
+        }
+
         private func placementBar() -> some View {
             HStack {
                 Button("Cancel") {
@@ -664,15 +685,17 @@
                 Text("Drag to position").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Place") {
-                    guard let current = placement, !locked && !saving && !dirty else { return }
+                    guard let current = placement, objectDrag == nil, !locked && !saving && !dirty else {
+                        return
+                    }
                     do {
-                        try editor.place(current.object, at: current.center)
+                        try current.commit(to: &editor, drag: objectDrag)
                         placement = nil
                         region = nil
                         input.tool = .move
                         persist()
                     } catch { notice = "Object exceeds Board limits. Move it inward or cancel." }
-                }.buttonStyle(.borderedProminent).frame(minHeight: 44)
+                }.buttonStyle(.borderedProminent).frame(minHeight: 44).disabled(objectDrag != nil)
             }.padding(.horizontal, 12).disabled(locked)
         }
 
@@ -751,11 +774,7 @@
                             .onChange(of: magnification != nil) { if !active { pinching = false } }
                             .overlay {
                                 if let placement {
-                                    PlacementPreview(camera: camera, size: size, placement: placement) {
-                                        next in
-                                        self.placement?.center = next
-                                        notice = ""
-                                    }
+                                    ghost(placement, size)
                                 } else {
                                     badges(size)
                                 }

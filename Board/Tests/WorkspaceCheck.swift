@@ -33,6 +33,24 @@ import SwiftUI
                 marks: linked.document.marks)!)
         let box = CGRect(x: -140, y: -130, width: 280, height: 260)
         let item = try BoardObject(capturing: linked.document, in: box, title: "Orbit")
+        var placement = ObjectPlacement(object: item, center: CGPoint(x: 400, y: 0))
+        var target = BoardEditor(document: doc)
+        let wide = CGSize(width: 1024, height: 600)
+        let compact = CGSize(width: 320, height: 600)
+        precondition(placement.position(.zero, camera: doc.camera, size: wide) == placement.center)
+        let visible = placement.position(.zero, camera: doc.camera, size: compact)
+        precondition(visible == CGPoint(x: 160, y: 0))
+        placement.center = visible
+        do {
+            try placement.commit(to: &target, drag: .zero)
+            fatalError("placed during contact")
+        } catch BoardFault.invalid {}
+        precondition(target.document == doc && !target.canUndo)
+        try placement.commit(to: &target, drag: nil)
+        precondition(
+            Array(target.document.marks.dropFirst(doc.marks.count)).map(\.points)
+                == item.preview(at: visible).map(\.points))
+        print("PASS resize 1024 to 320, drag refusal, preview equals committed vectors")
         for mode in ["freehand", "line", "adjust", "frame", "place"] {
             let precision: BoardPrecision.Mode =
                 mode == "adjust" ? .adjust : mode == "line" ? .line : .freehand

@@ -113,6 +113,19 @@
     struct ObjectPlacement {
         let object: BoardObject
         var center: CGPoint
+
+        func position(_ delta: CGSize, camera: BoardCamera, size: CGSize) -> CGPoint {
+            let start = camera.screen(center, size)
+            return camera.world(
+                CGPoint(
+                    x: min(size.width, max(0, start.x + delta.width)),
+                    y: min(size.height, max(0, start.y + delta.height))), size)
+        }
+
+        func commit(to editor: inout BoardEditor, drag: CGSize?) throws {
+            guard drag == nil else { throw BoardFault.invalid }
+            try editor.place(object, at: center)
+        }
     }
 
     struct PlacementPreview: View {
@@ -120,18 +133,14 @@
         let size: CGSize
         let placement: ObjectPlacement
         let move: (CGPoint) -> Void
-        @GestureState private var drag: CGSize = .zero
+        let drag: CGSize?
 
         private func point(_ delta: CGSize) -> CGPoint {
-            let start = camera.screen(placement.center, size)
-            return camera.world(
-                CGPoint(
-                    x: min(size.width, max(0, start.x + delta.width)),
-                    y: min(size.height, max(0, start.y + delta.height))), size)
+            placement.position(delta, camera: camera, size: size)
         }
         var body: some View {
             Canvas { ctx, extent in
-                let marks = placement.object.preview(at: point(drag))
+                let marks = placement.object.preview(at: drag.map(point) ?? placement.center)
                 let box = marks.reduce(CGRect.null) { $0.union($1.bounds) }
                 ctx.withCGContext { context in
                     let origin = camera.screen(.zero, extent)
@@ -148,11 +157,6 @@
                     BoardRender.draw(marks, in: context, minimum: 1 / camera.scale)
                 }
             }.contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0).updating($drag) { value, state, _ in
-                        state = value.translation
-                    }.onEnded { value in move(point(value.translation)) }
-                )
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Object position")
                 .accessibilityAction(named: "Move up") { move(point(CGSize(width: 0, height: -16))) }
