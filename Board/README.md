@@ -62,3 +62,24 @@ PDF test host with the additional Swift arguments `-D BOARD_ROUTE_TEST Board/Boa
 and run the Library command above with `linked` instead of `boards`. This injects
 a synthetic card at the module boundary. Verify the picker, card activation,
 interrupted ink, link return and file picker separately on iPad.
+
+## Precision ink
+
+Choose a color, then tap Ruler in the header. Line previews a straight segment.
+15° snap is off initially and toggles independently. Adjust shows endpoints of
+two-point lines. Drag a handle to move that end while keeping the opposite end,
+color and stroke ID. Tap Freehand or the ruler icon to leave and clear snapping.
+Pan, Move, Frame and the color palette return in the same toolbar space.
+
+No tool mode is saved. Lines use the existing two-point stroke representation,
+including after reopen. Adjust cannot convert curves or dots. A drag must travel
+four display points and leave at least four display points of line. Endpoints
+within 16 display points are eligible, nearest first and topmost on a tie.
+Snap uses a world-space ray cropped to the first Board edge. Pinch, cancellation
+and viewport changes invalidate the contact. The angle badge and handles do
+not appear in an export.
+
+Run `bash Board/Tests/precision.sh` for geometry, hit testing, cancellation,
+history and persistence. The existing workspace rendering command now captures
+the standard toolbar, ruler and adjustment at both widths. Physical touch
+arbitration must be checked separately.

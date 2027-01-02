@@ -305,3 +305,120 @@ struct BoardCatalog {
         }
     }
 #endif
+
+/// Session-only tools. Persist exactly the same point arrays as ordinary Board ink.
+struct BoardPrecision: Equatable {
+    enum Mode { case freehand, line, adjust }
+    var mode: Mode = .freehand
+    var snap = false
+
+    mutating func disable() { self = Self() }
+
+    // A canceled or resized view cannot reinterpret the old contact as a new stroke.
+    struct Contact {
+        let camera: BoardCamera
+        let size: CGSize
+        let tool: BoardPrecision
+        func admits(_ current: BoardPrecision, _ view: BoardCamera, _ extent: CGSize) -> Bool {
+            current == tool && camera == view && size == extent
+        }
+    }
+
+    func preview(_ samples: [CGPoint], color: BoardMark.Color, scale: CGFloat, marks: [BoardMark])
+        -> BoardMark?
+    {
+        guard let start = samples.first, let end = samples.last else { return nil }
+        if mode == .freehand { return BoardMark(points: samples, color: color) }
+        guard scale.isFinite, scale > 0, end.x.isFinite, end.y.isFinite,
+            hypot(end.x - start.x, end.y - start.y) * scale >= 4
+        else { return nil }
+        var line = BoardMark(points: [start, end], color: color)
+        var moving = 1
+        var aim = end
+        if mode == .adjust {
+            var best: CGFloat = 16
+            var selected: BoardMark?
+            // Prefer the nearest handle in display points, with topmost winning ties.
+            for candidate in marks.reversed() where candidate.isSegment {
+                for (i, p) in candidate.points.enumerated() {
+                    let distance = hypot(start.x - p.x, start.y - p.y) * scale
+                    guard distance < best else { continue }
+                    best = distance
+                    selected = candidate
+                    moving = i
+                }
+            }
+            guard let selected else { return nil }
+            line = selected
+            let p = selected.points[moving]
+            aim = CGPoint(x: p.x + (end.x - start.x), y: p.y + (end.y - start.y))
+        }
+        let fixed = line.points[1 - moving]
+        guard BoardDocument.contains(fixed) else { return nil }
+        var dx = aim.x - fixed.x
+        var dy = aim.y - fixed.y
+        let length = hypot(dx, dy)
+        guard length.isFinite, length > 0 else { return nil }
+        if snap {
+            let step = CGFloat.pi / 12
+            let angle = (atan2(dy, dx) / step).rounded() * step
+            let x = cos(angle)
+            let y = sin(angle)
+            dx = abs(x) < 1e-12 ? 0 : x * length
+            dy = abs(y) < 1e-12 ? 0 : y * length
+        }
+        // Intersect the ray with the world boundary. Independent axis clamps would bend the angle.
+        let limit = BoardDocument.limit
+        func fraction(_ p: CGFloat, _ delta: CGFloat) -> CGFloat {
+            if delta == 0 { return 1 }
+            return ((delta > 0 ? limit : -limit) - p) / delta
+        }
+        let t = min(1, fraction(fixed.x, dx), fraction(fixed.y, dy))
+        guard length * t * scale >= 4 else { return nil }
+        line.points[moving] = CGPoint(
+            x: max(-limit, min(limit, fixed.x + t * dx)),
+            y: max(-limit, min(limit, fixed.y + t * dy)))
+        return line
+    }
+}
+
+extension BoardMark {
+    var isSegment: Bool { points.count == 2 && points[0] != points[1] }
+}
+
+extension BoardEditor {
+    mutating func applyStroke(_ mark: BoardMark) throws {
+        guard let index = document.marks.firstIndex(where: { $0.id == mark.id }) else {
+            try append(mark)
+            return
+        }
+        let old = document.marks[index]
+        guard old.isSegment && mark.isSegment && old.color == mark.color,
+            old.points[0] == mark.points[0] || old.points[1] == mark.points[1]
+        else { throw BoardFault.invalid }
+        guard old != mark else { return }
+        var next = document.marks
+        next[index] = mark
+        try commit(next)
+    }
+}
+
+// All tool changes, including Locate and Link page, leave precision together.
+struct BoardInput {
+        enum Tool: String, CaseIterable {
+            case pan = "Pan"
+            case draw = "Draw"
+            case move = "Move"
+            case frame = "Frame"
+        }
+
+    var tool: Tool = .pan {
+        didSet { if tool != .draw { precision.disable() } }
+    }
+    var precision = BoardPrecision()
+
+    mutating func choose(_ mode: BoardPrecision.Mode) {
+        tool = .draw
+        if mode == .freehand { precision.disable() } else { precision.mode = mode }
+    }
+}

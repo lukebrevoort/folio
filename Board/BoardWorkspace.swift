@@ -146,12 +146,7 @@
     }
 
     struct BoardWorkspace: View {
-        enum Tool: String, CaseIterable {
-            case pan = "Pan"
-            case draw = "Draw"
-            case move = "Move"
-            case frame = "Frame"
-        }
+        typealias Tool = BoardInput.Tool
         let store: BoardStore
         @State var editor: BoardEditor
         @State var camera: BoardCamera
@@ -161,7 +156,8 @@
         @State private var jumping = false
         @State private var visible = false
         let close: () -> Void
-        @State private var tool = Tool.pan
+        @State var input = BoardInput()
+        @State private var contact: BoardPrecision.Contact?
         @State private var color = BoardMark.Color.ink
         @State private var saving = false
         @State private var dirty = false
@@ -215,11 +211,17 @@
             notice = ""
             region = nil
             do {
-                switch tool {
+                switch input.tool {
                 case .pan:
                     camera.pan(CGPoint(x: end.x - start.x, y: end.y - start.y))
                 case .draw:
-                    try editor.append(BoardMark(points: values.map { camera.world($0, size) }, color: color))
+                    guard let stroke = draft(values, size) else {
+                        notice =
+                            input.precision.mode == .adjust
+                            ? "Drag a line endpoint to adjust it." : "Drag to draw a longer line."
+                        return
+                    }
+                    try editor.applyStroke(stroke)
                 case .move:
                     guard let id = editor.document.hit(a, tolerance: 9 / camera.scale) else {
                         notice = "Start on a stroke to move it."
@@ -242,14 +244,31 @@
             }
         }
 
+        private func draft(_ samples: [CGPoint], _ size: CGSize) -> BoardMark? {
+            input.precision.preview(
+                samples.map { camera.world($0, size) }, color: color, scale: camera.scale,
+                marks: editor.document.marks)
+        }
+
         private func drawing(_ size: CGSize) -> some Gesture {
             DragGesture(minimumDistance: 0).updating($touching) { _, state, _ in state = true }
                 .onChanged { value in
                     guard !pinching && magnification == nil else { return }
-                    if tool != .draw || points.isEmpty { points = [value.startLocation] }
+                    if input.precision.mode != .freehand && points.isEmpty {
+                        contact = BoardPrecision.Contact(camera: camera, size: size, tool: input.precision)
+                    }
+                    if input.tool != .draw || input.precision.mode != .freehand || points.isEmpty {
+                        points = [value.startLocation]
+                    }
                     points.append(value.location)
                 }
                 .onEnded { value in
+                    defer { contact = nil }
+                    guard input.precision.mode == .freehand || contact?.admits(input.precision, camera, size) == true
+                    else {
+                        points = []
+                        return
+                    }
                     let samples = (points.isEmpty ? [value.startLocation] : points) + [value.location]
                     points = []
                     guard !locked && !pinching && magnification == nil else { return }
@@ -260,6 +279,7 @@
         private func pinch(_ size: CGSize) -> some Gesture {
             MagnifyGesture().updating($magnification) { value, state, _ in state = value }
                 .onChanged { _ in
+                    contact = nil
                     pinching = true
                     points = []
                 }
@@ -279,10 +299,20 @@
             } else if touching, let start = points.first, let end = points.last {
                 let a = camera.world(start, size)
                 let b = camera.world(end, size)
-                switch tool {
+                switch input.tool {
                 case .pan: view.pan(CGPoint(x: end.x - start.x, y: end.y - start.y))
                 case .draw:
-                    marks.append(BoardMark(points: points.map { camera.world($0, size) }, color: color))
+                    if input.precision.mode == .freehand || contact?.admits(input.precision, camera, size) == true,
+                        let stroke = draft(points, size)
+                    {
+                        if input.precision.mode == .adjust,
+                            let index = marks.firstIndex(where: { $0.id == stroke.id })
+                        {
+                            marks[index] = stroke
+                        } else {
+                            marks.append(stroke)
+                        }
+                    }
                 case .frame: box = frame(a, b)
                 case .move:
                     if let id = editor.document.hit(a, tolerance: 9 / camera.scale),
@@ -313,6 +343,19 @@
             context.setStrokeColor(BoardRender.oxide.copy(alpha: 0.55)!)
             for link in editor.document.cards { context.stroke(link.region) }
             BoardRender.draw(marks, in: context, minimum: 1 / view.scale)
+            if input.precision.mode == .adjust {
+                context.setLineWidth(2 / view.scale)
+                context.setFillColor(BoardRender.chalk)
+                context.setStrokeColor(BoardRender.oxide)
+                for line in marks where line.isSegment {
+                    for endpoint in line.points {
+                        let ring = CGRect(origin: endpoint, size: .zero).insetBy(
+                            dx: -5 / view.scale, dy: -5 / view.scale)
+                        context.fillEllipse(in: ring)
+                        context.strokeEllipse(in: ring)
+                    }
+                }
+            }
             if let box {
                 context.setStrokeColor(BoardRender.oxide)
                 context.setLineWidth(2 / view.scale)
@@ -350,7 +393,7 @@
             HStack(spacing: compact ? 1 : 6) {
                 ForEach(Tool.allCases, id: \.self) { item in
                     Button {
-                        tool = item
+                        input.tool = item
                         notice = ""
                         region = nil
                     } label: {
@@ -367,17 +410,17 @@
                                 Text(item.rawValue).padding(.horizontal, 10)
                             }
                         }.frame(minWidth: 44, minHeight: 44)
-                            .foregroundStyle(tool == item ? Color.white : Color.primary)
+                            .foregroundStyle(input.tool == item ? Color.white : Color.primary)
                             .background(
-                                tool == item ? accent : .clear, in: RoundedRectangle(cornerRadius: 12))
+                                input.tool == item ? accent : .clear, in: RoundedRectangle(cornerRadius: 12))
                     }.accessibilityLabel(item.rawValue).accessibilityAddTraits(
-                        tool == item ? .isSelected : [])
+                        input.tool == item ? .isSelected : [])
                 }
                 if !compact { Divider() }
                 ForEach([BoardMark.Color.ink, .oxide, .teal], id: \.self) { tone in
                     Button {
                         color = tone
-                        tool = .draw
+                        input.tool = .draw
                         region = nil
                         notice = ""
                     } label: {
@@ -392,6 +435,49 @@
                     }.accessibilityLabel(tone.rawValue.capitalized)
                 }
             }.padding(compact ? 0 : 4)
+        }
+
+        private func choosePrecision(_ next: BoardPrecision.Mode) {
+            guard !active && !locked else { return }
+            input.choose(next)
+            region = nil
+            notice = ""
+        }
+
+        private func modeButton(_ title: String, _ mode: BoardPrecision.Mode, selected: Bool) -> some View {
+            Button {
+                choosePrecision(mode)
+            } label: {
+                Text(title).padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .background(selected ? accent : .clear, in: RoundedRectangle(cornerRadius: 12))
+            }.accessibilityAddTraits(selected ? .isSelected : [])
+        }
+
+        private var guideButtons: some View {
+            HStack(spacing: 4) {
+                modeButton("Freehand", .freehand, selected: false)
+                modeButton("Line", .line, selected: input.precision.mode == .line)
+                modeButton("Adjust", .adjust, selected: input.precision.mode == .adjust)
+                Divider()
+                Button {
+                    input.precision.snap.toggle()
+                } label: {
+                    Text("15° snap").padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(input.precision.snap ? Color.white : Color.primary)
+                        .background(
+                            input.precision.snap ? Color(cgColor: BoardRender.teal) : .clear,
+                            in: RoundedRectangle(cornerRadius: 12))
+                }.accessibilityLabel("Snap to 15 degrees")
+                    .accessibilityValue(input.precision.snap ? "On" : "Off")
+            }.font(.subheadline.weight(.medium)).fixedSize(horizontal: true, vertical: false)
+        }
+
+        private var guide: some View {
+            ViewThatFits(in: .horizontal) {
+                guideButtons
+                ScrollView(.horizontal, showsIndicators: true) { guideButtons }
+            }.disabled(locked || active)
         }
 
         private var tools: some View {
@@ -477,7 +563,7 @@
         }
 
         @ViewBuilder private func badges(_ size: CGSize) -> some View {
-            if let access, !active && tool == .pan {
+            if let access, !active && input.tool == .pan {
                 ForEach(editor.document.cards) { link in
                     let box = camera.project(link.region, size)
                     if box.intersects(CGRect(origin: .zero, size: size)) {
@@ -505,7 +591,7 @@
                                             try editor.attach(
                                                 BoardLink(book: book.id, page: page, region: region))
                                             self.region = nil
-                                            tool = .pan
+                                            input.tool = .pan
                                             persist()
                                         } catch {
                                             notice = "Couldn’t link this frame. Check its size and location."
@@ -521,7 +607,7 @@
                                 HStack {
                                     Button("Locate") {
                                         directory = false
-                                        tool = .pan
+                                        input.tool = .pan
                                         region = nil
                                         camera.fit(link.region, size, margin: 48)
                                         persist()
@@ -550,10 +636,23 @@
 
         var body: some View {
             VStack(spacing: 0) {
-                HStack {
-                    Button("‹ Boards", action: close).frame(minHeight: 44).disabled(saving || dirty)
-                    Text(editor.document.title).font(.system(.headline, design: .serif)).lineLimit(1)
-                    Spacer()
+                HStack(spacing: 0) {
+                    Button("‹ Boards", action: close).lineLimit(1).fixedSize().frame(
+                        minWidth: 44, minHeight: 44
+                    ).disabled(saving || dirty)
+                    Text(editor.document.title).font(.system(.headline, design: .serif)).lineLimit(1).padding(
+                        .leading, 8)
+                    Spacer(minLength: 0)
+                    Button {
+                        choosePrecision(input.precision.mode == .freehand ? .line : .freehand)
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            Label("Ruler", systemImage: "ruler").padding(.horizontal, 8).fixedSize()
+                            Image(systemName: "ruler")
+                        }.frame(minWidth: 44, minHeight: 44)
+                            .foregroundStyle(input.precision.mode == .freehand ? Color.primary : accent)
+                    }.accessibilityLabel(input.precision.mode == .freehand ? "Ruler" : "Turn off ruler")
+                        .accessibilityHint("Draw straight lines or adjust their endpoints")
                     if !editor.document.cards.isEmpty && access != nil {
                         Button {
                             directory = true
@@ -576,7 +675,7 @@
                         Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
                     }.disabled(!editor.canRedo).accessibilityLabel("Redo")
                 }.padding(.horizontal, 12).disabled(locked || active)
-                tools.frame(height: 54)
+                if input.precision.mode == .freehand { tools.frame(height: 54) } else { guide.frame(height: 54) }
                 if !notice.isEmpty {
                     HStack {
                         Text(notice).font(.callout)
@@ -596,12 +695,33 @@
                             .allowsHitTesting(!locked)
                             .onChange(of: touching) {
                                 if !touching {
+                                    contact = nil
                                     points = []
                                     if magnification == nil { pinching = false }
                                 }
                             }
                             .onChange(of: magnification != nil) { if !active { pinching = false } }
                             .overlay { badges(size) }
+                            .overlay(alignment: .bottom) {
+                                if input.precision.mode != .freehand {
+                                    Group {
+                                        if touching, contact?.admits(input.precision, camera, size) == true,
+                                            let line = draft(points, size), line.isSegment
+                                        {
+                                            let d = line.points
+                                            let angle =
+                                                atan2(d[0].y - d[1].y, d[1].x - d[0].x) * 180 / CGFloat.pi
+                                            Text(String(format: "%.1f°", Double(angle))).monospacedDigit()
+                                        } else {
+                                            Text(
+                                                input.precision.mode == .adjust
+                                                    ? "Drag a line endpoint" : "Drag to draw a line")
+                                        }
+                                    }.font(.caption.weight(.medium)).padding(8)
+                                        .background(.regularMaterial, in: Capsule()).padding(8)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                             .sheet(isPresented: $picking) { if let access { linkSheet(access, size: size) } }
                             .sheet(isPresented: $directory) {
                                 if let access { linkSheet(access, size: size) }
