@@ -11,6 +11,7 @@ struct BoardMark: Codable, Equatable, Identifiable {
     private(set) var id = UUID()
     var points: [CGPoint]
     let color: Color
+    var group: UUID?
     var width: CGFloat { 3 }
 
     var bounds: CGRect {
@@ -110,8 +111,16 @@ struct BoardDocument: Codable, Identifiable, Equatable {
     var cards: [BoardLink] { links ?? [] }
     // A v1 reader must refuse to round-trip files with fields it cannot represent.
     fileprivate mutating func setCards(_ value: [BoardLink]) {
-        format = 2
+        format = max(2, format)
         links = value
+    }
+    fileprivate mutating func insert(_ object: BoardObject, at center: CGPoint) {
+        format = 3
+        if links == nil { links = [] }
+        let group = UUID()
+        marks += object.preview(at: center).map {
+            BoardMark(points: $0.points, color: $0.color, group: group)
+        }
     }
     init(title: String) { self.title = title }
     private(set) var id = UUID()
@@ -129,7 +138,8 @@ struct BoardDocument: Codable, Identifiable, Equatable {
     }
 
     func validate() throws {
-        guard (format == 1 && links == nil) || (format == 2 && links != nil),
+        guard (format == 1 && links == nil) || ((format == 2 || format == 3) && links != nil),
+            format == 3 || !marks.contains(where: { $0.group != nil }),
             cards.count <= 128, Set(cards.map(\.id)).count == cards.count,
             cards.allSatisfy({ $0.valid }), camera.valid,
             !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -146,7 +156,7 @@ struct BoardDocument: Codable, Identifiable, Equatable {
 struct BoardEditor {
     private(set) var document: BoardDocument
     private var past = [BoardDocument](), future = [BoardDocument]()
-    private var drag: (index: Int, source: BoardMark)?
+    private var drag: [(index: Int, source: BoardMark)]?
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
     init(document: BoardDocument) { self.document = document }
@@ -189,14 +199,17 @@ struct BoardEditor {
     }
     mutating func beginMove(_ id: UUID) {
         cancel()
-        if let i = document.marks.firstIndex(where: { $0.id == id }) { drag = (i, document.marks[i]) }
+        guard let hit = document.marks.first(where: { $0.id == id }) else { return }
+        drag = document.marks.enumerated().compactMap { i, mark in
+            mark.id == id || (hit.group != nil && mark.group == hit.group) ? (i, mark) : nil
+        }
     }
     mutating func previewMove(_ delta: CGPoint) {
         guard let drag else { return }
-        document.marks[drag.index] = drag.source.translated(by: delta)
+        for item in drag { document.marks[item.index] = item.source.translated(by: delta) }
     }
     mutating func cancel() {
-        if let drag { document.marks[drag.index] = drag.source }
+        if let drag { for item in drag { document.marks[item.index] = item.source } }
         drag = nil
     }
     mutating func finishMove() throws {
@@ -205,20 +218,31 @@ struct BoardEditor {
         cancel()
         if moved != document.marks { try commit(moved) }
     }
+    mutating func place(_ object: BoardObject, at center: CGPoint) throws {
+        try object.validate()
+        guard drag == nil && BoardDocument.contains(center) else { throw BoardFault.invalid }
+        var candidate = document
+        candidate.insert(object, at: center)
+        try record(candidate)
+    }
+    private mutating func restore(_ prior: BoardDocument) {
+        var restored = prior
+        restored.revision = document.revision
+        restored.camera = document.camera
+        document = restored
+    }
     mutating func undo() {
         cancel()
         if let prior = past.popLast() {
             future.append(document)
-            document.marks = prior.marks
-            if document.format == 2 || prior.format == 2 { document.setCards(prior.cards) }
+            restore(prior)
         }
     }
     mutating func redo() {
         cancel()
         if let prior = future.popLast() {
             past.append(document)
-            document.marks = prior.marks
-            if document.format == 2 || prior.format == 2 { document.setCards(prior.cards) }
+            restore(prior)
         }
     }
 }
@@ -393,7 +417,7 @@ extension BoardEditor {
             return
         }
         let old = document.marks[index]
-        guard old.isSegment && mark.isSegment && old.color == mark.color,
+        guard old.isSegment && mark.isSegment && old.color == mark.color, old.group == mark.group,
             old.points[0] == mark.points[0] || old.points[1] == mark.points[1]
         else { throw BoardFault.invalid }
         guard old != mark else { return }
@@ -405,12 +429,12 @@ extension BoardEditor {
 
 // All tool changes, including Locate and Link page, leave precision together.
 struct BoardInput {
-        enum Tool: String, CaseIterable {
-            case pan = "Pan"
-            case draw = "Draw"
-            case move = "Move"
-            case frame = "Frame"
-        }
+    enum Tool: String, CaseIterable {
+        case pan = "Pan"
+        case draw = "Draw"
+        case move = "Move"
+        case frame = "Frame"
+    }
 
     var tool: Tool = .pan {
         didSet { if tool != .draw { precision.disable() } }
@@ -420,5 +444,45 @@ struct BoardInput {
     mutating func choose(_ mode: BoardPrecision.Mode) {
         tool = .draw
         if mode == .freehand { precision.disable() } else { precision.mode = mode }
+    }
+}
+
+/// A reusable vector snapshot has its own identity and no page, card or Board references.
+struct BoardObject: Codable, Identifiable, Equatable {
+    private(set) var id = UUID()
+    private var version = 1
+    let title: String
+    let marks: [BoardMark]
+    var bounds: CGRect { marks.reduce(CGRect.null) { $0.union($1.bounds) } }
+
+    init(capturing board: BoardDocument, in frame: CGRect, title: String) throws {
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A clipped group cannot silently become a different symbol.
+        let selected = board.marks.filter { frame.contains($0.bounds) }
+        let groups = Set(selected.compactMap(\.group))
+        guard
+            !board.marks.contains(where: { mark in
+                guard let group = mark.group else { return false }
+                return groups.contains(group) && !frame.contains(mark.bounds)
+            })
+        else { throw BoardFault.invalid }
+        marks = selected.map { BoardMark(points: $0.points, color: $0.color) }
+        try validate()
+    }
+
+    func validate() throws {
+        guard version == 1, !title.isEmpty, title.count <= 60, title.utf8.count <= 256,
+            !marks.isEmpty, marks.count <= 256, marks.reduce(0, { $0 + $1.points.count }) <= 12000,
+            marks.allSatisfy({ $0.group == nil })
+        else { throw BoardFault.invalid }
+        var check = BoardDocument(title: title)
+        check.marks = marks
+        try check.validate()
+    }
+
+    func preview(at center: CGPoint) -> [BoardMark] {
+        let box = bounds
+        let delta = CGPoint(x: center.x - box.midX, y: center.y - box.midY)
+        return marks.map { $0.translated(by: delta) }
     }
 }
